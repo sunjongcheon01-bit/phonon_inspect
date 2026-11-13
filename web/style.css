@@ -1,0 +1,3 @@
+/* phonon_inspect additions on top of optic_RCWA_inspect's style.css (imported first). */
+#cRight .field input { width: 100%; box-sizing: border-box; }
+#cRight select { max-width: 150px; }

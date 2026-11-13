@@ -34,18 +34,20 @@ def _props(grid, wl):
         nidx=np.array([1.0 + 0j] + [m.n(wl) for m in mats]), dnde=np.array([0j] + [m.dndeta for m in mats]))
 
 
-def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121):
+def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None):
     """(pump, probe) optical maps on the padded grid; one RCWA solve when the wavelengths are equal."""
     from .optics_rcwa import optical_maps
-    pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm)
-    probe = pump if probe_wl == pump_wl else optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz,
-                                                          probe_wl, nharm)
+    same = probe_wl == pump_wl
+    pp = (lambda f: progress(f if same else f / 2)) if progress else None
+    pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm, progress=pp)
+    probe = pump if same else optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, probe_wl, nharm,
+                                           progress=(lambda f: progress(0.5 + f / 2)) if progress else None)
     return pump, probe
 
 
 class Sim:
     def __init__(self, grid, wl=400.0, n_air=3, sub_extra=300.0, sponge=250.0, effective_1d=False, cfl=0.8,
-                 f32=True, optics='simple', probe_wl=None, nharm=121, optmaps=None, atten=1.0):
+                 f32=True, optics='simple', probe_wl=None, nharm=121, optmaps=None, atten=1.0, progress=None):
         """optics: 'simple' (Beer-Lambert + laterally averaged Born detection) or 'rcwa' (pump |E|^2 Im eps and
         probe E.E sensitivity from optic_RCWA_inspect, incl. moving interfaces). optmaps: precomputed
         (pump, probe) maps from optics_rcwa.optical_maps to share between the 3D and 1D runs.
@@ -77,7 +79,7 @@ class Sim:
         self.optics = optics
         if optics == 'rcwa':
             if optmaps is None:
-                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm)
+                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm, progress)
             pump, probe = optmaps
             self.optmaps = optmaps
             q = pump['q'].astype(np.float64)
@@ -214,10 +216,24 @@ class Sim:
             self.szz *= self.damp
         self.t += dt
 
+    def split_strain(self):
+        """Down- and up-going parts of eta_zz from sigma_zz and v_z: a wave moving down has sigma = -Z v, one moving
+        up sigma = +Z v (Z = rho c local). eta_d = (sigma - Z v) / (2 M), eta_u = (sigma + Z v) / (2 M); the static
+        thermal strain (sigma = 0) drops out. Exact for vertical propagation, approximate for oblique / shear."""
+        M = self.l2m
+        rho = np.where(self.bz > 0, 1.0 / np.where(self.bz > 0, self.bz, 1), 0.0)     # rho at the vz faces
+        vc = self.vz.copy()
+        vc[1:] = 0.5 * (self.vz[1:] + self.vz[:-1])                                       # v_z at cell centres
+        Z = np.sqrt(np.maximum(M, 0) * rho)
+        sig = self.szz
+        with np.errstate(divide='ignore', invalid='ignore'):
+            inv = np.where(M > 0, 1.0 / (2 * np.where(M > 0, M, 1)), 0.0)
+        return (sig - Z * vc) * inv, (sig + Z * vc) * inv
+
     def strain(self):
         return self._dzm(self.uz) / self.dz                         # eta_zz at cell centres
 
-    def run(self, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), snap_y=None, progress=True):
+    def run(self, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), snap_y=None, progress=True, cb=None, on_snap=None):
         nsteps = int(np.ceil(t_end_ps * 1e-12 / self.dt))
         every = max(1, int(round(rec_ps * 1e-12 / self.dt)))
         snaps_at = {int(round(s * 1e-12 / self.dt)): s for s in snap_ps}
@@ -238,8 +254,12 @@ class Sim:
                 T.append(self.t * 1e12)
             if n in snaps_at:
                 snaps.append((snaps_at[n], self.strain()[:, jy, :].copy()))
+                if on_snap:
+                    on_snap(snaps_at[n], self)
             if n < nsteps:
                 self.step()
+            if cb and n % 50 == 0:
+                cb(n / nsteps)
             if progress and n and n % 1000 == 0:
                 el = time.time() - t0
                 print(f'  step {n}/{nsteps}  t={self.t * 1e12:.1f} ps  ({el:.0f} s, eta {el / n * (nsteps - n):.0f} s)',

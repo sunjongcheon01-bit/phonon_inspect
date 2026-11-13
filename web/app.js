@@ -1,0 +1,315 @@
+// phonon_inspect application shell: the same four-stage flow as optic_RCWA_inspect (구조 -> 셀 -> 투과 -> 검사).
+// The structure stage IS the optical app's stage (imported read-only from /optic/), so a Studio project or an optical
+// app project opens and builds identically here. The acoustic project fields live under P.phonon (ignored by Studio
+// and by the optical app, so the same file opens in all three).
+import ManifoldModule from '/optic/vendor/manifold/manifold.js';
+import { $, h } from '/optic/web/core/util.js';
+import { initManifold } from '/optic/web/geom/studio.js';
+import { buildProject, freeBuild } from '/optic/web/geom/build.js';
+import { detectLattice, featureCenter } from '/optic/web/model/cell.js';
+import { prepareProject, geomKey, buildKey, activeCase } from '/optic/web/core/state.js';
+import { hashOf } from '/optic/web/core/util.js';
+import { BLANK } from '/optic/web/geom/templates.js';
+import * as SStructure from '/optic/web/ui/stageStructure.js';
+import * as SCell from './stageCell.js';
+import * as SCalc from './stageCalc.js';
+import * as SInsp from './stageInsp.js';
+import { voxelize, rectCell } from './voxel.js';
+
+const STAGES = [
+  { id: 'structure', title: '구조', mod: SStructure },
+  { id: 'cell', title: '셀 · 복셀', mod: SCell },
+  { id: 'calc', title: '음향 투과', mod: SCalc },
+  { id: 'insp', title: '결함 검사', mod: SInsp },
+];
+const KEY = 'phonon.project.v1';
+export const DEFAULT_PHONON = { cell: { mode: 'area', dx: 5, dz: 5 }, matKey: {}, matEdit: {} };
+
+export const app = {
+  P: null, stage: 'structure', ready: false, server: null,
+  build: null, buildKey: null, buildErr: null, building: false,
+  cell: null, cellKey: null, cellErr: null, cellBusy: false,
+  busy: null, ui: {}, job: null,
+};
+globalThis.phononApp = app;
+
+const store = {
+  get() { try { return localStorage.getItem(KEY); } catch { return null; } },
+  set(v) { try { localStorage.setItem(KEY, v); } catch {} },
+};
+function preparePhonon(p) {
+  p = prepareProject(p);
+  const d = structuredClone(DEFAULT_PHONON);
+  p.phonon = { ...d, ...(p.phonon || {}), cell: { ...d.cell, ...(p.phonon?.cell || {}) } };
+  return p;
+}
+export const cellKeyOf = P => hashOf([geomKey(P), P.phonon.cell]);
+
+/* ---------------- tray ---------------- */
+const tray = {
+  start(label, cancellable = true) {
+    $('#trayState').textContent = label; $('#trayState').className = 'tray-state';
+    $('#trayBar').style.width = '0%'; $('#trayCancel').hidden = !cancellable; $('#trayEta').textContent = '';
+    this.t0 = performance.now();
+  },
+  progress(f, msg) {
+    $('#trayBar').style.width = (100 * f).toFixed(1) + '%';
+    const el = (performance.now() - this.t0) / 1000;
+    $('#trayEta').textContent = (msg ? msg + ' · ' : '') + (f > 0.05 && f < 1 ? `남은 시간 약 ${Math.max(1, Math.round(el / f - el))}초` : `${el.toFixed(0)}초`);
+  },
+  done(label) { $('#trayState').textContent = label; $('#trayBar').style.width = '100%'; $('#trayCancel').hidden = true; $('#trayEta').textContent = ''; },
+  error(label) { $('#trayState').textContent = label; $('#trayState').className = 'tray-state err'; $('#trayCancel').hidden = true; $('#trayEta').textContent = ''; },
+};
+app.tray = tray;
+$('#trayCancel').onclick = () => { if (app.job) app.job.cancelled = true; };
+
+/* ---------------- pipeline ---------------- */
+let buildTimer = 0;
+// kind: 'geom' (structure), 'cell' (cell / voxel settings), 'calc', 'ui' (view only)
+app.changed = (kind, opts = {}) => {
+  store.set(JSON.stringify(app.P));
+  if (kind === 'geom') { clearTimeout(buildTimer); buildTimer = setTimeout(() => app.ensureBuild(), opts.delay ?? 400); }
+  renderFlow();
+  if (opts.rerender !== false) renderStage();
+};
+
+app.ensureBuild = async () => {
+  const key = buildKey(app.P);
+  if (app.build && app.buildKey === key) return app.build;
+  if (app.building) { app.buildPending = true; return app.buildPromise; }
+  app.building = true;
+  const job = app.job = { cancelled: false };
+  tray.start('구조 계산 중');
+  renderFlow();
+  app.buildPromise = (async () => {
+    try {
+      const res = await buildProject(app.P, activeCase(app.P).items, { progress: f => tray.progress(f), cancelled: () => job.cancelled || app.buildPending });
+      if (res) {
+        freeBuild(app.build);
+        app.build = res; app.buildKey = key; app.buildErr = null;
+        if (app.cell) { app.cell.state = res.ref[res.ref.length - 1]; }
+        const n = Object.keys(res.errors).length, nd = activeCase(app.P).items.filter(d => d.on !== false).length;
+        tray.done(n ? `구조 완료 · 오류 ${n}건` : `구조 완료 · ${res.ref.length}단계${nd ? ` · 결함 ${nd}개` : ''}`);
+      } else tray.done('구조 계산 취소됨');
+    } catch (e) {
+      app.buildErr = e.message; freeBuild(app.build); app.build = null; app.buildKey = null; app.cell = null; app.cellKey = null;
+      tray.error('구조 오류: ' + e.message); console.error(e);
+    }
+    app.building = false;
+    if (app.buildPending) { app.buildPending = false; return app.ensureBuild(); }
+    renderFlow(); renderStage();
+    return app.build;
+  })();
+  return app.buildPromise;
+};
+
+app.cellFailed = () => (app.cellErr && app.cellErrKey === cellKeyOf(app.P) ? app.cellErr : null);
+
+// Calculation cell and voxel grids of the reference structure and (with an active defect case) the defect structure.
+app.ensureCell = async () => {
+  const b = await app.ensureBuild();
+  if (!b) return null;
+  const key = cellKeyOf(app.P) + '|' + app.buildKey;
+  if (app.cell && app.cellKey === key) return app.cell;
+  if (app.cellBusy) return app.cellPromise;
+  app.cellBusy = true;
+  tray.start('복셀 나누는 중', false);
+  renderFlow();
+  app.cellPromise = (async () => {
+    try {
+      const C = app.P.phonon.cell, st = b.ref[b.ref.length - 1];
+      const det = detectLattice(st, b.W, b.D);
+      const center = featureCenter(st, b.W, b.D, det);
+      let region = { x0: 0, y0: 0, Lx: b.W, Ly: b.D, mode: 'area' }, note = null;
+      if (C.mode === 'unit') {
+        const rc = det.nonPeriodic || det.uniform ? null : rectCell(det.a1, det.oneD ? [0, b.D] : det.a2);
+        if (rc) region = { x0: center[0] - rc.Lx / 2, y0: center[1] - rc.Ly / 2, Lx: rc.Lx, Ly: rc.Ly, mode: 'unit' };
+        else note = '직사각 반복 단위를 찾지 못해 그린 영역 전체를 셀로 씁니다';
+      }
+      if (region.mode === 'area' && !det.nonPeriodic && !det.uniform && det.regionPeriodic === false)
+        note = (note ? note + ' · ' : '') + '그린 영역(W × D)이 찾은 반복 주기의 정수배가 아니라, 주기 경계에서 가장자리가 어긋나게 이어 붙습니다';
+      if (det.nonPeriodic) det.info = '영역 안에서 반복을 찾지 못했습니다 — 영역 W × D 자체를 반복 단위로 계산합니다 (패턴이 하나면 정상)';
+      const half = f => tray.progress(f);
+      const ref = await voxelize(st, b.W, b.D, region, C.dx, C.dz, f => half(f * (b.def ? 0.5 : 1)));
+      let def = null;
+      if (b.def) {
+        const ds = b.def.states[b.def.states.length - 1];
+        def = await voxelize(ds, b.W, b.D, region, C.dx, C.dz, f => half(0.5 + 0.5 * f));
+      }
+      app.cell = { ...det, center, region, note, ref, def, state: st };
+      app.cellKey = key; app.cellErr = null;
+      tray.done(`복셀 완료 · ${ref.nx} × ${ref.ny} × ${ref.nz}${def ? ' · 결함 구조 포함' : ''}`);
+    } catch (e) { app.cellErr = e.message; app.cellErrKey = cellKeyOf(app.P); app.cell = null; tray.error('복셀 오류: ' + e.message); console.error(e); }
+    app.cellBusy = false;
+    renderFlow(); renderStage();
+    return app.cell;
+  })();
+  return app.cellPromise;
+};
+app.cellFresh = () => app.cell && app.cellKey === cellKeyOf(app.P) + '|' + app.buildKey;
+
+/* ---------------- flow bar ---------------- */
+function stageStatus(id) {
+  const P = app.P;
+  if (id === 'structure') {
+    if (app.buildErr) return ['err', '오류: ' + app.buildErr];
+    if (app.building || app.buildKey !== buildKey(P)) return ['run', '계산 중…'];
+    const n = Object.keys(app.build?.errors || {}).length, nd = activeCase(P).items.filter(d => d.on !== false).length;
+    return [n ? 'err' : 'ok', `${P.name} · ${P.steps.filter(s => s.on !== false).length}단계${nd ? ` · 결함 ${nd}` : ''}${n ? ` · 오류 ${n}` : ''}`];
+  }
+  if (id === 'cell') {
+    if (app.cellFailed()) return ['err', '오류: ' + app.cellErr];
+    if (app.cellBusy) return ['run', '계산 중…'];
+    if (!app.cellFresh()) return ['stale', '계산 필요'];
+    const miss = SCell.missingMats(app);
+    if (miss.length) return ['err', `음향 물성 없는 재료 ${miss.length}개`];
+    const g = app.cell.ref;
+    return ['ok', `${g.nx}×${g.ny}×${g.nz} 복셀 · ${app.cell.region.mode === 'unit' ? '단위셀' : '영역 전체'}`];
+  }
+  if (!app.server) return ['err', '계산 서버 연결 안 됨'];
+  if (id === 'calc') return SCalc.status(app);
+  return ['stale', '다음 단계에서 구현 (U-c)'];
+}
+
+const ICON = {
+  logo: '<svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 12h3l2-6 3 12 3-9 2 5 2-2h3"/></g></svg>',
+  new: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z M14 3v4h4 M12 11v6 M9 14h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/></svg>',
+  open: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  save: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1z M8 4v5h7V4 M8 20v-6h8v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  sample: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 10h16M4 14h16M4 18h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><rect x="9" y="4" width="6" height="10" fill="var(--surface, #fff)" stroke="currentColor" stroke-width="1.6"/></svg>',
+  dark: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  auto: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg>',
+  light: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+};
+const THEME_KEY = 'phonon.theme', THEMES = { auto: '자동', light: '라이트', dark: '다크' };
+let theme = (() => { try { return localStorage.getItem(THEME_KEY) || 'auto'; } catch { return 'auto'; } })();
+const applyTheme = t => { if (t === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t; };
+applyTheme(theme);
+function cycleTheme() {
+  const order = ['auto', 'light', 'dark'];
+  theme = order[(order.indexOf(theme) + 1) % order.length];
+  try { localStorage.setItem(THEME_KEY, theme); } catch {}
+  applyTheme(theme); renderFlow(); renderStage();
+}
+const iconBtn = (icon, label, title, onclick) => h('button', { class: 'tool', title, onclick }, h('span', { class: 'ic', html: ICON[icon] }), label);
+
+function renderFlow() {
+  $('#flow').replaceChildren(
+    h('div', { class: 'brand' }, h('span', { class: 'logo', html: ICON.logo }),
+      h('div', {}, h('b', {}, 'phonon inspect'), h('span', { class: 'proj' }, '피코초 레이저 초음파 · 3D 탄성파 · 결함 검사'))),
+    h('nav', { class: 'steps', 'aria-label': '단계' }, ...STAGES.map((s, i) => {
+      const [st, txt] = stageStatus(s.id), on = app.stage === s.id;
+      const mark = on ? String(i + 1) : st === 'ok' ? '✓' : st === 'err' ? '!' : String(i + 1);
+      return h('button', { class: `step st-${st}${on ? ' on' : ''}`, title: txt, 'aria-current': on ? 'step' : false,
+        onclick: () => { app.stage = s.id; renderFlow(); renderStage(); } },
+        h('span', { class: 'num' }, mark), h('span', { class: 'txt' }, h('b', {}, s.title), h('small', {}, txt)));
+    })),
+    h('div', { class: 'tools' },
+      iconBtn('new', '새로 만들기', '빈 구조(기판만)로 시작', newBlank),
+      iconBtn('sample', '예제', 'stair-free WL 콘택 예제 (OP / ON 30쌍) 열기', sampleDialog),
+      iconBtn('open', '열기', '프로젝트 열기: Cell Stack Studio 프로젝트, optic RCWA inspect 프로젝트, 이 앱의 프로젝트 (파일 또는 붙여넣기)', openDialog),
+      iconBtn('save', '저장', '프로젝트를 JSON으로 저장 (Studio와 광학 앱에서도 열림)', saveFile),
+      iconBtn(theme, THEMES[theme], `화면 테마: ${THEMES[theme]}`, cycleTheme)),
+  );
+}
+
+function renderStage() {
+  if (!app.ready) return;
+  const s = STAGES.find(x => x.id === app.stage), root = $('#stage');
+  s.mod.render(app, root);
+  root.dataset.stage = s.id;
+}
+app.renderStage = renderStage;
+app.renderFlow = renderFlow;
+
+/* ---------------- files ---------------- */
+function download(name, text) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/json' })), download: name });
+  document.body.append(a); a.click(); a.remove();
+}
+function saveFile() {
+  download((app.P.name || 'project').replace(/[\\/:*?"<>|\s]+/g, '_') + '.json', JSON.stringify(app.P, null, 1));
+}
+function parseProject(text) {
+  const t = text.replace(/^﻿/, '').trim().replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '');
+  if (!t) throw new Error('내용이 비어 있습니다');
+  let p;
+  try { p = JSON.parse(t); } catch (e) { throw new Error('JSON 형식이 아닙니다 — ' + e.message); }
+  if (!p || typeof p !== 'object' || !Array.isArray(p.steps) || !p.steps.length || !p.steps.every(s => typeof s?.type === 'string'))
+    throw new Error('프로젝트 JSON이 아닙니다 (공정 단계 steps가 없음)');
+  delete p.results;              // optical-app results are not used here
+  return p;
+}
+function modal(title, body, buttons) {
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  const close = () => { bg.remove(); document.removeEventListener('keydown', onKey); };
+  const bg = h('div', { class: 'modal-bg' }, h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title, style: 'display:grid;gap:10px' },
+    h('h2', { style: 'margin:0' }, title), ...body, h('div', { style: 'display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap' }, ...buttons(close))));
+  document.addEventListener('keydown', onKey);
+  document.body.append(bg);
+  return close;
+}
+let closeOpen = null;
+function openDialog() {
+  const msg = h('span', { class: 'small', style: 'flex:1;color:var(--bad-ink)', role: 'alert' });
+  const ta = h('textarea', { 'aria-label': '프로젝트 JSON 붙여넣기', spellcheck: 'false', placeholder: '프로젝트 JSON을 붙여넣거나 파일을 고르세요',
+    style: 'width:100%;min-height:240px;box-sizing:border-box;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px' });
+  closeOpen = modal('프로젝트 열기', [
+    h('div', { class: 'small muted' }, 'Cell Stack Studio 프로젝트, optic RCWA inspect에서 저장한 프로젝트(구조만, 또는 결과 포함 — 결과는 버림), 이 앱의 프로젝트를 모두 열 수 있습니다. 광학 앱의 "저장"으로 받은 파일을 그대로 고르면 같은 구조가 열립니다.'),
+    ta], close => [msg,
+    h('button', { class: 'ghost', onclick: close }, '취소'),
+    h('button', { class: 'ghost', onclick: () => $('#fileIn').click() }, '파일 선택…'),
+    h('button', { class: 'pri', onclick: () => { try { app.loadProject(parseProject(ta.value)); close(); } catch (e) { msg.textContent = '불러오지 못했습니다: ' + e.message; } } }, '불러오기')]);
+  ta.focus();
+}
+$('#fileIn').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { app.loadProject(parseProject(await f.text())); closeOpen?.(); }
+  catch (err) { tray.error('파일을 읽을 수 없습니다: ' + err.message); }
+  e.target.value = '';
+};
+const SAMPLES = [['stairfree_OP.json', 'Stair-free WL 콘택 · OP 30쌍 (SiO₂/poly-Si 35/35 nm, 홀 100 nm / 피치 160 nm)'],
+  ['stairfree_ON.json', 'Stair-free WL 콘택 · ON 30쌍 (SiO₂/SiN 35/35 nm)']];
+async function loadSample(f) {
+  const r = await fetch('/studio/projects/' + f);
+  app.loadProject(parseProject(await r.text()));
+}
+function sampleDialog() {
+  modal('예제 열기', [h('div', { class: 'small muted' }, '변수 K = 착지 쌍, U = 미식각 막 수 (U = 2가 1쌍 미식각), NX·NY = 영역에 넣을 홀 개수. 구조 단계 왼쪽 "변수"에서 바꿉니다.'),
+    ...SAMPLES.map(([f, l]) => h('button', { style: 'text-align:left', onclick: () => { document.querySelector('.modal-bg')?.remove(); loadSample(f); } }, l))],
+  close => [h('button', { class: 'ghost', onclick: close }, '닫기')]);
+}
+app.loadProject = p => {
+  app.P = preparePhonon(p);
+  app.cell = null; app.cellKey = null; app.cellErr = null; app.res3 = null;
+  app.ui = { view3d: app.ui.view3d, vpEl: app.ui.vpEl };
+  $('#stage').dataset.stage = '';
+  app.changed('geom', { delay: 10 });
+};
+function newBlank() {
+  if (!confirm('지금 구조를 지우고 빈 구조(기판만)로 시작합니다. 저장하지 않은 내용은 사라집니다. 계속할까요?')) return;
+  app.loadProject({ ...BLANK(), tpl: 'blank' });
+  app.stage = 'structure'; renderFlow(); renderStage();
+}
+
+/* ---------------- boot ---------------- */
+async function boot() {
+  let saved = null;
+  try { const s = JSON.parse(store.get()); if (s?.steps) saved = s; } catch {}
+  if (saved) app.P = preparePhonon(saved);
+  else {
+    try { app.P = preparePhonon(parseProject(await (await fetch('/studio/projects/stairfree_OP.json')).text())); }
+    catch { app.P = preparePhonon({ ...BLANK(), tpl: 'blank' }); }
+  }
+  renderFlow();
+  tray.start('형상 엔진 불러오는 중', false);
+  try {
+    const wasm = await ManifoldModule();
+    wasm.setup(); initManifold(wasm);
+  } catch (e) { tray.error('형상 엔진을 불러오지 못했습니다 (optic_RCWA_inspect 경로 확인): ' + (e.message || e)); console.error(e); return; }
+  try { app.server = await (await fetch('/api/info')).json(); } catch { app.server = null; }
+  app.ready = true;
+  renderStage();
+  app.ensureBuild();
+}
+boot();

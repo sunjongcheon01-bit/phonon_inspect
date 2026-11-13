@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>phonon inspect</title>
+<link rel="stylesheet" href="optic/web/style.css">
+<link rel="stylesheet" href="web/style.css">
+<script type="importmap">
+{"imports":{"three":"/optic/vendor/three/three.module.js","three/addons/controls/OrbitControls.js":"/optic/vendor/three/OrbitControls.js"}}
+</script>
+</head>
+<body>
+<header class="flow" id="flow"></header>
+<main id="stage"></main>
+<footer class="tray" id="tray">
+  <span class="tray-state" id="trayState">준비</span>
+  <div class="tray-bar"><i id="trayBar"></i></div>
+  <span id="trayEta"></span>
+  <button class="ghost" id="trayCancel" hidden>취소</button>
+</footer>
+<input type="file" id="fileIn" accept=".json" hidden>
+<script type="module" src="web/app.js"></script>
+</body>
+</html>

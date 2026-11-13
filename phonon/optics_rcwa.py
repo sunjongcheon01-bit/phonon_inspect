@@ -79,7 +79,7 @@ def build_stack(ids, mats, W, D, hz, lam, extra_eps=None):
     return st, runs
 
 
-def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, verbose=True, extra_eps=None):
+def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, verbose=True, extra_eps=None, progress=None):
     """Per-voxel maps on the padded grid used by the FDTD (n_air void rows on top).
 
     Returns dict: q (absorbed density, 1/nm), Wpe (complex, d(R)/R per unit (d eps/d eta * eta) per nm^3),
@@ -102,6 +102,8 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     G = np.zeros((nz, ny, nx), np.complex128)               # mean_p (i k0 / 2) E_p.E_p / r_p * 2 / A
     A = W * D
     for k in range(nz):
+        if progress and k % 20 == 0:
+            progress(k / nz)
         z = (k - n_air + 0.5) * hz
         E = sol.fields_at(z, xs, ys, which=('E',))['E']     # (P, 3, npol)
         e2 = np.sum(np.abs(E) ** 2, axis=1).mean(axis=1)

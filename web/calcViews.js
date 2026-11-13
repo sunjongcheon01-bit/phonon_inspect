@@ -1,0 +1,290 @@
+// Stage 3 result views: optics maps, strain depth x time map (with down / up split), cross-section animation,
+// measured signal (dR/R, surface motion, spectrum). Axes with ticks, dotted boundary / echo marks (toggles) and a
+// depth axis on the signal chart come from axes.js and depthmodel.js.
+import { h } from '/optic/web/core/util.js';
+import { drawImage, lineChart, colorbar, SERIES } from '/optic/web/ui/plot.js';
+import { framed, hline, polyline, chartOverlay, fkSplit } from './axes.js';
+import { depthModel } from './depthmodel.js';
+
+const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)']];
+const BOUND_C = '#e8a33a', ECHO_C = '#1baf7a';
+
+export function renderCenter(app) {
+  const el = document.getElementById('kCenter'), r = app.res3, u = app.ui;
+  u.calcTab ??= 'dr';
+  const tabs = h('div', { class: 'seg', style: 'margin-bottom:10px' }, ...TABS.map(([k, l]) =>
+    h('button', { class: u.calcTab === k ? 'on' : '', onclick: () => { u.calcTab = k; renderCenter(app); } }, l)));
+  if (!r) { el.replaceChildren(h('div', { class: 'panel' }, tabs, h('div', { class: 'muted' }, '왼쪽에서 계산을 시작하세요. 1D 계산은 RCWA 광학 맵을 포함해 10–20초입니다.'))); return; }
+  const body = u.calcTab === 'optics' ? opticsView(app, r) : u.calcTab === 'eta' ? etaView(app, r) : u.calcTab === 'anim' ? animView(app, r) : drView(app, r);
+  el.replaceChildren(h('div', { class: 'panel' }, tabs, body));
+}
+
+// --- shared: depth model and the dotted-line toggles ---------------------------------------------------------------
+function model(app, r) {
+  if (!r._dm) {
+    let zs = 0;
+    const o = r.optics;
+    if (o) { let bi = o.kSurf; for (let k = o.kSurf; k < o.nzPad; k++) if (o.dTprof[k] > o.dTprof[bi]) bi = k; zs = (bi - o.kSurf + 0.5) * r.grid.hz; }
+    r._dm = depthModel(app, r.grid, zs);
+  }
+  return r._dm;
+}
+const shortLab = l => (l.startsWith('홀 바닥') ? '홀 바닥' : l);
+const marksOf = u => (u.marks ??= { bounds: true, echo: true });
+function marksBar(app, echo = true) {
+  const M = marksOf(app.ui);
+  const cb = (k, label, color) => h('label', { class: 'small', style: `display:inline-flex;gap:4px;align-items:center;margin-right:12px;color:${color}` },
+    h('input', { type: 'checkbox', checked: M[k], onchange: e => { M[k] = e.target.checked; renderCenter(app); } }), label);
+  return h('span', {}, cb('bounds', '경계 깊이 점선', BOUND_C), echo ? cb('echo', '예상 메아리 점선', ECHO_C) : null);
+}
+function boundLines(app, r, g, X, Y, x0, x1, z0, z1) {
+  if (!marksOf(app.ui).bounds) return;
+  for (const b of model(app, r).bounds) if (b.z >= z0 && b.z <= z1) hline(g, X, Y, x0, x1, b.z, `${shortLab(b.label)} ${b.z.toFixed(0)} nm`, BOUND_C);
+}
+const centerWidth = () => Math.max(420, Math.min(1100, (document.getElementById('kCenter')?.clientWidth || 900) - 100));
+
+// --- optics -----------------------------------------------------------------------------------------------------
+function voidMask(g, kSurf, j) {
+  // true where the padded row k at column i is void (air above the surface, open holes)
+  const { nx, ny, nz, ids } = g;
+  return (k, i) => { const kk = k - kSurf; if (kk < 0) return true; if (kk >= nz) return false; return ids[(kk * ny + j) * nx + i] === 0; };
+}
+function imageBlock(app, r, title, data, nx, cmap, range, kSurf, k1, bar, hover) {
+  const g = r.grid, k0 = kSurf, rows = k1 - k0;
+  const img = new Float32Array(rows * nx);
+  for (let k = 0; k < rows; k++) for (let i = 0; i < nx; i++) img[k * nx + i] = data[(k + k0) * nx + i];
+  const cv = drawImage(h('canvas'), img, nx, rows, cmap, range, { hover: (i, k, v) => hover(i, k + k0, v) });
+  const vm = voidMask(g, kSurf, Math.floor(g.ny / 2)), ctx = cv.getContext('2d'), im = ctx.getImageData(0, 0, nx, rows);
+  for (let k = 0; k < rows; k++) for (let i = 0; i < nx; i++) if (vm(k + k0, i)) { const o = 4 * (k * nx + i); im.data[o] = im.data[o + 1] = im.data[o + 2] = 190; }
+  ctx.putImageData(im, 0, 0);
+  const W = nx * g.hx, D = rows * g.hz;
+  const fr = framed(cv, { cssW: 200, cssH: Math.min(480, Math.max(220, rows * 1.6)), x: { lo: 0, hi: W, label: 'x (nm)' }, y: { lo: 0, hi: D, label: '깊이 (nm)' },
+    overlay: (gg, X, Y) => boundLines(app, r, gg, X, Y, 0, W, 0, D) });
+  return h('div', {}, h('div', { class: 'small', style: 'margin-bottom:4px;max-width:270px' }, title), fr, bar);
+}
+function opticsView(app, r) {
+  const o = r.optics; if (!o) return h('div', { class: 'muted' }, '광학 맵이 아직 없습니다');
+  const g = r.grid, dz = g.hz, ks = o.kSurf, u = app.ui, C = app.P.phonon.calc;
+  u.optDepth ??= Math.min(o.nzPad - ks, Math.round(1200 / dz));
+  const k1 = Math.min(o.nzPad, ks + u.optDepth);
+  const depth = k => ((k - ks + 0.5) * dz).toFixed(0);
+  const prof = (arr, name, color) => {
+    const xs = [], ys = [];
+    for (let k = ks; k < k1; k++) { xs.push((k - ks + 0.5) * dz); ys.push(arr[k]); }
+    return lineChart([{ name, color, xs, ys }], { height: 170, xlabel: '깊이 (nm)', ylabel: name, zeroFloor: true });
+  };
+  return h('div', {},
+    h('div', { class: 'small muted', style: 'margin-bottom:8px' },
+      `RCWA 계산 (발생 레이저 ${C.pump} nm, 측정 레이저 ${C.probe} nm, 수직 입사, s·p 평균) · 반사율 ${(100 * o.R).toFixed(1)}% · 흡수율 ${(100 * o.A).toFixed(1)}% (기판 포함) · 회색 = 빈 공간 (홀·공기) · 단면은 가로를 늘려 그림 (눈금은 실제 nm)`),
+    h('div', { style: 'display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
+      h('div', { class: 'field', style: 'width:260px;margin:0' }, h('label', {}, `표시 깊이 ${(u.optDepth * dz).toFixed(0)} nm`),
+        h('input', { type: 'range', min: 20, max: o.nzPad - ks, value: u.optDepth, oninput: e => { u.optDepth = +e.target.value; renderCenter(app); } })),
+      marksBar(app, false)),
+    h('div', { style: 'display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start' },
+      imageBlock(app, r, '음파가 생기는 곳 — 발생 레이저 흡수 (ΔT, 최대 1)', o.dTsec, o.nx, 'inferno', [0, 1], ks, k1,
+        colorbar('inferno', 0, 1, '온도 상승 (상대)'), (i, k, v) => `깊이 ${depth(k)} nm · 온도 상승 ${v.toFixed(3)} (상대)`),
+      imageBlock(app, r, '측정 레이저가 보는 곳 — 측정 감도 (최대 1)', o.sensSec, o.nx, 'seq', [0, 1], ks, k1,
+        colorbar('seq', 0, 1, '감도 (상대)'), (i, k, v) => `깊이 ${depth(k)} nm · 측정 감도 ${v.toFixed(3)} (이 위치의 변형이 반사율을 얼마나 바꾸는지)`),
+      h('div', { style: 'flex:1;min-width:320px' },
+        prof(o.dTprof, '깊이별 음파 발생량 (가로 평균 온도 상승)', SERIES[1]),
+        prof(o.sensProf, '깊이별 측정 감도 (가로 합)', SERIES[0]))),
+    h('div', { class: 'small muted', style: 'margin-top:6px' }, '발생 레이저가 표면 근처에서만 흡수되면 음파도 표면에서만 생기므로, 깊은 곳의 결함은 음파가 내려갔다 돌아오는 메아리(에코)로만 보입니다. 측정 감도가 깊은 곳까지 있으면(투명한 막) 음파가 그 막을 지나가는 동안 반사율이 일정한 주기로 출렁이는 신호(브릴루앙 진동)로도 보입니다.'));
+}
+
+// --- strain depth x time ----------------------------------------------------------------------------------------
+const pick = (r, u) => (u.calcDim === '1d' || !r.r3 ? r.r1 : r.r3);
+function dimSeg(app, r) {
+  const u = app.ui;
+  return r.r3 ? h('div', { class: 'seg' }, ...[['3d', '3D 실제 형상'], ['1d', '1D 층별 평균']].map(([k, l]) =>
+    h('button', { class: (pick(r, u) === r.r3 ? '3d' : '1d') === k ? 'on' : '', onclick: () => { u.calcDim = k; renderCenter(app); } }, l))) : h('span', { class: 'small muted' }, r.r1 ? '1D 층별 평균 결과 (3D는 아직 없음)' : '');
+}
+function etaView(app, r) {
+  const u = app.ui, R = pick(r, u); if (!R) return h('div', { class: 'muted' }, 'FDTD 결과가 아직 없습니다');
+  const { etaNt: nt, etaNz: nzp, kSurf: ks, dz } = R, nz = nzp - ks;
+  u.etaDir ??= 'all';
+  let src = R.eta;
+  if (u.etaDir !== 'all') { R._fk ??= fkSplit(R.eta, nt, nzp); src = R._fk[u.etaDir]; }
+  const img = new Float32Array(nz * nt);
+  for (let k = 0; k < nz; k++) for (let t = 0; t < nt; t++) img[k * nt + t] = src[t * nzp + k + ks];
+  const sorted = Float32Array.from(img, Math.abs).sort(), m = sorted[Math.floor(sorted.length * 0.995)] || 1;
+  const cv = drawImage(h('canvas'), img, nt, nz, 'div', [-m, m], { hover: (t, k, v) => `시간 ${(R.etaT0 + t * R.etaDt).toFixed(0)} ps · 깊이 ${((k + 0.5) * dz).toFixed(0)} nm · 변형 ${v.toExponential(2)}` });
+  const T1 = R.etaT0 + (nt - 1) * R.etaDt, D = nz * dz, dm = model(app, r), M = marksOf(u);
+  const fr = framed(cv, { cssW: centerWidth(), cssH: 430, x: { lo: R.etaT0, hi: T1, label: '시간 (ps)' }, y: { lo: 0, hi: D, label: '깊이 (nm)' },
+    overlay: (g, X, Y) => {
+      boundLines(app, r, g, X, Y, R.etaT0, T1, 0, D);
+      if (!M.echo) return;
+      for (const b of dm.bounds.filter(b => b.z > dm.zs + dz)) {
+        const pts = dm.path(b).filter(([t]) => t <= T1).map(([t, z]) => [X(t), Y(z)]);
+        polyline(g, pts, ECHO_C, pts.length > 40 ? `${shortLab(b.label)} 메아리` : null);
+      }
+      if (dm.zs > 0.3 * D) polyline(g, dm.upDirect().filter(([t]) => t <= T1).map(([t, z]) => [X(t), Y(z)]), ECHO_C, '위로 가는 직접파');
+    } });
+  return h('div', {},
+    h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px' }, dimSeg(app, r),
+      h('div', { class: 'seg' }, ...[['all', '전체'], ['down', '내려가는 파'], ['up', '올라오는 파']].map(([k, l]) =>
+        h('button', { class: u.etaDir === k ? 'on' : '', title: k === 'all' ? '' : '깊이 × 시간 그림을 2차원 주파수 분해(f–k)해서 줄의 기울기 방향으로 나눕니다. 움직이지 않는 성분(데워진 막의 정적 팽창)은 빠집니다', onclick: () => { u.etaDir = k; renderCenter(app); } }, l))),
+      marksBar(app)),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '음파가 깊이 방향으로 어떻게 움직이는지 (가로 평균 변형 η_zz). 비스듬한 줄 = 내려가거나 올라오는 음파 펄스, 기울기 = 음속. 빨강 = 늘어남, 파랑 = 눌림. 초록 점선 = 음원 깊이에서 출발해 경계에서 반사되어 표면으로 돌아오는 예상 경로 (층별 평균 음속 기준).'),
+    fr, colorbar('div', -m, m, '변형 η_zz (최대 온도 상승 1 K 기준)'));
+}
+
+// --- animation --------------------------------------------------------------------------------------------------
+// With a frame store (3D runs since v3): any plane (x–z, y–z, x–y), any position, all / down / up parts, fetched
+// from the server per plane. Without one: the embedded x–z middle section.
+const i8 = b64 => { const s = atob(b64), u = new Int8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = (s.charCodeAt(i) << 24) >> 24; return u; };
+function sliceOf(app, R) {
+  const u = app.ui, st = R.store;
+  if (!st) return { legacy: true };
+  const [, , nzS, nyS, nxS] = st.shape, ks = R.kSurf;
+  u.animPlane ??= 'xz'; u.animComp ??= 'all';
+  const posMax = u.animPlane === 'xz' ? nyS - 1 : u.animPlane === 'yz' ? nxS - 1 : nzS - 1;
+  if (u.animPos == null || u.animPosPlane !== u.animPlane) {
+    u.animPos = u.animPlane === 'xy' ? Math.min(nzS - 1, ks + Math.round(200 / st.hz)) : Math.floor((posMax + 1) / 2);
+    u.animPosPlane = u.animPlane;
+  }
+  u.animPos = Math.max(0, Math.min(posMax, u.animPos));
+  const key = `${st.id}|${u.animPlane}|${u.animPos}|${u.animComp}`;
+  R._slices ??= {};
+  if (!R._slices[key]) {
+    R._slices[key] = { loading: true };
+    fetch(`/api/slice?store=${st.id}&plane=${u.animPlane}&pos=${u.animPos}&comp=${u.animComp}`).then(r => r.json()).then(d => {
+      R._slices[key] = d.error ? { error: d.error } : { ...d, q: i8(d.frames) };
+      if (app.stage === 'calc' && app.ui.calcTab === 'anim') renderCenter(app);
+    }).catch(e => { R._slices[key] = { error: e.message }; });
+  }
+  return { key, posMax, d: R._slices[key], st };
+}
+function animView(app, r) {
+  const R = r.r3, u = app.ui;
+  if (!R?.frames && !R?.store) return h('div', { class: 'muted' }, '음파 애니메이션은 3D 계산에서 나옵니다 — 왼쪽 "3D 계산 — 실제 형상"');
+  const S = sliceOf(app, R), g = r.grid, ks = R.kSurf;
+  u.animSpeed ??= 1;
+  u.animDepth ??= Math.round(1500 / R.dz);
+  // frames as (nf, A, B) with rows A (depth for x–z / y–z, y for x–y) and columns B, and the geometry of a pixel
+  let nf, A, B, data, scale, hB, hA, plane = S.legacy ? 'xz' : u.animPlane, colLabel, rowLabel, isDepth, vm, t;
+  if (S.legacy) {
+    [A, B] = R.frameShape; nf = R.frameT.length; data = R.frames; scale = R.frameScale; t = R.frameT;
+    hB = g.hx; hA = R.dz; colLabel = 'x (nm)'; rowLabel = '깊이 (nm)'; isDepth = true;
+    const j = Math.floor(g.ny / 2);
+    vm = (k, i) => { const kk = k - ks; return kk < 0 || (kk < g.nz && g.ids[(kk * g.ny + j) * g.nx + i] === 0); };
+  } else {
+    const d = S.d;
+    if (!d || d.loading || d.error) return h('div', {}, animControls(app, R, S, null), h('div', { class: d?.error ? 'note err' : 'muted' }, d?.error ? '단면을 읽지 못했습니다: ' + d.error : '단면 불러오는 중…'));
+    [nf, A, B] = d.shape; data = d.q; scale = d.scale; t = d.t;
+    const s = S.st.stride;
+    isDepth = plane !== 'xy';
+    hA = isDepth ? d.hz : d.hy; hB = plane === 'yz' ? d.hy : d.hx;
+    colLabel = plane === 'yz' ? 'y (nm)' : 'x (nm)'; rowLabel = isDepth ? '깊이 (nm)' : 'y (nm)';
+    const at = (kk, jj, ii) => kk < 0 ? 0 : kk >= g.nz ? 1 : g.ids[(kk * g.ny + Math.min(g.ny - 1, jj)) * g.nx + Math.min(g.nx - 1, ii)];
+    vm = plane === 'xz' ? (k, i) => at(k - ks, d.pos * s, i * s) === 0
+      : plane === 'yz' ? (k, j) => at(k - ks, j * s, d.pos * s) === 0
+        : (j, i) => at(d.pos - ks, j * s, i * s) === 0;
+  }
+  u.animF = Math.min(u.animF ?? 0, nf - 1);
+  const k0 = isDepth ? ks : 0, k1 = isDepth ? Math.min(A, ks + u.animDepth) : A, rows = k1 - k0;
+  const cv = h('canvas', { width: B, height: rows });
+  const lab = h('b', { style: 'min-width:90px;display:inline-block' });
+  const draw = f => {
+    const fr = data.subarray(f * A * B, (f + 1) * A * B), img = new Float32Array(rows * B);
+    for (let k = 0; k < rows; k++) for (let i = 0; i < B; i++) img[k * B + i] = fr[(k + k0) * B + i] / 127;
+    drawImage(cv, img, B, rows, 'div', [-1, 1]);
+    const ctx = cv.getContext('2d'), im = ctx.getImageData(0, 0, B, rows);
+    for (let k = 0; k < rows; k++) for (let i = 0; i < B; i++) if (vm(k + k0, i)) { const o = 4 * (k * B + i); im.data[o] = im.data[o + 1] = im.data[o + 2] = 70; }
+    ctx.putImageData(im, 0, 0);
+    lab.textContent = `t = ${t[f].toFixed(0)} ps`;
+  };
+  const W = B * hB, D = rows * hA;
+  const cssW = isDepth ? Math.max(220, Math.min(480, B * 3)) : Math.min(480, Math.max(220, B * 5));
+  const cssH = isDepth ? Math.min(560, Math.max(260, rows * 1.3)) : cssW * D / W;
+  const fr = framed(cv, { cssW, cssH, x: { lo: 0, hi: W, label: colLabel }, y: { lo: 0, hi: D, label: rowLabel },
+    overlay: isDepth ? (gg, X, Y) => boundLines(app, r, gg, X, Y, 0, W, 0, D) : null });
+  const slider = h('input', { type: 'range', min: 0, max: nf - 1, value: u.animF, style: 'flex:1', oninput: e => { u.animF = +e.target.value; draw(u.animF); } });
+  const go = f => { u.animF = (f + nf) % nf; slider.value = u.animF; draw(u.animF); };
+  const play = h('button', {}, '재생');
+  const stop = () => { if (u.animTimer) { clearInterval(u.animTimer); u.animTimer = null; } play.textContent = '재생'; };
+  const start = () => {
+    stop(); play.textContent = '멈춤';
+    u.animTimer = setInterval(() => { if (!document.body.contains(cv)) { clearInterval(u.animTimer); u.animTimer = null; return; } go(u.animF + 1); }, 90 / u.animSpeed);
+  };
+  play.onclick = () => (u.animTimer ? stop() : start());
+  if (u.animTimer) start();
+  const speed = h('select', { title: '재생 속도', onchange: e => { u.animSpeed = +e.target.value; if (u.animTimer) start(); } },
+    ...[0.25, 0.5, 1, 2, 4].map(s => h('option', { value: s, selected: u.animSpeed === s }, `×${s}`)));
+  requestAnimationFrame(() => draw(u.animF));
+  const compTxt = { all: '전체 변형', down: '내려가는 파만', up: '올라오는 파만' }[S.legacy ? 'all' : u.animComp];
+  return h('div', {},
+    animControls(app, R, S, nf),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `${compTxt} (변형 η_zz: 빨강 = 늘어남, 파랑 = 눌림). 진한 회색 = 빈 공간 (공기·열린 홀). 프레임 간격 ${(t[1] - t[0] || 0).toFixed(0)} ps. 색 범위는 이 단면의 전체 프레임 공통 (±${scale.toExponential(1)}).${S.legacy ? ' 이 결과는 가운데 x–z 단면만 저장된 이전 형식입니다 — 3D를 다시 계산하면 단면 방향·위치·성분을 고를 수 있습니다.' : u.animComp !== 'all' ? ' 방향 분리는 수직 응력·속도로 나눈 근사입니다: 수직으로 진행하는 파에는 정확하고, 비스듬한 파·횡파는 일부 섞입니다. 움직이지 않는 열팽창 성분은 빠집니다.' : ''}`),
+    h('div', { style: 'display:flex;gap:6px;align-items:center;margin-bottom:6px;max-width:760px' },
+      h('button', { title: '한 프레임 뒤로', onclick: () => { stop(); go(u.animF - 1); } }, '◀'), play,
+      h('button', { title: '한 프레임 앞으로', onclick: () => { stop(); go(u.animF + 1); } }, '▶'),
+      h('span', { class: 'small muted' }, '속도'), speed, slider, lab),
+    isDepth ? h('div', { style: 'display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
+      h('div', { class: 'field', style: 'width:260px;margin:0' }, h('label', {}, `표시 깊이 ${(u.animDepth * R.dz).toFixed(0)} nm`),
+        h('input', { type: 'range', min: 20, max: A - ks, value: u.animDepth, oninput: e => { u.animDepth = +e.target.value; renderCenter(app); } })),
+      marksBar(app, false)) : null,
+    fr);
+}
+function animControls(app, R, S, nf) {
+  const u = app.ui;
+  if (S.legacy) return null;
+  const st = S.st, ks = R.kSurf, plane = u.animPlane;
+  const posLab = plane === 'xz' ? `y = ${((u.animPos + 0.5) * st.hy).toFixed(0)} nm` : plane === 'yz' ? `x = ${((u.animPos + 0.5) * st.hx).toFixed(0)} nm` : `깊이 = ${((u.animPos - ks + 0.5) * st.hz).toFixed(0)} nm`;
+  return h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px' },
+    h('div', { class: 'seg' }, ...[['xz', '세로 x–z'], ['yz', '세로 y–z'], ['xy', '가로 x–y (깊이 고정)']].map(([k, l]) =>
+      h('button', { class: plane === k ? 'on' : '', onclick: () => { u.animPlane = k; renderCenter(app); } }, l))),
+    h('div', { class: 'field', style: 'width:220px;margin:0' }, h('label', {}, `단면 위치 ${posLab}`),
+      h('input', { type: 'range', min: plane === 'xy' ? ks : 0, max: S.posMax, value: u.animPos, onchange: e => { u.animPos = +e.target.value; renderCenter(app); } })),
+    h('div', { class: 'seg' }, ...[['all', '전체'], ['down', '내려가는 파'], ['up', '올라오는 파']].map(([k, l]) =>
+      h('button', { class: u.animComp === k ? 'on' : '', onclick: () => { u.animComp = k; renderCenter(app); } }, l))),
+    st.stride > 1 ? h('span', { class: 'small muted' }, `저장 해상도: 가로 ${st.stride}칸마다 1칸`) : null);
+}
+
+// --- dR/R, displacement, spectrum ---------------------------------------------------------------------------------
+function spectrum(t, x, fmax = 300) {
+  const n = x.length, dt = (t[1] - t[0]) * 1e-12, w = i => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
+  const fs = [], A = [];
+  for (let f = 2; f <= fmax; f += 1) {
+    let re = 0, im = 0;
+    const om = 2 * Math.PI * f * 1e9 * dt;
+    for (let i = 0; i < n; i++) { const v = x[i] * w(i); re += v * Math.cos(om * i); im -= v * Math.sin(om * i); }
+    fs.push(f); A.push(Math.hypot(re, im));
+  }
+  return [fs, A];
+}
+function drView(app, r) {
+  const u = app.ui, raw = !!u.drRaw;
+  if (!r.r1) return h('div', { class: 'muted' }, 'FDTD 결과가 아직 없습니다');
+  const runs = [[r.r1, '1D 층별 평균', SERIES[1], true], ...(r.r3 ? [[r.r3, '3D 실제 형상', SERIES[0], false]] : [])];
+  const ser = key => runs.map(([R, n, c, d]) => ({ name: n, color: c, dash: d, xs: Array.from(R.t), ys: Array.from(R[key]) }));
+  const sp = runs.map(([R, n, c, d]) => { const [fs, A] = spectrum(R.t, R.dRac); const m = Math.max(...A) || 1; return { name: n, color: c, dash: d, xs: fs, ys: A.map(v => v / m) }; });
+  const dm = model(app, r), M = marksOf(u);
+  const x0 = Math.min(...runs.map(([R]) => R.t[0])), x1 = Math.max(...runs.map(([R]) => R.t[R.t.length - 1]));
+  // top depth axis: auto = round trip for a shallow source, one-way for a deep one, off for laterally mixed structures
+  u.drDepth ??= 'auto';
+  const autoMode = dm.complex ? 'off' : dm.zs < 0.5 * dm.depth ? 'round' : 'oneway';
+  const mode = u.drDepth === 'auto' ? autoMode : u.drDepth;
+  const maxZ = dm.depth + 300;
+  const top = mode === 'off' ? null : {
+    label: mode === 'round' ? '메아리를 보낸 깊이 (nm, 왕복 · 첫 메아리 기준)' : '음파 펄스가 지나는 깊이 (nm, 편도)',
+    ticks: (() => { const z1 = dm.timeToDepth(x1, mode) ?? maxZ, span = Math.abs(z1 - (mode === 'round' ? dm.zs : dm.zs < 0.5 * dm.depth ? dm.zs : 0)) || maxZ;
+      const step = [50, 100, 200, 250, 500, 1000].find(s => span / s <= 8) || 1000, out = []; for (let z = 0; z <= maxZ; z += step) out.push(z); return out; })(),
+    toX: z => dm.depthToTime(z, mode) };
+  const vlines = M.echo ? dm.echoes.map(e => ({ x: e.t, label: `${shortLab(e.label)} 메아리`, color: ECHO_C })) : [];
+  const ch1 = chartOverlay(lineChart(ser(raw ? 'dR' : 'dRac'), { height: 260, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (상대)' }), { x0, x1, vlines, topAxis: top });
+  const ch2 = chartOverlay(lineChart(ser(raw ? 'us' : 'usac'), { height: 200, xlabel: '시간 (ps)', ylabel: '표면 움직임 (pm)' }), { x0, x1, vlines });
+  const names = { round: '왕복', oneway: '편도', off: '끔' };
+  return h('div', {},
+    h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
+      h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: raw, onchange: e => { u.drRaw = e.target.checked; renderCenter(app); } }), ' 느린 열 변화 포함 (원 신호)'),
+      h('span', { class: 'small' }, '위쪽 깊이 눈금'),
+      h('div', { class: 'seg' }, ...[['auto', `자동 (${names[autoMode]})`], ['round', '왕복'], ['oneway', '편도'], ['off', '끔']].map(([k, l]) =>
+        h('button', { class: u.drDepth === k ? 'on' : '', title: { auto: '음원 깊이와 구조를 보고 고릅니다', round: '이 시각에 들어온 첫 메아리가 어느 깊이에서 반사되었는가 (표면 근처 음원)', oneway: '이 시각에 음파 펄스가 어느 깊이를 지나는가 (깊은 음원, 투명 막의 브릴루앙 진동)', off: '' }[k], onclick: () => { u.drDepth = k; renderCenter(app); } }, l))),
+      h('label', { class: 'small', style: `display:inline-flex;gap:4px;align-items:center;color:${ECHO_C}` },
+        h('input', { type: 'checkbox', checked: M.echo, onchange: e => { M.echo = e.target.checked; renderCenter(app); } }), '예상 메아리 도착 점선')),
+    dm.complex && mode !== 'off' ? h('div', { class: 'note', style: 'margin-bottom:6px' }, '이 구조는 같은 깊이에 음속이 다른 재료가 섞여 있어, 시간 ↔ 깊이 대응이 하나로 정해지지 않습니다. 깊이 눈금은 층별 평균 음속 기준의 대략값입니다.') : null,
+    h('div', { class: 'small muted', style: 'margin-bottom:4px' }, raw ? '데워진 막이 천천히 식는 변화까지 포함한 계산 그대로' : '음파 성분만: 느린 열 변화(20 ps 이동 평균)를 뺀 신호 — 실측 데이터 처리와 같음'),
+    ch1, ch2,
+    lineChart(sp, { height: 200, xlabel: '주파수 (GHz)', ylabel: '신호 주파수 성분 (최대 1)', zeroFloor: true }),
+    h('div', { class: 'small muted' }, `측정 신호 = 측정 레이저가 본 반사율 변화. 절대 크기는 재료 계수(대략값) 때문에 참고용이고, 모양과 시간(메아리 도착 시각)이 의미 있습니다. 깊이 눈금과 점선은 층별 평균 음속 기준이며 첫 메아리에만 맞습니다 (두 번 왕복한 메아리는 두 배 깊게 읽힘, 3D의 횡파 성분은 더 느림). 음원 깊이 ${dm.zs.toFixed(0)} nm (발생 레이저 흡수 최대). 주파수 그래프의 좁은 봉우리는 투명한 막의 브릴루앙 진동(f = 2nv/λ)이나 막 공진입니다.`));
+}

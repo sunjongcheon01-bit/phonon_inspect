@@ -1,0 +1,180 @@
+// Stage 2 — calculation cell and voxels: which cell is computed (the whole drawn area as a periodic supercell, or the
+// smallest rectangular unit cell), the voxel size and what it resolves, the voxel views (top view at a depth, vertical
+// section; reference / defect / difference), and the acoustic + optical properties of every material.
+import { h } from '/optic/web/core/util.js';
+import { thinFilms } from './voxel.js';
+import { framed, hline } from './axes.js';
+
+const PROPS = [['rho', 'ρ (kg/m³)', 1], ['vL', 'vL (m/s)', 1], ['vT', 'vT (m/s)', 1], ['alpha100', 'α₁₀₀ (1/m)', 1e4], ['gamma', '3Bβ (Pa/K)', 1e5]];
+const hex = s => [1, 3, 5].map(i => parseInt((s || '#999999').slice(i, i + 2), 16));
+
+// acoustic table entry of a Studio material: the chosen key, else the id itself or an alias in the table
+export function acKey(app, id) {
+  const T = app.server?.materials || {}, pick = app.P.phonon.matKey[id];
+  if (pick && T[pick]) return pick;
+  if (T[id]) return id;
+  for (const [k, r] of Object.entries(T)) if (r.aliases.includes(id)) return k;
+  return null;
+}
+export function matProps(app, id) {
+  const k = acKey(app, id); if (!k) return null;
+  return { ...app.server.materials[k], ...(app.P.phonon.matEdit[id] || {}), key: k };
+}
+const usedMats = app => {
+  const c = app.cell; if (!c) return [];
+  return [...new Set([...c.ref.mats, ...(c.def?.mats || [])])];
+};
+export const missingMats = app => (app.server ? usedMats(app).filter(id => !acKey(app, id)) : []);
+
+export function render(app, root) {
+  if (root.dataset.stage !== 'cell') {
+    root.dataset.stage = 'cell';
+    root.replaceChildren(h('div', { class: 'grid3', style: 'grid-template-columns:300px minmax(0,1fr) 400px' },
+      h('div', { class: 'pane left', id: 'cLeft', style: 'padding:12px' }),
+      h('div', { class: 'center', id: 'cCenter' }),
+      h('div', { class: 'pane right', id: 'cRight', style: 'padding:12px' })));
+  }
+  if (!app.cellFresh() && !app.cellBusy && !app.cellFailed()) app.ensureCell();
+  renderLeft(app); renderCenter(app); renderRight(app);
+}
+
+function estimate(app) {
+  const c = app.cell, g = c.ref, mats = usedMats(app).map(id => matProps(app, id)).filter(Boolean);
+  if (!mats.length) return null;
+  const vLmin = Math.min(...mats.map(m => m.vL)), vTmin = Math.min(...mats.map(m => m.vT)), vmax = Math.max(...mats.map(m => m.vL));
+  const dx = g.hx * 1e-9, dy = g.hy * 1e-9, dz = g.hz * 1e-9;
+  const dt3 = 0.8 / (vmax * Math.sqrt(1 / dx ** 2 + 1 / dy ** 2 + 1 / dz ** 2)), dt1 = 0.8 * dz / vmax;
+  const cells = g.nx * g.ny * (g.nz + Math.round(300 / g.hz) + 3);
+  const t = 800e-12, steps3 = t / dt3;
+  return { f1: vLmin / (10 * dz) / 1e9, f3: vTmin / (10 * Math.max(dx, dy, dz)) / 1e9, cells, steps3: Math.round(steps3),
+    sec3: cells * steps3 * 2.7e-7, steps1: Math.round(t / dt1) };
+}
+const dur = s => (s < 90 ? `${s.toFixed(0)}초` : s < 5400 ? `${(s / 60).toFixed(0)}분` : `${(s / 3600).toFixed(1)}시간`);
+
+function renderLeft(app) {
+  const P = app.P, C = P.phonon.cell, c = app.cell, el = document.getElementById('cLeft');
+  const set = (k, v) => { C[k] = v; app.changed('cell'); };
+  const num = (k, label, step, hint) => h('div', { class: 'field' }, h('label', { title: hint }, label),
+    h('input', { type: 'number', step, min: 0.5, value: C[k], onchange: e => set(k, Math.max(0.5, +e.target.value)) }));
+  const fresh = app.cellFresh();
+  const est = fresh ? estimate(app) : null;
+  const thin = fresh ? thinFilms(c.ref) : new Map();
+  el.replaceChildren(
+    h('h2', {}, '계산 셀'),
+    h('div', { class: 'seg', style: 'margin-bottom:6px' }, ...[['area', '그린 영역 전체'], ['unit', '단위셀 (자동)']].map(([k, l]) =>
+      h('button', { class: C.mode === k ? 'on' : '', title: k === 'area' ? '구조 단계의 W × D 영역 전체를 주기 경계로 계산합니다. 결함 케이스(예: 홀 하나 미식각)는 이 영역마다 하나씩 있는 것이 됩니다 — 영역에 홀을 N × N개 넣으면 N²개 중 1개 결함' : '그린 영역에서 찾은 격자의 가장 작은 직사각 반복 단위만 계산합니다 (빠름). 모든 홀이 같으므로 결함은 "모든 홀이 결함"인 경우가 됩니다',
+        onclick: () => set('mode', k) }, l))),
+    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, C.mode === 'area'
+      ? '홀 하나만 결함인 경우를 보려면 구조 단계에서 영역에 홀을 여러 개(NX × NY) 넣고 결함 케이스에 홀 하나의 결함을 그리세요.'
+      : '단위셀 계산은 모든 홀이 같은 구조입니다 (배열 전체 결함).'),
+    h('h3', {}, '복셀 크기'),
+    h('div', { class: 'pair' }, num('dx', '가로 dx (nm)', 0.5, '가로 복셀 크기. 파장의 1/10 이하 권장'), num('dz', '깊이 dz (nm)', 0.5, '깊이 복셀 크기. 가장 얇은 막이 3칸 이상이 되게')),
+    !c ? h('div', { class: 'small muted' }, app.cellBusy ? '복셀 나누는 중…' : app.cellFailed() ? '오류: ' + app.cellErr : '구조를 먼저 계산합니다…') :
+      h('div', {},
+        c.note ? h('div', { class: 'note', style: 'margin:6px 0' }, c.note) : null,
+        h('table', { class: 'kvt small', style: 'margin:8px 0' },
+          h('tr', {}, h('td', {}, '셀'), h('td', { class: 'mono' }, `${c.region.Lx.toFixed(1)} × ${c.region.Ly.toFixed(1)} nm`)),
+          h('tr', {}, h('td', {}, '복셀'), h('td', { class: 'mono' }, `${c.ref.nx} × ${c.ref.ny} × ${c.ref.nz} (${(c.ref.nx * c.ref.ny * c.ref.nz / 1e6).toFixed(2)} M)`)),
+          h('tr', {}, h('td', {}, '간격'), h('td', { class: 'mono' }, `${c.ref.hx.toFixed(2)}, ${c.ref.hy.toFixed(2)}, ${c.ref.hz.toFixed(2)} nm`)),
+          h('tr', {}, h('td', {}, '깊이'), h('td', { class: 'mono' }, `${(c.ref.zTop - c.ref.zBot).toFixed(0)} nm (+ 기판 연장 300 nm)`)),
+          h('tr', {}, h('td', {}, '격자'), h('td', {}, c.info || '—')),
+          h('tr', {}, h('td', {}, '결함 구조'), h('td', {}, c.def ? '있음 (구조 단계의 결함 케이스)' : '없음'))),
+        est ? h('div', {},
+          h('h3', {}, '해상도 · 계산량'),
+          h('table', { class: 'kvt small' },
+            h('tr', {}, h('td', { title: '1D: 가장 느린 종파 속도 / (10 dz)' }, '정확한 주파수 (1D)'), h('td', { class: 'mono' }, `≤ ${est.f1.toFixed(0)} GHz`)),
+            h('tr', {}, h('td', { title: '3D: 가장 느린 횡파 속도 / (10 × 가장 큰 복셀 변)' }, '정확한 주파수 (3D)'), h('td', { class: 'mono' }, `≤ ${est.f3.toFixed(0)} GHz`)),
+            h('tr', {}, h('td', {}, '3D 계산 (800 ps)'), h('td', { class: 'mono' }, `${est.steps3} 스텝 · 약 ${dur(est.sec3)}`)),
+            h('tr', {}, h('td', {}, '1D 계산 (800 ps)'), h('td', { class: 'mono' }, `${est.steps1} 스텝 · 1초 이내`)))) : null,
+        thin.size ? h('div', { class: 'note err', style: 'margin-top:8px' }, '복셀 3칸보다 얇은 막: ',
+          [...thin].map(([m, t]) => `${P.materials.find(x => x.id === m)?.name || m} ${t.toFixed(1)} nm`).join(', '),
+          ' — dz를 줄이세요 (얇은 막은 사라지거나 두께가 틀립니다)') : null));
+}
+
+function matColor(app, m) { return app.P.materials.find(x => x.id === m)?.color || '#999999'; }
+
+// image of a 2D id slice; diff marks voxels where the defect differs from the reference
+function sliceCanvas(app, g, get, w, hgt, sx, sy, diff) {
+  const cv = h('canvas', { width: w, height: hgt, style: `width:${w * sx}px;height:${hgt * sy}px;image-rendering:pixelated;border:1px solid var(--line);border-radius:4px` });
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(w, hgt);
+  const cols = [[255, 255, 255], ...g.mats.map(m => hex(matColor(app, m)))];
+  for (let y = 0; y < hgt; y++) for (let x = 0; x < w; x++) {
+    const [id, d] = get(x, y), o = 4 * (y * w + x), c = cols[id] || [200, 200, 200];
+    if (diff && d) { img.data[o] = 230; img.data[o + 1] = 30; img.data[o + 2] = 60; }
+    else { img.data[o] = c[0]; img.data[o + 1] = c[1]; img.data[o + 2] = c[2]; }
+    img.data[o + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return cv;
+}
+
+function renderCenter(app) {
+  const el = document.getElementById('cCenter'), c = app.cell;
+  if (!c || !app.cellFresh()) { el.replaceChildren(h('div', { class: 'panel' }, h('div', { class: 'muted' }, app.cellBusy ? '복셀 나누는 중…' : app.cellFailed() || '대기 중'))); return; }
+  const u = app.ui, g = c.ref, which = c.def ? (u.cellWhich || 'ref') : 'ref';
+  const G = which === 'def' ? c.def : g, diff = which === 'diff';
+  u.cellK = Math.min(u.cellK ?? Math.round(g.nz * 0.1), g.nz - 1);
+  u.cellJ = Math.min(u.cellJ ?? Math.floor(g.ny / 2), g.ny - 1);
+  const k = u.cellK, j = u.cellJ, nx = g.nx, ny = g.ny, nz = g.nz;
+  const at = (G2, i, jj, kk) => G2.ids[(kk * ny + jj) * nx + i];
+  const pick = (i, jj, kk) => [diff ? at(c.def, i, jj, kk) : at(G, i, jj, kk), c.def ? at(c.def, i, jj, kk) !== at(g, i, jj, kk) : false];
+  // top view: ~ 320 px wide; section: real aspect when it fits, else stretched sideways (noted)
+  const s1 = Math.max(1, Math.floor(320 / Math.max(nx, ny)));
+  const secH = Math.min(560, nz * 2), sy = secH / nz, sxReal = sy * g.hx / g.hz, sx = Math.max(sxReal, Math.min(360 / nx, 6));
+  const stretch = sx / sxReal;
+  const top = sliceCanvas(app, g, (x, y) => pick(x, y, k), nx, ny, s1, s1, diff || which === 'ref' && !!c.def && u.cellMark);
+  const sec = sliceCanvas(app, g, (x, z) => pick(x, j, z), nx, nz, sx, sy, diff || which === 'ref' && !!c.def && u.cellMark);
+  sec.style.cursor = 'crosshair'; top.style.cursor = 'crosshair';
+  sec.onclick = e => { const r = sec.getBoundingClientRect(); u.cellK = Math.min(nz - 1, Math.max(0, Math.floor((e.clientY - r.top) / r.height * nz))); renderCenter(app); };
+  top.onclick = e => { const r = top.getBoundingClientRect(); u.cellJ = Math.min(ny - 1, Math.max(0, Math.floor((e.clientY - r.top) / r.height * ny))); renderCenter(app); };
+  const depth = kk => (kk + 0.5) * g.hz;
+  const nDiff = c.def ? (() => { let n = 0; for (let q = 0; q < g.ids.length; q++) if (g.ids[q] !== c.def.ids[q]) n++; return n; })() : 0;
+  const legend = h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;margin-top:6px' },
+    ...[...new Set([...g.mats, ...(c.def?.mats || [])])].map(m => h('span', { class: 'small' },
+      h('i', { style: `display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;background:${matColor(app, m)}` }), app.P.materials.find(x => x.id === m)?.name || m)),
+    h('span', { class: 'small' }, h('i', { style: 'display:inline-block;width:10px;height:10px;border:1px solid var(--line);margin-right:4px;background:#fff' }), '빈 공간'),
+    c.def ? h('span', { class: 'small' }, h('i', { style: 'display:inline-block;width:10px;height:10px;margin-right:4px;background:rgb(230,30,60)' }), '결함 − 정상 차이') : null);
+  el.replaceChildren(h('div', { class: 'panel' },
+    h('div', { class: 'panel-h' }, h('h2', {}, '복셀 단면'), h('span', { class: 'sp' }),
+      c.def ? h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함'], ['diff', '차이']].map(([kk, l]) =>
+        h('button', { class: which === kk ? 'on' : '', onclick: () => { u.cellWhich = kk; renderCenter(app); } }, l))) : null),
+    c.def ? h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `결함 구조와 정상 구조가 다른 복셀 ${nDiff.toLocaleString()}개 (${(nDiff * g.hx * g.hy * g.hz).toExponential(2)} nm³)`) : null,
+    h('div', { style: 'display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap' },
+      h('div', {}, h('div', { class: 'small muted' }, `위에서 본 단면 · 깊이 ${depth(k).toFixed(1)} nm (오른쪽 그림 클릭으로 깊이 선택)`),
+        framed(top, { cssW: nx * s1, cssH: ny * s1, x: { lo: 0, hi: nx * g.hx, label: 'x (nm)' }, y: { lo: 0, hi: ny * g.hy, label: 'y (nm)' },
+          overlay: (gg, X, Y) => hline(gg, X, Y, 0, nx * g.hx, (j + 0.5) * g.hy, '세로 단면 위치', '#2a78d6') }),
+        h('input', { type: 'range', min: 0, max: nz - 1, value: k, style: `width:${nx * s1}px;display:block;margin-left:48px`, oninput: e => { u.cellK = +e.target.value; renderCenter(app); } })),
+      h('div', {}, h('div', { class: 'small muted' }, `세로 단면 (x–z) · y = ${((j + 0.5) * g.hy).toFixed(1)} nm (왼쪽 그림 클릭으로 y 선택)${stretch > 1.05 ? ` · 가로 ×${stretch.toFixed(1)} 확대` : ''}`),
+        framed(sec, { cssW: nx * sx, cssH: secH, x: { lo: 0, hi: nx * g.hx, label: 'x (nm)' }, y: { lo: 0, hi: nz * g.hz, label: '깊이 (nm)' },
+          overlay: (gg, X, Y) => hline(gg, X, Y, 0, nx * g.hx, depth(k), '위 단면 깊이', '#2a78d6') }))),
+    legend));
+}
+
+function renderRight(app) {
+  const el = document.getElementById('cRight'), P = app.P;
+  if (!app.server) { el.replaceChildren(h('h2', {}, '재료'), h('div', { class: 'note err' }, '계산 서버에 연결되지 않았습니다 — PHONON.bat로 여세요. 재료 물성 표를 서버에서 읽습니다.')); return; }
+  const ids = usedMats(app);
+  if (!ids.length) { el.replaceChildren(h('h2', {}, '재료'), h('div', { class: 'small muted' }, '복셀을 나누면 쓰이는 재료가 여기에 나옵니다.')); return; }
+  const T = app.server.materials, optMap = app.server.optMap || {};
+  const rows = ids.map(id => {
+    const m = P.materials.find(x => x.id === id), k = acKey(app, id), mp = matProps(app, id), ed = P.phonon.matEdit[id] || {};
+    const sel = h('select', { onchange: e => { if (e.target.value) P.phonon.matKey[id] = e.target.value; else delete P.phonon.matKey[id]; app.changed('cell'); } },
+      h('option', { value: '' }, k ? `자동 (${k})` : '— 고르세요 —'), ...Object.keys(T).map(t => h('option', { value: t, selected: P.phonon.matKey[id] === t }, t)));
+    const opt = optMap[id] || optMap[k] || null;
+    return h('div', { class: 'panel', style: 'padding:8px;margin-bottom:8px' },
+      h('div', { style: 'display:flex;align-items:center;gap:6px;margin-bottom:4px' },
+        h('i', { style: `display:inline-block;width:12px;height:12px;border-radius:3px;background:${m?.color || '#999'}` }),
+        h('b', {}, m?.name || id), h('span', { class: 'small muted mono' }, id), h('span', { class: 'sp', style: 'flex:1' }), sel),
+      !mp ? h('div', { class: 'note err' }, '음향 물성 표에 없습니다 — 오른쪽 위에서 가까운 재료를 고르세요') :
+        h('div', {},
+          h('div', { style: 'display:grid;grid-template-columns:repeat(5,1fr);gap:4px' }, ...PROPS.map(([p, lab, step]) =>
+            h('div', { class: 'field', style: 'margin:0' }, h('label', { class: 'small', title: p === 'alpha100' ? '100 GHz에서 종파 진폭 감쇠 (f²로 늘어남)' : p === 'gamma' ? '광열 응력 계수 (상대값)' : '' }, lab),
+              h('input', { type: 'number', step, value: +mp[p].toPrecision(4), style: ed[p] != null ? 'border-color:var(--warn-ink)' : '',
+                onchange: e => { const v = +e.target.value; P.phonon.matEdit[id] = { ...(P.phonon.matEdit[id] || {}) }; if (v === T[k][p]) delete P.phonon.matEdit[id][p]; else P.phonon.matEdit[id][p] = v; app.changed('cell'); } })))),
+          h('div', { class: 'small muted', style: 'margin-top:4px' },
+            `Z = ${(mp.rho * mp.vL / 1e6).toFixed(1)} MRayl · 광학 (RCWA): ${opt || '— 없음 (표의 n, k 사용)'}${Object.keys(ed).length ? ' · 직접 바꾼 값 있음 (노란 테두리)' : ''}`)));
+  });
+  el.replaceChildren(h('h2', {}, '재료 물성'),
+    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, '음향 계산에 쓰는 값입니다. 바꾼 값은 이 프로젝트에만 저장됩니다. α₁₀₀은 SiO₂만 문헌값이고 나머지는 추정값입니다 (README 참고). 광학 상수는 optic RCWA inspect의 재료 DB를 씁니다.'),
+    ...rows);
+}
