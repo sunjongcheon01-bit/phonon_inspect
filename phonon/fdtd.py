@@ -1,0 +1,248 @@
+"""Elastic-wave FDTD for picosecond laser ultrasonics on a voxel grid.
+
+Velocity-stress staggered grid (Virieux), 2nd order, isotropic, in SI units (lengths converted from nm).
+  * x, y periodic (the grid is one period / supercell of the array)
+  * top: void cells (air) above the surface -> stress-free surface (vacuum formalism; also inside open holes)
+  * bottom: substrate extended and damped by a sponge layer (absorbing)
+Generation: instantaneous photo-thermal stress sigma_ii = -gamma * q at t = 0, q = absorbed pump energy density
+(Beer-Lambert per column, relative units).
+Detection (Thomsen-type, Born approximation, laterally averaged):
+  dR(t) ~ Re[ i k0 * sum_z  < 2 n dn/deta * eta_zz >_xy (z, t) * E^2(z) * dz ],  E^2 = exp(2 i k0 int n_avg dz)
+plus the mean surface displacement u_s(t) (interferometric / beam-distortion detection).
+Absolute dR/R is not meaningful (gamma, dn/deta are placeholders); shapes and timing are.
+
+A 1D effective-medium run is the same solver on a 1 x 1 lateral grid with laterally averaged properties.
+"""
+import time
+
+import numpy as np
+
+from . import materials as M
+
+NM = 1e-9
+
+
+def _props(grid, wl):
+    mats = [M.get(m) for m in grid.mats]
+    n = len(mats) + 1
+    tab = lambda f, void: np.array([void] + [f(m) for m in mats])
+    return dict(
+        rho=tab(lambda m: m.rho, 0.0), lam=tab(lambda m: m.lam, 0.0), mu=tab(lambda m: m.mu, 0.0),
+        gamma=tab(lambda m: m.gamma, 0.0), vL=tab(lambda m: m.vL, 0.0),
+        # Kelvin-Voigt relaxation time: amplitude attenuation alpha(f) = alpha100 (f / 100 GHz)^2 = w^2 tau / (2 v)
+        tau=tab(lambda m: 2 * m.vL * m.alpha100 / (2 * np.pi * 100e9) ** 2, 0.0),
+        nidx=np.array([1.0 + 0j] + [m.n(wl) for m in mats]), dnde=np.array([0j] + [m.dndeta for m in mats]))
+
+
+def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121):
+    """(pump, probe) optical maps on the padded grid; one RCWA solve when the wavelengths are equal."""
+    from .optics_rcwa import optical_maps
+    pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm)
+    probe = pump if probe_wl == pump_wl else optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz,
+                                                          probe_wl, nharm)
+    return pump, probe
+
+
+class Sim:
+    def __init__(self, grid, wl=400.0, n_air=3, sub_extra=300.0, sponge=250.0, effective_1d=False, cfl=0.8,
+                 f32=True, optics='simple', probe_wl=None, nharm=121, optmaps=None, atten=1.0):
+        """optics: 'simple' (Beer-Lambert + laterally averaged Born detection) or 'rcwa' (pump |E|^2 Im eps and
+        probe E.E sensitivity from optic_RCWA_inspect, incl. moving interfaces). optmaps: precomputed
+        (pump, probe) maps from optics_rcwa.optical_maps to share between the 3D and 1D runs.
+        atten: scale of the material attenuation (Kelvin-Voigt, alpha ∝ f^2); 0 = lossless."""
+        self.grid, self.wl = grid, wl
+        probe_wl = probe_wl or wl
+        ids = grid.ids
+        hz = grid.hz
+        nsub = int(round(sub_extra / hz))
+        self.nsp = int(round(sponge / hz))
+        ids = np.concatenate([np.zeros((n_air,) + ids.shape[1:], ids.dtype), ids,
+                              np.repeat(ids[-1:], nsub, axis=0)])
+        self.k_surf = n_air
+        self.ids = ids
+        P = _props(grid, wl)
+        dt_ = np.float32 if f32 else np.float64
+        self.dx, self.dy, self.dz = grid.hx * NM, grid.hy * NM, hz * NM
+        rho, lam, mu = P['rho'][ids], P['lam'][ids], P['mu'][ids]
+        gam = P['gamma'][ids]
+        tauv = P['tau'][ids] * atten                               # viscous relaxation time [s]
+        nidx = P['nidx'][ids]
+        pe = (2 * P['nidx'] * P['dnde'])[ids]                     # d(eps)/d(eta)
+        # ---- generation: Beer-Lambert per column (before any averaging) ----
+        k0 = 2 * np.pi / (wl * NM)
+        alpha = 2 * k0 * np.imag(nidx)                             # intensity absorption [1/m]
+        tau = np.cumsum(alpha, axis=0) * self.dz
+        q = alpha * np.exp(-(tau - alpha * self.dz / 2))            # absorbed energy density (relative)
+        self.absorbed_frac = float(np.mean(1 - np.exp(-tau[-1])))
+        self.optics = optics
+        if optics == 'rcwa':
+            if optmaps is None:
+                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm)
+            pump, probe = optmaps
+            self.optmaps = optmaps
+            q = pump['q'].astype(np.float64)
+            self.absorbed_frac = pump['qsum']
+            dV, dA = grid.hx * grid.hy * hz, grid.hx * grid.hy       # nm^3, nm^2
+            Dpe, Dif = probe['Wpe'] * dV, probe['Wif'] * dA          # dR/R per eta, per nm of u_z
+            if effective_1d:
+                Dpe, Dif = Dpe.sum(axis=(1, 2), keepdims=True), Dif.sum(axis=(1, 2), keepdims=True)
+            self.Dpe, self.Dif = Dpe.astype(np.complex64), Dif.astype(np.complex64)
+        elif optics != 'simple':
+            raise ValueError(optics)
+        # temperature rise ~ q / (rho c); rho c ~ 1.6-2.5 MJ/m^3K for all these solids, so take dT ∝ q, peak 1 K
+        self.dT = q / (q.max() or 1)
+        s0 = -gam * self.dT
+        if effective_1d:
+            # laterally averaged medium: density, moduli (Voigt, columns parallel to z), source, optics
+            av = lambda a: a.mean(axis=(1, 2), keepdims=True)
+            tauv = av(tauv * (lam + 2 * mu)) / np.maximum(av(lam + 2 * mu), 1e-30)   # averaged viscous modulus
+            rho, lam, mu, s0, nidx, pe = av(rho), av(lam), av(mu), av(s0), av(nidx), av(pe)
+            self.dx = self.dy = 1.0
+        self.nz, self.ny, self.nx = rho.shape
+        self.n_avg = nidx.mean(axis=(1, 2))
+        self.pe = pe.astype(np.complex64)
+        b = np.where(rho > 0, 1.0 / np.where(rho > 0, rho, 1), 0.0)
+        r = lambda a, s, ax: np.roll(a, s, axis=ax)
+        self.bx = (0.5 * (b + r(b, -1, 2))).astype(dt_)
+        self.by = (0.5 * (b + r(b, -1, 1))).astype(dt_)
+        bzn = np.concatenate([b[1:], b[-1:]], axis=0)
+        self.bz = (0.5 * (b + bzn)).astype(dt_)
+
+        def hmean(*a):
+            with np.errstate(divide='ignore'):
+                s = sum(np.where(x > 0, 1.0 / np.where(x > 0, x, 1), np.inf) for x in a)
+            return np.where(np.isfinite(s), len(a) / s, 0.0)
+
+        mzn = np.concatenate([mu[1:], mu[-1:]], axis=0)
+        self.mxy = hmean(mu, r(mu, -1, 2), r(mu, -1, 1), r(r(mu, -1, 1), -1, 2)).astype(dt_)
+        self.mxz = hmean(mu, r(mu, -1, 2), mzn, r(mzn, -1, 2)).astype(dt_)
+        self.myz = hmean(mu, r(mu, -1, 1), mzn, r(mzn, -1, 1)).astype(dt_)
+        self.lam = lam.astype(dt_)
+        self.l2m = (lam + 2 * mu).astype(dt_)
+        vmax = float(np.sqrt(np.max((lam + 2 * mu) / np.where(rho > 0, rho, np.inf))))
+        inv = 1 / self.dz ** 2 + (0 if self.nx == 1 else 1 / self.dx ** 2) + (0 if self.ny == 1 else 1 / self.dy ** 2)
+        self.dt = cfl / (vmax * np.sqrt(inv))
+        self.vmax = vmax
+        sh = rho.shape
+        z = lambda: np.zeros(sh, dt_)
+        self.vx, self.vy, self.vz, self.uz = z(), z(), z(), z()
+        self.sxx, self.syy, self.szz = s0.astype(dt_), s0.astype(dt_).copy(), s0.astype(dt_).copy()
+        self.sxy, self.sxz, self.syz = z(), z(), z()
+        # attenuation: the stresses above are the TOTAL stresses (used by the velocity update); the elastic parts are
+        # integrated separately and the viscous part tau * (elastic stress rate) is added every step
+        self.visc = bool(atten) and float(np.max(tauv)) > 0
+        if self.visc:
+            tau = tauv
+            self.tau = tau.astype(dt_)
+            m4 = lambda a, b, c, d: (0.25 * (a + b + c + d)).astype(dt_)
+            tzn = np.concatenate([tau[1:], tau[-1:]], axis=0)
+            self.txy = m4(tau, r(tau, -1, 2), r(tau, -1, 1), r(r(tau, -1, 1), -1, 2))
+            self.txz = m4(tau, r(tau, -1, 2), tzn, r(tzn, -1, 2))
+            self.tyz = m4(tau, r(tau, -1, 1), tzn, r(tzn, -1, 1))
+            self.el = {k: getattr(self, k).copy() for k in ('sxx', 'syy', 'szz', 'sxy', 'sxz', 'syz')}
+        self.alpha_info = {m: M.get(m).alpha100 * atten for m in grid.mats}
+        # sponge: last nsp cells, damping applied every step
+        d = np.ones(self.nz, dt_)
+        rr = np.clip((np.arange(self.nz) - (self.nz - self.nsp)) / max(self.nsp, 1), 0, 1)
+        d[:] = 1 - 0.06 * rr ** 2
+        self.damp = d[:, None, None]
+        self.k0 = k0
+        # E^2(z) with the laterally averaged index, z at cell centres measured from the top of the grid
+        self.E2 = np.exp(2j * k0 * (np.cumsum(self.n_avg) - self.n_avg / 2) * self.dz)
+        self.t = 0.0
+
+    # ---- finite differences ----
+    @staticmethod
+    def _dxp(f, ax):
+        return np.roll(f, -1, axis=ax) - f
+
+    @staticmethod
+    def _dxm(f, ax):
+        return f - np.roll(f, 1, axis=ax)
+
+    @staticmethod
+    def _dzp(f):
+        o = np.empty_like(f)
+        o[:-1] = f[1:] - f[:-1]
+        o[-1] = -f[-1]
+        return o
+
+    @staticmethod
+    def _dzm(f):
+        o = f.copy()
+        o[1:] -= f[:-1]
+        return o
+
+    def step(self):
+        dt, dx, dy, dz = self.dt, self.dx, self.dy, self.dz
+        P, Mn, Zp, Zm = self._dxp, self._dxm, self._dzp, self._dzm
+        lat = self.nx > 1 or self.ny > 1
+        if lat:
+            self.vx += (dt * self.bx) * (P(self.sxx, 2) / dx + Mn(self.sxy, 1) / dy + Zm(self.sxz) / dz)
+            self.vy += (dt * self.by) * (Mn(self.sxy, 2) / dx + P(self.syy, 1) / dy + Zm(self.syz) / dz)
+            self.vz += (dt * self.bz) * (Mn(self.sxz, 2) / dx + Mn(self.syz, 1) / dy + Zp(self.szz) / dz)
+        else:
+            self.vz += (dt * self.bz) * (Zp(self.szz) / dz)
+        self.vz *= self.damp
+        self.uz += dt * self.vz
+        ezz = Zm(self.vz) / dz
+        if lat:
+            exx = Mn(self.vx, 2) / dx
+            eyy = Mn(self.vy, 1) / dy
+            tr = exx + eyy + ezz
+            lt = self.lam * tr
+            rates = {'sxx': lt + (self.l2m - self.lam) * exx, 'syy': lt + (self.l2m - self.lam) * eyy,
+                     'szz': lt + (self.l2m - self.lam) * ezz,
+                     'sxy': self.mxy * (P(self.vx, 1) / dy + P(self.vy, 2) / dx),
+                     'sxz': self.mxz * (Zp(self.vx) / dz + P(self.vz, 2) / dx),
+                     'syz': self.myz * (Zp(self.vy) / dz + P(self.vz, 1) / dy)}
+            self.vx *= self.damp
+            self.vy *= self.damp
+        else:
+            rates = {'szz': self.l2m * ezz}
+        if self.visc:
+            tau = {'sxx': self.tau, 'syy': self.tau, 'szz': self.tau, 'sxy': self.txy, 'sxz': self.txz, 'syz': self.tyz}
+            for k, rt in rates.items():
+                e = self.el[k]
+                e += dt * rt
+                if k == 'szz':
+                    e *= self.damp
+                setattr(self, k, e + tau[k] * rt)
+        else:
+            for k, rt in rates.items():
+                getattr(self, k).__iadd__(dt * rt)
+            self.szz *= self.damp
+        self.t += dt
+
+    def strain(self):
+        return self._dzm(self.uz) / self.dz                         # eta_zz at cell centres
+
+    def run(self, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), snap_y=None, progress=True):
+        nsteps = int(np.ceil(t_end_ps * 1e-12 / self.dt))
+        every = max(1, int(round(rec_ps * 1e-12 / self.dt)))
+        snaps_at = {int(round(s * 1e-12 / self.dt)): s for s in snap_ps}
+        jy = self.ny // 2 if snap_y is None else snap_y
+        T, dR, us, etaz, snaps = [], [], [], [], []
+        t0 = time.time()
+        ks = self.k_surf
+        for n in range(nsteps + 1):
+            if n % every == 0:
+                eta = self.strain()
+                if self.optics == 'rcwa':
+                    dR.append(float(np.real(np.sum(self.Dpe * eta) + np.sum(self.Dif * self.uz) * 1e9)))
+                else:
+                    prof = (self.pe * eta).mean(axis=(1, 2))           # <dEps>(z)
+                    dR.append(float(np.real(1j * self.k0 * np.sum(prof * self.E2) * self.dz)))
+                us.append(float(self.uz[ks].mean()))
+                etaz.append(eta.mean(axis=(1, 2)).astype(np.float32))
+                T.append(self.t * 1e12)
+            if n in snaps_at:
+                snaps.append((snaps_at[n], self.strain()[:, jy, :].copy()))
+            if n < nsteps:
+                self.step()
+            if progress and n and n % 1000 == 0:
+                el = time.time() - t0
+                print(f'  step {n}/{nsteps}  t={self.t * 1e12:.1f} ps  ({el:.0f} s, eta {el / n * (nsteps - n):.0f} s)',
+                      flush=True)
+        return dict(t=np.array(T), dR=np.array(dR), us=np.array(us), eta=np.array(etaz), snaps=snaps,
+                    dt=self.dt, dz=self.dz, k_surf=ks, nz=self.nz, steps=nsteps, wall=time.time() - t0)

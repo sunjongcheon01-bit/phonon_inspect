@@ -1,0 +1,29 @@
+{
+  "name": "Stair-free WL contact (OP 30 pairs)",
+  "W": "P*NX",
+  "D": "P*NY",
+  "vars": [
+    { "id": "v1", "n": "P", "v": "160" },
+    { "id": "v2", "n": "R", "v": "50" },
+    { "id": "v3", "n": "NP", "v": "30" },
+    { "id": "v4", "n": "T", "v": "35" },
+    { "id": "v5", "n": "CAP", "v": "50" },
+    { "id": "v6", "n": "K", "v": "10" },
+    { "id": "v7", "n": "U", "v": "0" },
+    { "id": "v8", "n": "NX", "v": "1" },
+    { "id": "v9", "n": "NY", "v": "1" }
+  ],
+  "materials": [
+    { "id": "si", "name": "Si", "color": "#9ea8b6", "visible": true, "ghost": false },
+    { "id": "ox", "name": "SiO₂", "color": "#8fd0f2", "visible": true, "ghost": false },
+    { "id": "poly", "name": "Poly-Si", "color": "#e8925a", "visible": true, "ghost": false },
+    { "id": "sin", "name": "SiN", "color": "#8fc68b", "visible": true, "ghost": false }
+  ],
+  "view": { "secAxis": "y", "secPos": "P/2" },
+  "steps": [
+    { "id": "s0", "type": "substrate", "name": "Si 기판", "mat": "si", "t": "100" },
+    { "id": "s1", "type": "stack", "name": "OP 스택 (막1 ox 아래, 막2 poly 위)", "n": "NP", "m1": "ox", "t1": "T", "m2": "poly", "t2": "T", "m3": "", "t3": "10", "cap": false },
+    { "id": "s2", "type": "deposit", "name": "캡 산화막", "mat": "ox", "t": "CAP" },
+    { "id": "s3", "type": "etch", "name": "WL 콘택 홀 (K쌍 착지, U막 미식각)", "mask": "holes", "pX": "P", "pY": "P", "offX": "P/2", "offY": "P/2", "shift": "0", "r": "R", "depth": "CAP+(2*K-U)*T", "taper": "0", "bow": "0", "rb": "0" }
+  ]
+}
