@@ -15,12 +15,13 @@ import * as SCell from './stageCell.js';
 import * as SCalc from './stageCalc.js';
 import * as SInsp from './stageInsp.js';
 import { voxelize, rectCell } from './voxel.js';
+import { listJobs } from './jobs.js';
 
 const STAGES = [
   { id: 'structure', title: '구조', mod: SStructure },
   { id: 'cell', title: '셀 · 복셀', mod: SCell },
-  { id: 'calc', title: '음향 투과', mod: SCalc },
-  { id: 'insp', title: '결함 검사', mod: SInsp },
+  { id: 'calc', title: '음향 투과 · 배열 결함', mod: SCalc },
+  { id: 'insp', title: '단일 콘택 결함', mod: SInsp },
 ];
 const KEY = 'phonon.project.v1';
 export const DEFAULT_PHONON = { cell: { mode: 'area', dx: 5, dz: 5 }, matKey: {}, matEdit: {} };
@@ -148,6 +149,31 @@ app.ensureCell = async () => {
 };
 app.cellFresh = () => app.cell && app.cellKey === cellKeyOf(app.P) + '|' + app.buildKey;
 
+// Voxel grids of the structure with some variables changed (e.g. { U: 2 } or { K: 12 }), on the same calculation
+// cell as the current one. withDefect: also the defect structure of the active defect case. Used by stage 3 (defect
+// by a changed variable, sweeps).
+app.buildVariant = async (overrides, withDefect = false) => {
+  const cell = await app.ensureCell();
+  if (!cell) throw new Error('셀 · 복셀 단계를 먼저 계산할 수 있어야 합니다');
+  const P2 = structuredClone(app.P);
+  for (const [n, v] of Object.entries(overrides || {})) {
+    const x = P2.vars.find(q => q.n === n);
+    if (!x) throw new Error('구조 변수가 없습니다: ' + n);
+    x.v = String(v);
+  }
+  const b = await buildProject(P2, withDefect ? activeCase(P2).items : []);
+  if (!b) throw new Error('구조를 만들지 못했습니다');
+  try {
+    if (Math.abs(b.W - cell.ref.W) > 1e-6 || Math.abs(b.D - cell.ref.D) > 1e-6) throw new Error('변수를 바꾸면 영역 W × D가 달라집니다 — 영역을 바꾸지 않는 변수만 쓸 수 있습니다');
+    const errs = Object.values(b.errors);
+    if (errs.length) throw new Error('구조 오류: ' + errs[0]);
+    const C = app.P.phonon.cell;
+    const ref = await voxelize(b.ref[b.ref.length - 1], b.W, b.D, cell.region, C.dx, C.dz);
+    const def = withDefect && b.def ? await voxelize(b.def.states[b.def.states.length - 1], b.W, b.D, cell.region, C.dx, C.dz) : null;
+    return { ref, def };
+  } finally { freeBuild(b); }
+};
+
 /* ---------------- flow bar ---------------- */
 function stageStatus(id) {
   const P = app.P;
@@ -168,6 +194,7 @@ function stageStatus(id) {
   }
   if (!app.server) return ['err', '계산 서버 연결 안 됨'];
   if (id === 'calc') return SCalc.status(app);
+  if (id === 'insp') return SInsp.status(app);
   return ['stale', '다음 단계에서 구현 (U-c)'];
 }
 
@@ -281,7 +308,7 @@ function sampleDialog() {
 }
 app.loadProject = p => {
   app.P = preparePhonon(p);
-  app.cell = null; app.cellKey = null; app.cellErr = null; app.res3 = null;
+  app.cell = null; app.cellKey = null; app.cellErr = null; app.res3 = null; app.res3s = null; app.res3sweep = null;
   app.ui = { view3d: app.ui.view3d, vpEl: app.ui.vpEl };
   $('#stage').dataset.stage = '';
   app.changed('geom', { delay: 10 });
@@ -311,5 +338,11 @@ async function boot() {
   app.ready = true;
   renderStage();
   app.ensureBuild();
+  // a calculation still running on the server from before a page reload: keep watching it (the newest one; others
+  // are offered for stopping when the next calculation starts)
+  if (app.server?.caps?.includes('jobs')) {
+    const run = (await listJobs()).filter(j => j.status === 'running' && j.meta?.stage === 3);
+    if (run.length) SCalc.reattach(app, run[run.length - 1]);
+  }
 }
 boot();

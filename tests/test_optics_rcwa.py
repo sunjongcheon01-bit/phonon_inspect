@@ -29,7 +29,7 @@ def refl(ids, mats, hx, hy, hz, lam, extra=None, nharm=81):
 
 def case(name, ids, mats, h, hz, lam, slab, pert_mat, deps, move_row, nharm=81):
     pad = np.concatenate([np.zeros((NA,) + ids.shape[1:], ids.dtype), ids])
-    om = O.optical_maps(pad, NA, mats, h, h, hz, lam, nharm=nharm, verbose=False)
+    om = O.optical_maps(pad, NA, mats, h, h, hz, lam, nharm=nharm, verbose=False, keep_G=True)
     R0 = refl(ids, mats, h, h, hz, lam, nharm=nharm)
     print(f'[{name}] R={om["R"]:.4f}  absorbed: 1-R-T={om["A"]:.4f}  sum q dV/A={om["qsum"]:.4f}')
     # (1) slab: every voxel of material pert_mat in rows slab gets eps + deps

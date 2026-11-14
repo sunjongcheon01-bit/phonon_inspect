@@ -1,3 +1,5 @@
 /* phonon_inspect additions on top of optic_RCWA_inspect's style.css (imported first). */
 #cRight .field input { width: 100%; box-sizing: border-box; }
 #cRight select { max-width: 150px; }
+button.danger { background: var(--bad-soft); color: var(--bad-ink); border-color: color-mix(in srgb, var(--bad) 40%, transparent); font-weight: 600; }
+button.danger:hover { background: color-mix(in srgb, var(--bad) 18%, var(--bad-soft)); }

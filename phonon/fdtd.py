@@ -34,14 +34,15 @@ def _props(grid, wl):
         nidx=np.array([1.0 + 0j] + [m.n(wl) for m in mats]), dnde=np.array([0j] + [m.dndeta for m in mats]))
 
 
-def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None):
-    """(pump, probe) optical maps on the padded grid; one RCWA solve when the wavelengths are equal."""
+def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None, mode='3d'):
+    """(pump, probe) optical maps on the padded grid; one RCWA solve when the wavelengths are equal.
+    mode '1d': per-row summaries only (no 3D arrays) for laterally averaged runs."""
     from .optics_rcwa import optical_maps
     same = probe_wl == pump_wl
     pp = (lambda f: progress(f if same else f / 2)) if progress else None
-    pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm, progress=pp)
+    pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm, progress=pp, mode=mode)
     probe = pump if same else optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, probe_wl, nharm,
-                                           progress=(lambda f: progress(0.5 + f / 2)) if progress else None)
+                                           progress=(lambda f: progress(0.5 + f / 2)) if progress else None, mode=mode)
     return pump, probe
 
 
@@ -65,6 +66,32 @@ class Sim:
         P = _props(grid, wl)
         dt_ = np.float32 if f32 else np.float64
         self.dx, self.dy, self.dz = grid.hx * NM, grid.hy * NM, hz * NM
+        light = effective_1d and optics == 'rcwa' and (optmaps is None or optmaps[0].get('mode') == '1d')
+        if light:
+            # laterally averaged run without any 3D property / optics arrays (large cells stay light): material
+            # fractions per row, RCWA per-row summaries
+            self.optics = 'rcwa'
+            if optmaps is None:
+                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm, progress, mode='1d')
+            pump, probe = optmaps
+            self.optmaps, self.absorbed_frac = optmaps, pump['qsum']
+            nm1, ncell = len(grid.mats) + 1, ids.shape[1] * ids.shape[2]
+            f = np.stack([np.bincount(row.ravel(), minlength=nm1) for row in ids]).astype(float) / ncell
+            l2m_t = P['lam'] + 2 * P['mu']
+            col = lambda a: a.reshape(-1, 1, 1)
+            rho, lam, mu = col(f @ P['rho']), col(f @ P['lam']), col(f @ P['mu'])
+            l2m_r = f @ l2m_t
+            tauv = col((f @ (P['tau'] * atten * l2m_t)) / np.maximum(l2m_r, 1e-30))
+            s0 = col(-(pump['qm'] @ P['gamma']) / ((pump['qmax'] or 1.0) * ncell))
+            nidx, pe = col(f @ P['nidx']), col(f @ (2 * P['nidx'] * P['dnde']))
+            dV, dA = grid.hx * grid.hy * hz, grid.hx * grid.hy
+            self.Dpe = col(probe['Spe'] * dV).astype(np.complex64)
+            self.Dif = col(probe['Sif'] * dA).astype(np.complex64)
+            self.dT = None
+            k0 = 2 * np.pi / (wl * NM)
+            self.dx = self.dy = 1.0
+            self._setup(rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0)
+            return
         rho, lam, mu = P['rho'][ids], P['lam'][ids], P['mu'][ids]
         gam = P['gamma'][ids]
         tauv = P['tau'][ids] * atten                               # viscous relaxation time [s]
@@ -79,7 +106,7 @@ class Sim:
         self.optics = optics
         if optics == 'rcwa':
             if optmaps is None:
-                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm, progress)
+                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm, progress, mode='3d')
             pump, probe = optmaps
             self.optmaps = optmaps
             q = pump['q'].astype(np.float64)
@@ -100,6 +127,10 @@ class Sim:
             tauv = av(tauv * (lam + 2 * mu)) / np.maximum(av(lam + 2 * mu), 1e-30)   # averaged viscous modulus
             rho, lam, mu, s0, nidx, pe = av(rho), av(lam), av(mu), av(s0), av(nidx), av(pe)
             self.dx = self.dy = 1.0
+        self._setup(rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0)
+
+    def _setup(self, rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0):
+        """Staggered-grid coefficients and fields from the (3D or row-averaged) material arrays."""
         self.nz, self.ny, self.nx = rho.shape
         self.n_avg = nidx.mean(axis=(1, 2))
         self.pe = pe.astype(np.complex64)
@@ -233,6 +264,17 @@ class Sim:
     def strain(self):
         return self._dzm(self.uz) / self.dz                         # eta_zz at cell centres
 
+    def _record(self, T, dR, us, etaz):
+        eta = self.strain()
+        if self.optics == 'rcwa':
+            dR.append(float(np.real(np.sum(self.Dpe * eta) + np.sum(self.Dif * self.uz) * 1e9)))
+        else:
+            prof = (self.pe * eta).mean(axis=(1, 2))           # <dEps>(z)
+            dR.append(float(np.real(1j * self.k0 * np.sum(prof * self.E2) * self.dz)))
+        us.append(float(self.uz[self.k_surf].mean()))
+        etaz.append(eta.mean(axis=(1, 2)).astype(np.float32))
+        T.append(self.t * 1e12)
+
     def run(self, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), snap_y=None, progress=True, cb=None, on_snap=None):
         nsteps = int(np.ceil(t_end_ps * 1e-12 / self.dt))
         every = max(1, int(round(rec_ps * 1e-12 / self.dt)))
@@ -243,15 +285,7 @@ class Sim:
         ks = self.k_surf
         for n in range(nsteps + 1):
             if n % every == 0:
-                eta = self.strain()
-                if self.optics == 'rcwa':
-                    dR.append(float(np.real(np.sum(self.Dpe * eta) + np.sum(self.Dif * self.uz) * 1e9)))
-                else:
-                    prof = (self.pe * eta).mean(axis=(1, 2))           # <dEps>(z)
-                    dR.append(float(np.real(1j * self.k0 * np.sum(prof * self.E2) * self.dz)))
-                us.append(float(self.uz[ks].mean()))
-                etaz.append(eta.mean(axis=(1, 2)).astype(np.float32))
-                T.append(self.t * 1e12)
+                self._record(T, dR, us, etaz)
             if n in snaps_at:
                 snaps.append((snaps_at[n], self.strain()[:, jy, :].copy()))
                 if on_snap:
@@ -266,3 +300,32 @@ class Sim:
                       flush=True)
         return dict(t=np.array(T), dR=np.array(dR), us=np.array(us), eta=np.array(etaz), snaps=snaps,
                     dt=self.dt, dz=self.dz, k_surf=ks, nz=self.nz, steps=nsteps, wall=time.time() - t0)
+
+
+def run_lockstep(sims, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), on_snap=None, cb=None):
+    """Steps several sims (e.g. reference and defect) with one common time step, so fields at the same instants can
+    be subtracted exactly (on_snap(t_ps, sims) at the snapshot times). Returns one result dict per sim (as Sim.run,
+    without the embedded section snapshots)."""
+    if len({s.ids.shape for s in sims}) != 1:
+        raise ValueError('정상 / 결함 구조의 복셀 격자 크기가 다릅니다 (영역이나 깊이가 바뀌는 결함은 아직 지원하지 않음)')
+    dt = min(s.dt for s in sims)
+    for s in sims:
+        s.dt = dt
+    nsteps = int(np.ceil(t_end_ps * 1e-12 / dt))
+    every = max(1, int(round(rec_ps * 1e-12 / dt)))
+    snaps_at = {int(round(t * 1e-12 / dt)): t for t in snap_ps}
+    recs = [([], [], [], []) for _ in sims]
+    t0 = time.time()
+    for n in range(nsteps + 1):
+        if n % every == 0:
+            for s, rc in zip(sims, recs):
+                s._record(*rc)
+        if n in snaps_at and on_snap:
+            on_snap(snaps_at[n], sims)
+        if n < nsteps:
+            for s in sims:
+                s.step()
+        if cb and n % 50 == 0:
+            cb(n / nsteps)
+    return [dict(t=np.array(T), dR=np.array(dR), us=np.array(us), eta=np.array(e), snaps=[], dt=dt, dz=s.dz,
+                 k_surf=s.k_surf, nz=s.nz, steps=nsteps, wall=time.time() - t0) for s, (T, dR, us, e) in zip(sims, recs)]

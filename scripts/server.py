@@ -10,6 +10,7 @@ API (JSON):
   POST /api/job {kind: optics | run, vox, mats, settings} -> {id}        (phonon/jobs.py)
   GET  /api/job/<id>?seq=N  -> {status, progress, message, seq, partial (if newer than N), result (when done)}
   POST /api/job/<id>/cancel
+  GET  /api/jobs           running and recently ended jobs (to re-attach after a page reload)
   GET  /api/slice?store=<id>&plane=xz|yz|xy&pos=<index>&comp=all|down|up   one plane of a 3D run's stored frames
 """
 import functools
@@ -23,7 +24,7 @@ import urllib.parse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 OPTIC = os.environ.get('OPTIC_REPO', 'C:/Github/optic_RCWA_inspect')
-VERSION = 3
+VERSION = 4
 STORE = os.path.join(ROOT, 'out', 'frames')
 JOBS = None
 
@@ -81,8 +82,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/api/info':
-            return self._json({'version': VERSION, 'caps': ['optics', 'run', 'slice'], 'materials': material_table(), 'optMap': opt_map(),
+            return self._json({'version': VERSION, 'caps': ['optics', 'run', 'slice', 'pair', 'jobs', 'light1d'], 'materials': material_table(), 'optMap': opt_map(),
                                'optic': os.path.isdir(os.path.join(OPTIC, 'web', 'geom'))})
+        if self.path == '/api/jobs':
+            return self._json({'jobs': JOBS.list()})
         if self.path.startswith('/api/slice?'):
             from phonon.jobs import read_slice
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)

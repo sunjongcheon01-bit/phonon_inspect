@@ -52,21 +52,6 @@ def highpass(t, x, ps=20.0):
     return x - np.convolve(np.pad(x, (n // 2, n - 1 - n // 2), mode='edge'), k, mode='valid')
 
 
-def pack_optics(sim):
-    pump, probe = sim.optmaps
-    ks, j = sim.k_surf, sim.ny // 2
-    dT = sim.dT if sim.dT.ndim == 3 and sim.dT.shape[1] > 1 else None
-    q = pump['q']
-    qn = q / (q.max() or 1)
-    G = np.abs(probe['Wpe'])
-    return {
-        'nzPad': int(q.shape[0]), 'nx': int(q.shape[2]), 'ny': int(q.shape[1]), 'kSurf': int(ks),
-        'dTsec': b64f(qn[:, j, :]), 'dTprof': b64f(qn.mean(axis=(1, 2))),
-        'sensSec': b64f(G[:, j, :] / (G.max() or 1)), 'sensProf': b64f(G.sum(axis=(1, 2)) / (G.sum(axis=(1, 2)).max() or 1)),
-        'R': pump['R'], 'A': pump['A'], 'absGrid': pump['qsum'], 'Rprobe': probe['R'], 'dTmax3d': dT is not None,
-    }
-
-
 def pack_run(r, sim, dims, frame_every):
     t = r['t']
     out = {'dims': dims, 't': b64f(t), 'nt': int(len(t)), 'dR': b64f(r['dR']), 'us': b64f(np.array(r['us']) * 1e12),
@@ -84,37 +69,64 @@ def pack_run(r, sim, dims, frame_every):
     return out
 
 
+def pack_optics(optmaps, k_surf):
+    """Display data of the optics (both optics modes carry the y-middle sections and the row profiles)."""
+    pump, probe = optmaps
+    qn, sn = pump['qmax'] or 1.0, probe['smax'] or 1.0
+    return {
+        'nzPad': int(pump['nz']), 'nx': int(pump['nx']), 'ny': int(pump['ny']), 'kSurf': int(k_surf),
+        'dTsec': b64f(pump['qsec'] / qn), 'dTprof': b64f(pump['qprof'] / qn),
+        'sensSec': b64f(probe['ssec'] / sn), 'sensProf': b64f(probe['sprof'] / (probe['sprof'].max() or 1.0)),
+        'R': pump['R'], 'A': pump['A'], 'absGrid': pump['qsum'], 'Rprobe': probe['R'],
+    }
+
+
+def _cond(s):
+    return (float(s.get('pump', 400)), float(s.get('probe') or s.get('pump', 400)), float(s.get('tEnd', 800)),
+            float(s.get('atten', 1.0)), int(s.get('nharm', 121)), s.get('dims', '1d'), float(s.get('framePs', 10)))
+
+
+def _structure(F, g, cond, q, w0, w1, label):
+    """Optics and the 1D run of one structure. 1D only: light optics (row summaries, no 3D arrays) and no 3D model;
+    with 3D: full optical maps and the 3D model (returned for the 3D run). Returns (optics, r1, sim3 or None)."""
+    pump, probe, tEnd, atten, nharm, dims, _ = cond
+    prog = lambda f: q.put(('progress', w0 + (w1 - w0) * f, f'RCWA 광학 맵{label}'))
+    sim3 = None
+    if dims == '3d':
+        sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, atten=atten, progress=prog)
+        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', effective_1d=True, optmaps=sim3.optmaps, atten=atten)
+    else:
+        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, effective_1d=True, atten=atten, progress=prog)
+    opt = pack_optics(s1.optmaps, s1.k_surf)
+    return opt, s1, sim3
+
+
 def worker(req, q):
     try:
+        if req.get('kind') == 'pair':
+            return worker_pair(req, q)
         from . import fdtd as F
         apply_materials(req.get('mats'))
         g = grid_from_vox(req['vox'])
-        s = req.get('settings') or {}
-        pump, probe = float(s.get('pump', 400)), float(s.get('probe') or s.get('pump', 400))
-        tEnd, atten, nharm = float(s.get('tEnd', 800)), float(s.get('atten', 1.0)), int(s.get('nharm', 121))
-        dims = s.get('dims', '1d')
-        q.put(('progress', 0.01, 'RCWA 광학 맵'))
-        w_opt = 0.15 if (req['kind'] == 'run' and dims == '3d') else (0.6 if req['kind'] == 'run' else 1.0)
-        sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, atten=atten,
-                     progress=lambda f: q.put(('progress', w_opt * f, 'RCWA 광학 맵')))
-        opt = pack_optics(sim3)
+        cond = _cond(req.get('settings') or {})
+        tEnd, dims, fps = cond[2], cond[5], cond[6]
+        if req['kind'] == 'optics':
+            cond = cond[:5] + ('1d',) + cond[6:]
+        w_opt = 0.15 if dims == '3d' else 0.9
+        opt, s1, sim3 = _structure(F, g, cond, q, 0.0, w_opt, '')
         if req['kind'] == 'optics':
             q.put(('done', {'optics': opt}))
             return
-        q.put(('partial', {'optics': opt}))
         q.put(('progress', w_opt, '1D 계산'))
-        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', effective_1d=True, optmaps=sim3.optmaps, atten=atten)
         r1 = pack_run(s1.run(tEnd, progress=False), s1, '1d', 0)
-        q.put(('partial', {'optics': opt, 'r1': r1}))
         if dims != '3d':
             q.put(('done', {'optics': opt, 'r1': r1}))
             return
-        fps = float(s.get('framePs', 10))
+        q.put(('partial', {'optics': opt, 'r1': r1}))
         snaps = tuple(np.arange(0, tEnd + 1e-9, fps))
         store = FrameStore(req.get('_store'), sim3) if req.get('_store') else None
-        def cb(f):
-            q.put(('progress', w_opt + (1 - w_opt) * f, '3D 계산'))
-        r3 = pack_run(sim3.run(tEnd, snap_ps=snaps, progress=False, cb=cb, on_snap=store.add if store else None), sim3, '3d', fps)
+        r3 = pack_run(sim3.run(tEnd, snap_ps=snaps, progress=False, cb=lambda f: q.put(('progress', w_opt + (1 - w_opt) * f, '3D 계산')),
+                               on_snap=store.add if store else None), sim3, '3d', fps)
         if store:
             q.put(('progress', 0.99, '3D 프레임 저장'))
             r3['store'] = store.save()
@@ -123,20 +135,67 @@ def worker(req, q):
         q.put(('error', f'{type(e).__name__}: {e}', traceback.format_exc()))
 
 
+def pair_comps(sims):
+    """Defect minus reference: eta_zz and its down / up parts (the scattered wave of the defect)."""
+    A, B = sims
+    dA, uA = A.split_strain()
+    dB, uB = B.split_strain()
+    return B.strain() - A.strain(), dB - dA, uB - uA
+
+
+def worker_pair(req, q):
+    """Reference (vox) and defect (vox2) under the same condition, each with its full results (optics, 1D, and with
+    dims '3d' the 3D run and its frames), the two 3D models stepped together so the defect-minus-reference field is
+    exact (stored as the scattered wave)."""
+    from . import fdtd as F
+    apply_materials(req.get('mats'))
+    gA, gB = grid_from_vox(req['vox']), grid_from_vox(req['vox2'])
+    cond = _cond(req.get('settings') or {})
+    tEnd, dims, fps = cond[2], cond[5], cond[6]
+    w = 0.12 if dims == '3d' else 0.9
+    out, s1s, sims = {}, [], []
+    for i, (g, tag, lab) in enumerate(((gA, 'A', ' (정상)'), (gB, 'B', ' (결함)'))):
+        opt, s1, sim3 = _structure(F, g, cond, q, w * i / 2, w * (i + 1) / 2, lab)
+        out['opt' + tag] = opt
+        s1s.append(s1)
+        sims.append(sim3)
+    for s1, tag in zip(s1s, 'AB'):
+        out['r1' + tag] = pack_run(s1.run(tEnd, progress=False), s1, '1d', 0)
+    if dims != '3d':
+        q.put(('done', out))
+        return
+    q.put(('partial', dict(out)))
+    base = req.get('_store')
+    stores = [FrameStore(base + '_A', sims[0]), FrameStore(base + '_B', sims[1]), FrameStore(base, sims[0], pair_comps)] if base else None
+
+    def snap(t, ss):
+        stores[0].add(t, ss[0])
+        stores[1].add(t, ss[1])
+        stores[2].add(t, ss)
+    rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
+                        cb=lambda f: q.put(('progress', w + (1 - w) * f, '3D 계산 (정상 · 결함 함께)')))
+    out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
+    out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
+    if stores:
+        q.put(('progress', 0.99, '3D 프레임 저장 (정상 · 결함 · 결함 산란파)'))
+        out['r3A']['store'], out['r3B']['store'], out['store'] = (st.save() for st in stores)
+    q.put(('done', out))
+
+
 class FrameStore:
     """Full 3D frames (eta_zz, down part, up part) at every snapshot, int8 with a scale per frame and component,
     laterally decimated to at most ~64 x 64. Saved as <path>.npy (nf, 3, nz, ny', nx') int8 + <path>.json."""
 
-    def __init__(self, path, sim):
+    def __init__(self, path, sim, comps=None):
+        """comps(sims) -> three 3D arrays (default: eta_zz, down part, up part of one sim)."""
         self.path, self.sim = path, sim
+        self.comps = comps or (lambda s: (s.strain(), *s.split_strain()))
         self.s = max(1, int(np.ceil(np.sqrt(sim.nx * sim.ny / 4096))))
         self.q, self.sc, self.t = [], [], []
 
-    def add(self, t, sim):
-        e = sim.strain()
-        d, u = sim.split_strain()
+    def add(self, t, sims):
         fr, sc = [], []
-        for a in (e, d, u):
+        for a in self.comps(sims):
             a = a[:, ::self.s, ::self.s]
             m = float(np.abs(a).max()) or 1.0
             fr.append(np.clip(np.round(a / m * 127), -127, 127).astype(np.int8))
@@ -189,13 +248,13 @@ class Jobs:
 
     def submit(self, req):
         jid = uuid.uuid4().hex[:12]
-        if self.store_root and req.get('kind') == 'run' and (req.get('settings') or {}).get('dims') == '3d':
+        if self.store_root and req.get('kind') in ('run', 'pair') and (req.get('settings') or {}).get('dims') == '3d':
             req['_store'] = os.path.join(self.store_root, 'f' + jid)
             self._prune()
         q = self.ctx.Queue()
         p = self.ctx.Process(target=worker, args=(req, q), daemon=True)
         job = {'status': 'running', 'progress': 0.0, 'message': '시작', 'partial': None, 'result': None, 'error': None,
-               't0': time.time(), 'kind': req.get('kind')}
+               't0': time.time(), 'kind': req.get('kind'), 'meta': req.get('meta') or {}}
         with self.lock:
             self.jobs[jid] = (job, p, q)
         p.start()
@@ -217,16 +276,16 @@ class Jobs:
                 job['partial'] = m[1]
                 job['seq'] = job.get('seq', 0) + 1
             elif m[0] == 'done':
-                job.update(status='done', result=m[1], progress=1.0)
+                job.update(status='done', result=m[1], progress=1.0, t1=time.time())
             elif m[0] == 'error':
-                job.update(status='error', error=m[1], trace=m[2])
+                job.update(status='error', error=m[1], trace=m[2], t1=time.time())
 
     def status(self, jid, since=-1):
         e = self.jobs.get(jid)
         if not e:
             return None
         job = e[0]
-        out = {k: job[k] for k in ('status', 'progress', 'message', 'error', 'kind')}
+        out = {k: job[k] for k in ('status', 'progress', 'message', 'error', 'kind', 'meta')}
         out['elapsed'] = time.time() - job['t0']
         out['seq'] = job.get('seq', 0)
         if job['status'] == 'done':
@@ -235,7 +294,16 @@ class Jobs:
             out['partial'] = job['partial']
         return out
 
-    def _prune(self, keep=6):
+    def list(self, recent=1800):
+        """Running jobs and those that ended within `recent` seconds (without results): id, kind, status, progress,
+        message, elapsed, meta (what the page sent: label, key, structure ...)."""
+        out, now = [], time.time()
+        for jid, (job, p, _) in list(self.jobs.items()):
+            if job['status'] == 'running' or now - job.get('t1', now) < recent:
+                out.append({'id': jid, 'elapsed': now - job['t0'], **{k: job[k] for k in ('kind', 'status', 'progress', 'message', 'error', 'meta')}})
+        return out
+
+    def _prune(self, keep=12):
         try:
             fs = sorted((f for f in os.listdir(self.store_root) if f.endswith('.npy')), key=lambda f: os.path.getmtime(os.path.join(self.store_root, f)))
             for f in fs[:-keep]:
@@ -255,4 +323,5 @@ class Jobs:
         if job['status'] == 'running':
             p.terminate()
             job['status'] = 'cancelled'
+            job['t1'] = time.time()
         return True

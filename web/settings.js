@@ -1,0 +1,47 @@
+// Project settings of stages 3 / 4, in ONE place. Rules (they fixed the "typed value snaps back" bugs):
+//   * the settings objects are created once and only ever filled in place (defaults added, values set);
+//   * every input writes through setCalc / setDef, which look the object up at the moment of the edit, so an input
+//     can never hold a stale object.
+// P.phonon.calc: measuring condition. P.phonon.insp: defect definition, verdict noise levels, sweep.
+import { hashOf } from '/optic/web/core/util.js';
+
+export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10 };
+export const DEFAULT_DEF = { varName: 'U', varVal: '2', noiseR: 0.1, noiseA: 1, sweepItem: 'K', sweepVals: '1-29' };
+const fill = (o, d) => { for (const [k, v] of Object.entries(d)) if (o[k] === undefined) o[k] = v; return o; };
+const hasCase = P => (P.defects?.cases || []).some(c => c.items.some(d => d.on !== false));
+
+export function calcOf(P) {
+  const c = fill(P.phonon.calc ??= {}, DEFAULT_CALC);
+  delete c.which;                 // the structure shown is a view choice now (app.ui.which3), not a setting
+  return c;
+}
+// defect source: 'none' (normal only), 'case' (stage 1 defect case), 'var' (one variable changed)
+export function defOf(P) {
+  const I = fill(P.phonon.insp ??= {}, DEFAULT_DEF);
+  if (!I.src) I.src = hasCase(P) ? 'case' : 'none';
+  if (P.vars.length && !P.vars.some(v => v.n === I.varName)) I.varName = P.vars[0].n;
+  if (P.vars.length && I.sweepItem !== '__atten' && !P.vars.some(v => v.n === I.sweepItem)) I.sweepItem = P.vars[0].n;
+  return I;
+}
+export function setCalc(app, k, v, opts) { calcOf(app.P)[k] = v; app.changed('calc', opts); }
+export function setDef(app, k, v, opts) { defOf(app.P)[k] = v; app.changed('insp', opts); }
+
+// The defect: null (none), { error } or { desc, key }.
+export function defectDef(app) {
+  const P = app.P, I = defOf(P);
+  if (I.src === 'none') return null;
+  if (I.src === 'case') {
+    if (!app.cell?.def) return { error: '구조 단계의 결함 케이스에 결함이 없습니다 — 구조 단계에서 결함(예: 홀 미식각)을 그리거나, "변수 바꾸기"를 고르세요' };
+    const items = P.defects.cases.find(x => x.id === P.defects.active)?.items.filter(d => d.on !== false) || [];
+    return { desc: `결함 케이스: ${items.map(d => d.kind).join(', ') || '—'}`, key: hashOf(['case', items]) };
+  }
+  const v = P.vars.find(x => x.n === I.varName);
+  if (!v) return { error: `구조 변수 ${I.varName}이(가) 없습니다` };
+  if (String(v.v) === String(I.varVal)) return { error: `결함일 때 값이 지금 값(${v.v})과 같습니다` };
+  return { desc: `변수 ${I.varName}: ${v.v} → ${I.varVal}`, key: hashOf(['var', I.varName, I.varVal, v.v]) };
+}
+export const hasDefect = app => { const d = defectDef(app); return !!d && !d.error; };
+
+// Keys a result is checked against: structure + cell + materials + measuring condition (+ the defect for 'def').
+export const condKey = app => hashOf([app.cellKey, app.P.phonon.matKey, app.P.phonon.matEdit, { ...calcOf(app.P), framePs: null }]);
+export const resultKey = (app, which) => hashOf([condKey(app), which, which === 'def' ? defectDef(app)?.key ?? null : null]);
