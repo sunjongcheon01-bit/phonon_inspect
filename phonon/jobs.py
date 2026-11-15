@@ -276,8 +276,11 @@ class FrameStore:
         return {'id': os.path.basename(self.path), **{k: meta[k] for k in ('shape', 'stride', 'hx', 'hy', 'hz')}}
 
 
-def read_slice(root, sid, plane, pos, comp):
-    """One plane of every frame of a store, re-quantized to int8 with one scale for all frames (99.7th percentile)."""
+def read_slice(root, sid, plane, pos, comp, enc='lin'):
+    """One plane of every frame of a store as int8. enc 'lin': linear, scale = 99.7th percentile over all frames
+    (values beyond saturate). enc 'sqrt': q = 127 sign sqrt(|v| / scale) with scale = the 99.99th percentile, so the
+    page can stretch the contrast (gain, per-frame range) without running out of levels; p997 (common 99.7th
+    percentile) and fp997 (per frame) come along for the page's colour ranges."""
     base = os.path.join(root, os.path.basename(sid))
     with open(base + '.json') as f:
         meta = json.load(f)
@@ -295,9 +298,17 @@ def read_slice(root, sid, plane, pos, comp):
         sl = np.sign(sl) * (sl / 127) ** 2 * sc[:, None, None]
     else:                                                            # older stores: linear, scale = frame maximum
         sl *= (sc / 127)[:, None, None]
-    m = float(np.percentile(np.abs(sl), 99.7)) or 1.0
-    q = np.clip(np.round(sl / m * 127), -127, 127).astype(np.int8)
-    return {'t': meta['t'], 'shape': list(q.shape), 'scale': m, 'pos': pos, 'plane': plane, 'comp': comp,
+    av = np.abs(sl)
+    m = float(np.percentile(av, 99.7)) or 1.0
+    extra = {}
+    if enc == 'sqrt':
+        hi = float(np.percentile(av, 99.99)) or m
+        q = np.clip(np.round(127 * np.sign(sl) * np.sqrt(np.minimum(av / hi, 1.0))), -127, 127).astype(np.int8)
+        extra = {'enc': 'sqrt', 'p997': m, 'fp997': [float(np.percentile(a, 99.7)) for a in av]}
+        m = hi
+    else:
+        q = np.clip(np.round(sl / m * 127), -127, 127).astype(np.int8)
+    return {**extra, 't': meta['t'], 'shape': list(q.shape), 'scale': m, 'pos': pos, 'plane': plane, 'comp': comp,
             'frames': base64.b64encode(q.tobytes()).decode(), 'kSurf': meta['kSurf'],
             'hx': meta['hx'], 'hy': meta['hy'], 'hz': meta['hz'], 'dims': [nz, ny, nx]}
 

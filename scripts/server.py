@@ -95,7 +95,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             from phonon.jobs import read_slice
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             try:
-                return self._json(read_slice(STORE, qs['store'][0], qs.get('plane', ['xz'])[0], int(qs.get('pos', ['0'])[0]), qs.get('comp', ['all'])[0]))
+                return self._json(read_slice(STORE, qs['store'][0], qs.get('plane', ['xz'])[0], int(qs.get('pos', ['0'])[0]), qs.get('comp', ['all'])[0],
+                                             qs.get('enc', ['lin'])[0]))
             except Exception as e:
                 return self._json({'error': f'{type(e).__name__}: {e}'}, 404)
         if self.path.startswith('/api/job/'):

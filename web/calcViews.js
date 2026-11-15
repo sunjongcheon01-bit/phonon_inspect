@@ -204,6 +204,21 @@ function etaView(app, r) {
 // With a frame store (3D runs since v3): any plane (x–z, y–z, x–y), any position, all / down / up parts, fetched
 // from the server per plane. Without one: the embedded x–z middle section.
 const i8 = b64 => { const s = atob(b64), u = new Int8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = (s.charCodeAt(i) << 24) >> 24; return u; };
+// slice values as floats (vals) plus the colour ranges: common (p997) and per frame (fp997)
+function decodeSlice(d) {
+  const q = d._q || i8(d.frames), vals = new Float32Array(q.length);
+  if (d.enc === 'sqrt') for (let i = 0; i < q.length; i++) { const x = q[i] / 127; vals[i] = Math.sign(x) * x * x * d.scale; }
+  else for (let i = 0; i < q.length; i++) vals[i] = q[i] / 127 * d.scale;
+  const [nf, A, B] = d.shape;
+  const p997 = d.p997 ?? d.scale, fp997 = d.fp997 ?? Array.from({ length: nf }, (_, f) => pctAbs(vals.subarray(f * A * B, (f + 1) * A * B), 0.997) || p997);
+  return { ...d, vals, p997, fp997 };
+}
+function pctAbs(a, p) {
+  const n = a.length, step = Math.max(1, Math.floor(n / 20000)), s = [];
+  for (let i = 0; i < n; i += step) s.push(Math.abs(a[i]));
+  s.sort((x, y) => x - y);
+  return s[Math.min(s.length - 1, Math.floor(p * (s.length - 1)))] || 0;
+}
 function sliceOf(app, R, u, redraw) {
   const st = R.store;
   if (!st) return { legacy: true };
@@ -219,8 +234,8 @@ function sliceOf(app, R, u, redraw) {
   R._slices ??= {};
   if (!R._slices[key]) {
     R._slices[key] = { loading: true };
-    fetch(`/api/slice?store=${st.id}&plane=${u.animPlane}&pos=${u.animPos}&comp=${u.animComp}`).then(r => r.json()).then(d => {
-      R._slices[key] = d.error ? { error: d.error } : { ...d, q: i8(d.frames) };
+    fetch(`/api/slice?store=${st.id}&plane=${u.animPlane}&pos=${u.animPos}&comp=${u.animComp}&enc=sqrt`).then(r => r.json()).then(d => {
+      R._slices[key] = d.error ? { error: d.error } : decodeSlice(d);
       redraw();
     }).catch(e => { console.error(e); R._slices[key] = { error: e.message }; try { redraw(); } catch {} });
   }
@@ -233,9 +248,11 @@ export function animView(app, r, opts = {}) {
   u.animSpeed ??= 1;
   u.animDepth ??= Math.round(1500 / R.dz);
   // frames as (nf, A, B) with rows A (depth for x–z / y–z, y for x–y) and columns B, and the geometry of a pixel
-  let nf, A, B, data, scale, hB, hA, plane = S.legacy ? 'xz' : u.animPlane, colLabel, rowLabel, isDepth, vm, ida, t;
+  let nf, A, B, data, p997, fp997, hB, hA, plane = S.legacy ? 'xz' : u.animPlane, colLabel, rowLabel, isDepth, vm, ida, t;
   if (S.legacy) {
-    [A, B] = R.frameShape; nf = R.frameT.length; data = R.frames; scale = R.frameScale; t = R.frameT;
+    [A, B] = R.frameShape; nf = R.frameT.length; t = R.frameT;
+    R._legacy ??= decodeSlice({ frames: null, shape: [nf, A, B], scale: R.frameScale, _q: R.frames });
+    ({ vals: data, p997, fp997 } = R._legacy);
     hB = g.hx; hA = R.dz; colLabel = 'x (nm)'; rowLabel = '깊이 (nm)'; isDepth = true;
     const j = Math.floor(g.ny / 2);
     vm = (k, i) => { const kk = k - ks; return kk < 0 || (kk < g.nz && g.ids[(kk * g.ny + j) * g.nx + i] === 0); };
@@ -244,7 +261,7 @@ export function animView(app, r, opts = {}) {
     const d = S.d;
     if (!d || d.loading || d.error) return h('div', {}, animControls(app, R, S, null, u, redraw), h('div', { class: d?.error ? 'note err' : 'muted' }, d?.error ? '단면을 읽지 못했습니다: ' + d.error : '단면 불러오는 중…',
       d?.error ? h('button', { style: 'margin-left:8px', onclick: () => { delete R._slices[S.key]; redraw(); } }, '다시 시도') : null));
-    [nf, A, B] = d.shape; data = d.q; scale = d.scale; t = d.t;
+    [nf, A, B] = d.shape; data = d.vals; p997 = d.p997; fp997 = d.fp997; t = d.t;
     const s = S.st.stride;
     isDepth = plane !== 'xy';
     hA = isDepth ? d.hz : d.hy; hB = plane === 'yz' ? d.hy : d.hx;
@@ -259,10 +276,16 @@ export function animView(app, r, opts = {}) {
   const k0 = isDepth ? ks : 0, k1 = isDepth ? Math.min(A, ks + u.animDepth) : A, rows = k1 - k0;
   const cv = h('canvas', { width: B, height: rows });
   const lab = h('b', { style: 'min-width:90px;display:inline-block' });
+  // contrast: colour range common to all frames or per frame, a gain, linear or "small values emphasised" (sqrt)
+  u.animRange ??= 'common'; u.animGain ??= 1; u.animMap ??= 'lin';
+  const rangeOf = f => ((u.animRange === 'frame' ? fp997[f] : p997) || p997 || 1) / u.animGain;
+  const mapv = (v, rg) => { const x = Math.max(-1, Math.min(1, v / rg)); return u.animMap === 'sqrt' ? Math.sign(x) * Math.sqrt(Math.abs(x)) : x; };
+  const rangeTxt = h('span', { class: 'small muted' });
   const draw = f => {
-    const fr = data.subarray(f * A * B, (f + 1) * A * B), img = new Float32Array(rows * B);
-    for (let k = 0; k < rows; k++) for (let i = 0; i < B; i++) img[k * B + i] = fr[(k + k0) * B + i] / 127;
+    const fr = data.subarray(f * A * B, (f + 1) * A * B), img = new Float32Array(rows * B), rg = rangeOf(f);
+    for (let k = 0; k < rows; k++) for (let i = 0; i < B; i++) img[k * B + i] = mapv(fr[(k + k0) * B + i], rg);
     drawImage(cv, img, B, rows, 'div', [-1, 1]);
+    rangeTxt.textContent = `색 범위 ±${rg.toExponential(1)}`;
     const ctx = cv.getContext('2d'), im = ctx.getImageData(0, 0, B, rows);
     for (let k = 0; k < rows; k++) for (let i = 0; i < B; i++) if (vm(k + k0, i)) { const o = 4 * (k * B + i); im.data[o] = im.data[o + 1] = im.data[o + 2] = 70; }
     structOverlay(app, g.mats, im, rows, B, (k, i) => ida(k + k0, i));
@@ -290,7 +313,7 @@ export function animView(app, r, opts = {}) {
   const compTxt = (opts.compNames || { all: '전체 변형', down: '내려가는 파만', up: '올라오는 파만' })[S.legacy ? 'all' : u.animComp];
   return h('div', {},
     animControls(app, R, S, nf, u, redraw),
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `${compTxt} (변형 η_zz: 빨강 = 늘어남, 파랑 = 눌림). 진한 회색 = 빈 공간 (공기·열린 홀). 프레임 간격 ${(t[1] - t[0] || 0).toFixed(0)} ps. 색 범위는 이 단면의 전체 프레임 공통 (±${scale.toExponential(1)}).${S.legacy ? ' 이 결과는 가운데 x–z 단면만 저장된 이전 형식입니다 — 3D를 다시 계산하면 단면 방향·위치·성분을 고를 수 있습니다.' : u.animComp !== 'all' ? ' 방향 분리는 수직 응력·속도로 나눈 근사입니다: 수직으로 진행하는 파에는 정확하고, 비스듬한 파·횡파는 일부 섞입니다. 움직이지 않는 열팽창 성분은 빠집니다.' : ''}`),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `${compTxt} (변형 η_zz: 빨강 = 늘어남, 파랑 = 눌림). 진한 회색 = 빈 공간 (공기·열린 홀). 프레임 간격 ${(t[1] - t[0] || 0).toFixed(0)} ps. 색이 너무 옅으면 아래 "대비"에서 프레임마다 범위 · 배율 · 작은 값 강조를 고르세요.${S.legacy ? ' 이 결과는 가운데 x–z 단면만 저장된 이전 형식입니다 — 3D를 다시 계산하면 단면 방향·위치·성분을 고를 수 있습니다.' : u.animComp !== 'all' ? ' 방향 분리는 수직 응력·속도로 나눈 근사입니다: 수직으로 진행하는 파에는 정확하고, 비스듬한 파·횡파는 일부 섞입니다. 움직이지 않는 열팽창 성분은 빠집니다.' : ''}`),
     h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;max-width:900px' },
       h('button', { title: '한 프레임 뒤로', onclick: () => { stop(); go(u.animF - 1); } }, '◀'), play,
       h('button', { title: '한 프레임 앞으로', onclick: () => { stop(); go(u.animF + 1); } }, '▶'),
@@ -300,9 +323,9 @@ export function animView(app, r, opts = {}) {
         setTimeout(() => {
           try {
             const tag = opts.fileTag || '음파', planeTxt = { xz: 'xz', yz: 'yz', xy: 'xy' }[plane];
-            const blob = mapGIF({ nf, rows, cols: B, val: (f, k, i) => (vm(k + k0, i) ? null : data[f * A * B + (k + k0) * B + i] / 127),
+            const blob = mapGIF({ nf, rows, cols: B, val: (f, k, i) => (vm(k + k0, i) ? null : mapv(data[f * A * B + (k + k0) * B + i], rangeOf(f))),
               x: { lo: 0, hi: W, label: colLabel }, y: { lo: 0, hi: D, label: rowLabel }, imgW: Math.round(Math.max(cssW, 300)), imgH: Math.round(cssH * Math.max(cssW, 300) / cssW),
-              title: f => `${compTxt} · t = ${t[f].toFixed(0)} ps`, legend: `빨강 늘어남 · 파랑 눌림 · ±${scale.toExponential(1)}`, delayCs: Math.max(2, Math.round(9 / u.animSpeed)) });
+              title: f => `${compTxt} · t = ${t[f].toFixed(0)} ps`, legend: `빨강 늘어남 · 파랑 눌림 · ${u.animRange === 'frame' ? '프레임마다 범위' : `±${rangeOf(0).toExponential(1)}`}${u.animGain !== 1 ? ` · ×${u.animGain}` : ''}${u.animMap === 'sqrt' ? ' · 작은 값 강조' : ''}`, delayCs: Math.max(2, Math.round(9 / u.animSpeed)) });
             download(`${fileBase(app)}_${tag}_${planeTxt}_${S.legacy ? 'all' : u.animComp}.gif`, blob);
             app.tray?.done(`GIF 저장 · ${nf}프레임 · ${(blob.size / 1e6).toFixed(1)} MB`);
           } catch (e) { console.error(e); app.tray?.error('GIF를 만들지 못했습니다: ' + e.message); }
@@ -311,8 +334,18 @@ export function animView(app, r, opts = {}) {
       dlButton('CSV: 이 프레임', '지금 프레임의 단면 값 (빈 공간은 빈칸)', () => {
         const f = u.animF, cs = Array.from({ length: B }, (_, i) => (i + 0.5) * hB), rs = Array.from({ length: rows }, (_, k) => (k + (isDepth ? 0 : k0) + 0.5) * hA);
         download(`${fileBase(app)}_${opts.fileTag || '음파'}_${plane}_t${t[f].toFixed(0)}ps.csv`,
-          csvMatrix(`${rowLabel} \\ ${colLabel}`, cs, rs, (k, i) => (vm(k + k0, i) ? null : data[f * A * B + (k + k0) * B + i] / 127 * scale)));
+          csvMatrix(`${rowLabel} \\ ${colLabel}`, cs, rs, (k, i) => (vm(k + k0, i) ? null : data[f * A * B + (k + k0) * B + i])));
       })),
+    h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
+      h('span', { class: 'small' }, '대비'),
+      h('div', { class: 'seg' }, ...[['common', '모든 프레임 같은 범위'], ['frame', '프레임마다 범위']].map(([k, l]) =>
+        h('button', { class: u.animRange === k ? 'on' : '', title: k === 'frame' ? '프레임마다 그 프레임의 큰 값(99.7%)에 맞춥니다: 약해진 늦은 파동도 보이지만, 프레임끼리 색 세기를 비교할 수는 없습니다' : '모든 프레임에 같은 색 범위: 파동이 약해지는 것이 그대로 보입니다', onclick: () => { u.animRange = k; draw(u.animF); redraw(); } }, l))),
+      h('span', { class: 'small' }, '배율'),
+      h('select', { title: '색 범위를 이 배율만큼 좁힙니다 (큰 값은 포화)', onchange: e => { u.animGain = +e.target.value; draw(u.animF); } },
+        ...[1, 2, 5, 10, 20, 50].map(g => h('option', { value: g, selected: u.animGain === g }, `×${g}`))),
+      h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center', title: '색 = 부호 × √(값 ÷ 범위): 작은 값이 더 진하게 보입니다 (색 세기가 값에 비례하지 않음)' },
+        h('input', { type: 'checkbox', checked: u.animMap === 'sqrt', onchange: e => { u.animMap = e.target.checked ? 'sqrt' : 'lin'; draw(u.animF); } }), '작은 값 강조'),
+      rangeTxt),
     isDepth ? h('div', { style: 'display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
       h('div', { class: 'field', style: 'width:260px;margin:0' }, h('label', {}, `표시 깊이 ${(u.animDepth * R.dz).toFixed(0)} nm`),
         h('input', { type: 'range', min: 20, max: A - ks, value: u.animDepth, oninput: e => { u.animDepth = +e.target.value; redraw(); } })),
