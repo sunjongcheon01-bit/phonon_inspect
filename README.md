@@ -46,6 +46,8 @@ optic_RCWA_inspect model_*.json ────────────────
 
 `PHONON.bat`을 실행하면 서버가 켜지고 브라우저에서 http://127.0.0.1:8791/ 이 열립니다. 서버 창을 닫으면 서버도 꺼집니다.
 
+**다른 PC에서 쓰기:** phonon_inspect와 optic_RCWA_inspect 두 폴더를 **같은 폴더 안에 나란히** 두면 됩니다(GitHub ZIP으로 받아 생긴 `optic_RCWA_inspect-main` 같은 이름도 그대로 찾음). 다른 곳에 두면 환경변수 `OPTIC_REPO`에 그 경로를 넣습니다(`phonon/paths.py`: OPTIC_REPO → 옆 폴더 → `C:\Github\optic_RCWA_inspect` 순으로 찾음). Python 3은 Python 3.13 기본 설치 위치 → `py` → `python` 순으로 찾고, numpy · numba가 없으면 설치를 묻습니다.
+
 화면 순서는 optic RCWA inspect와 같습니다: **구조 → 셀 · 복셀 → 음향 투과 · 배열 결함 → 단일 콘택 결함**
 
 3단계와 4단계는 결함을 어떻게 보느냐로 나뉩니다. 3단계는 계산 셀이 반복되므로 **모든 홀이 같은 결함(배열 결함)**, 4단계는 레이저 점 안의 **콘택 하나만 결함**인 경우입니다.

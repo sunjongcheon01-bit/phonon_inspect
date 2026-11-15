@@ -24,7 +24,8 @@ import numpy as np
 
 from . import materials as M
 
-OPTIC_REPO = os.environ.get('OPTIC_REPO', 'C:/Github/optic_RCWA_inspect')
+from .paths import optic_repo  # noqa: E402
+OPTIC_REPO = optic_repo()
 _eng = os.path.join(OPTIC_REPO, 'engine')
 if _eng not in sys.path:
     sys.path.insert(0, _eng)

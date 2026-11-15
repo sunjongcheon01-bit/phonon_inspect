@@ -11,7 +11,7 @@
 // Env OPTIC_REPO overrides the optical repo path (default C:/Github/optic_RCWA_inspect).
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 
 // util.js (imported by build.js) patches Element.prototype at load; give it a stand-in.
 globalThis.Element ??= class {};
@@ -20,7 +20,12 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, all) => {
   if (x.startsWith('--')) a.push([x.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true]);
   return a;
 }, []));
-const REPO = process.env.OPTIC_REPO || 'C:/Github/optic_RCWA_inspect';
+// same search as phonon/paths.py: OPTIC_REPO, a sibling folder (also -main / -master), C:/Github
+const REPO = (() => {
+  const here = path.dirname(path.dirname(fileURLToPath(import.meta.url))), parent = path.dirname(here);
+  const cands = [process.env.OPTIC_REPO, ...['optic_RCWA_inspect', 'optic_RCWA_inspect-main', 'optic_RCWA_inspect-master'].map(n => path.join(parent, n)), 'C:/Github/optic_RCWA_inspect'];
+  return cands.find(p => p && fs.existsSync(path.join(p, 'web', 'geom'))) || cands.find(Boolean);
+})();
 const imp = p => import(pathToFileURL(path.join(REPO, p)).href);
 
 const { default: ManifoldModule } = await imp('vendor/manifold/manifold.js');

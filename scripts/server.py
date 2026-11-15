@@ -23,7 +23,8 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-OPTIC = os.environ.get('OPTIC_REPO', 'C:/Github/optic_RCWA_inspect')
+from phonon.paths import optic_repo  # noqa: E402
+OPTIC = optic_repo()
 VERSION = 4
 STORE = os.path.join(ROOT, 'out', 'frames')
 JOBS = None
@@ -125,7 +126,7 @@ def main():
     JOBS = Jobs(STORE)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
     if not os.path.isdir(os.path.join(OPTIC, 'web', 'geom')):
-        print(f'optic_RCWA_inspect not found at {OPTIC} (set OPTIC_REPO)', flush=True)
+        print(f'optic_RCWA_inspect 폴더를 찾지 못했습니다. phonon_inspect 폴더 옆에 optic_RCWA_inspect 폴더를 두거나, 환경변수 OPTIC_REPO에 경로를 넣으세요. (찾아본 곳: {OPTIC})', flush=True)
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(Handler, directory=ROOT))
     print(f'phonon_inspect: http://127.0.0.1:{port}/   (optic repo: {OPTIC})', flush=True)
     try:
