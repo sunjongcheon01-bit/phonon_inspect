@@ -236,7 +236,11 @@ def worker_super(req, q):
 
 class FrameStore:
     """Full 3D frames (eta_zz, down part, up part) at every snapshot, int8 with a scale per frame and component,
-    laterally decimated to at most ~64 x 64. Saved as <path>.npy (nf, 3, nz, ny', nx') int8 + <path>.json."""
+    laterally decimated to at most ~64 x 64. Saved as <path>.npy (nf, 3, nz, ny', nx') int8 + <path>.json.
+    Encoding 'sqrt' (meta enc): q = 127 sign(a) sqrt(|a| / scale), clipped, with scale = 4 x the 99.95th percentile of
+    |a| (the frame maximum is often a few hot voxels, e.g. surface heating at hole edges, hundreds of times the moving
+    wave: scaling by it left the wave on the levels 0 / +-1, which looked binarised). Hot voxels beyond the scale
+    saturate (as they do on screen anyway); the square root keeps ~60 levels for the wave."""
 
     def __init__(self, path, sim, comps=None):
         """comps(sims) -> three 3D arrays (default: eta_zz, down part, up part of one sim)."""
@@ -248,9 +252,13 @@ class FrameStore:
     def add(self, t, sims):
         fr, sc = [], []
         for a in self.comps(sims):
-            a = a[:, ::self.s, ::self.s]
-            m = float(np.abs(a).max()) or 1.0
-            fr.append(np.clip(np.round(a / m * 127), -127, 127).astype(np.int8))
+            a = np.asarray(a[:, ::self.s, ::self.s], np.float32)
+            aa = np.abs(a)
+            sub = aa.ravel()[::7]
+            p = float(np.partition(sub, int(0.9995 * (sub.size - 1)))[int(0.9995 * (sub.size - 1))]) if sub.size else 0.0
+            m = min(float(aa.max()), 4 * p) if p > 0 else float(aa.max())
+            m = m or 1.0
+            fr.append(np.clip(np.round(127 * np.sign(a) * np.sqrt(np.minimum(aa / m, 1.0))), -127, 127).astype(np.int8))
             sc.append(m)
         self.q.append(np.stack(fr))
         self.sc.append(sc)
@@ -261,7 +269,7 @@ class FrameStore:
         arr = np.stack(self.q)
         np.save(self.path + '.npy', arr)
         sim = self.sim
-        meta = {'t': self.t, 'scale': self.sc, 'shape': list(arr.shape), 'stride': self.s, 'kSurf': int(sim.k_surf),
+        meta = {'t': self.t, 'scale': self.sc, 'enc': 'sqrt', 'shape': list(arr.shape), 'stride': self.s, 'kSurf': int(sim.k_surf),
                 'hx': float(sim.dx * 1e9 * self.s), 'hy': float(sim.dy * 1e9 * self.s), 'hz': float(sim.dz * 1e9)}
         with open(self.path + '.json', 'w') as f:
             json.dump(meta, f)
@@ -282,8 +290,11 @@ def read_slice(root, sid, plane, pos, comp):
         pos = int(np.clip(pos, 0, nx - 1)); sl = np.asarray(a[:, ci, :, :, pos], np.float32)
     else:
         pos = int(np.clip(pos, 0, nz - 1)); sl = np.asarray(a[:, ci, pos, :, :], np.float32)
-    sc = np.array([s[ci] for s in meta['scale']], np.float32) / 127
-    sl *= sc[:, None, None]
+    sc = np.array([s[ci] for s in meta['scale']], np.float32)
+    if meta.get('enc') == 'sqrt':
+        sl = np.sign(sl) * (sl / 127) ** 2 * sc[:, None, None]
+    else:                                                            # older stores: linear, scale = frame maximum
+        sl *= (sc / 127)[:, None, None]
     m = float(np.percentile(np.abs(sl), 99.7)) or 1.0
     q = np.clip(np.round(sl / m * 127), -127, 127).astype(np.int8)
     return {'t': meta['t'], 'shape': list(q.shape), 'scale': m, 'pos': pos, 'plane': plane, 'comp': comp,
