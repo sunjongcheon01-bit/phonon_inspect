@@ -309,7 +309,8 @@ function renderLeft(app) {
     if (est) {
       const big = est.t3 > WARN_T || est.mem3 > WARN_M;
       estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}칸 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 칸 × ${Math.round(est.steps).toLocaleString()} 걸음 · 3D 메모리 약 ${bytes(est.mem3)}`,
-        big ? h('div', { class: 'note', style: 'margin-top:4px' }, '3D가 큽니다 — 셀 · 복셀 단계에서 복셀을 키우거나(가로 dx, 깊이 dz) 계산 시간을 줄이세요. 1D는 빠릅니다.') : '');
+        big ? h('div', { class: 'note', style: 'margin-top:4px' }, '3D가 큽니다 — 셀 · 복셀 단계에서 복셀을 키우거나(가로 dx, 깊이 dz) 계산 시간을 줄이세요. 1D는 빠릅니다.') : '',
+        app.server && !app.server.caps?.includes('numba') ? h('div', { class: 'note', style: 'margin-top:4px' }, '빠른 계산 엔진(numba)이 없어 3D가 약 60배 느립니다. PHONON.bat을 다시 실행해 설치를 고르거나, 명령 창에서 "python -m pip install numba" 후 서버를 다시 켜세요.') : '');
     }
     sweepBtn.textContent = `스윕 실행 (${parseVals(defOf(app.P).sweepVals).length}개 × 약 ${dur(est?.t1 || 5)})`;
     const shown = app.res3s?.[whichOf(app)];
