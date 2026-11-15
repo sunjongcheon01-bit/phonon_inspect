@@ -21,7 +21,7 @@ import numpy as np
 from .optics_rcwa import optical_maps
 
 
-def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=True):
+def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=True, ambient=None):
     nz, ny, nx = ids_pad.shape
     cols = ids_pad.transpose(1, 2, 0).reshape(ny * nx, nz)            # (column, depth)
     uniq, inv = np.unique(cols, axis=0, return_inverse=True)
@@ -36,7 +36,7 @@ def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=Tru
     for u, col in enumerate(uniq):
         if progress and u % 5 == 0:
             progress(u / len(uniq))
-        m = optical_maps(col.reshape(nz, 1, 1), n_air, mats, hx, hy, hz, lam, nharm=1, verbose=False, mode='3d')
+        m = optical_maps(col.reshape(nz, 1, 1), n_air, mats, hx, hy, hz, lam, nharm=1, verbose=False, mode='3d', ambient=ambient)
         maps_u.append(m)
         Rs[u], As[u] = m['R'], m['A']
     R, A = float(w @ Rs), float(w @ As)

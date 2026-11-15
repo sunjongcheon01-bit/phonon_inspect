@@ -45,12 +45,17 @@ function fillPlane(polys, plane, nx, ny, hx, hy, x0, y0, W, D, id) {
   }
 }
 
-// state: built Studio state; region { x0, y0, Lx, Ly }; dx lateral, dz vertical (nm). Returns the grid.
-export async function voxelize(state, W, D, region, dx, dz, progress) {
+// state: built Studio state; region { x0, y0, Lx, Ly }; dx lateral, dz vertical (nm). win: optional depth window
+// { from, to } in nm below the top surface (to 0 / null = down to the bottom): only that slab is voxelized and the grid
+// gets over = from (the thickness above it, treated by the engine as a thick overlayer of the window's top material).
+// Returns the grid.
+export async function voxelize(state, W, D, region, dx, dz, progress, win) {
   const { x0, y0, Lx, Ly } = region;
   const nx = Math.max(1, Math.round(Lx / dx)), ny = Math.max(1, Math.round(Ly / dx));
   const hx = Lx / nx, hy = Ly / ny;
-  const zTop = state.top, zBot = state.bottom;
+  const from = Math.max(0, +(win?.from || 0)), to = +(win?.to || 0);
+  const zTop = state.top - from, zBot = to > from ? Math.max(state.bottom, state.top - to) : state.bottom;
+  if (!(zTop > zBot)) throw new Error('깊이 창이 구조 밖입니다 (시작 깊이가 구조 두께보다 깊음)');
   const nz = Math.max(1, Math.round((zTop - zBot) / dz)), hz = (zTop - zBot) / nz;
   const mats = [...new Set(state.solids.map(s => s.mat))];
   const ids = new Uint8Array(nx * ny * nz);
@@ -59,7 +64,7 @@ export async function voxelize(state, W, D, region, dx, dz, progress) {
     for (const { mat, polys } of slicePolys(state, z)) fillPlane(polys, plane, nx, ny, hx, hy, x0, y0, W, D, mats.indexOf(mat) + 1);
     if (k % 40 === 39) { progress?.(k / nz); await tick(); }
   }
-  return { nx, ny, nz, hx, hy, hz, zTop, zBot, mats, ids, region, W, D };
+  return { nx, ny, nz, hx, hy, hz, zTop, zBot, mats, ids, region, W, D, over: from, sTop: state.top };
 }
 
 // Thinnest film along z between two different solids (excluding the top surface and the bottom), per material pair.
@@ -87,5 +92,5 @@ export function voxFile(g, name) {
   let s = '';
   for (let i = 0; i < g.ids.length; i += 0x8000) s += String.fromCharCode.apply(null, g.ids.subarray(i, i + 0x8000));
   return { format: 'phonon_inspect.vox/1', source: 'web', name, W: g.region.Lx, D: g.region.Ly, nx: g.nx, ny: g.ny, nz: g.nz,
-    hx: g.hx, hy: g.hy, hz: g.hz, zTop: g.zTop, zBot: g.zBot, mats: g.mats, ids: btoa(s) };
+    hx: g.hx, hy: g.hy, hz: g.hz, zTop: g.zTop, zBot: g.zBot, over: g.over || 0, mats: g.mats, ids: btoa(s) };
 }

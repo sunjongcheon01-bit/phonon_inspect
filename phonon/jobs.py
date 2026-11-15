@@ -30,7 +30,7 @@ def b64f(a):
 def grid_from_vox(d):
     from .structure import Grid
     ids = np.frombuffer(base64.b64decode(d['ids']), dtype=np.uint8).reshape(d['nz'], d['ny'], d['nx']).copy()
-    return Grid(ids, list(d['mats']), d['hx'], d['hy'], d['hz'], name=d.get('name', ''))
+    return Grid(ids, list(d['mats']), d['hx'], d['hy'], d['hz'], name=d.get('name', ''), info={'over': float(d.get('over') or 0)})
 
 
 def apply_materials(cfg):
@@ -78,6 +78,8 @@ def pack_optics(optmaps, k_surf):
         'dTsec': b64f(pump['qsec'] / qn), 'dTprof': b64f(pump['qprof'] / qn),
         'sensSec': b64f(probe['ssec'] / sn), 'sensProf': b64f(probe['sprof'] / (probe['sprof'].max() or 1.0)),
         'R': pump['R'], 'A': pump['A'], 'absGrid': pump['qsum'], 'Rprobe': probe['R'],
+        'buried': {k: (v if not isinstance(v, complex) else [v.real, v.imag]) for k, v in pump['buried'].items()} if pump.get('buried') else None,
+        'buriedProbe': {k: (v if not isinstance(v, complex) else [v.real, v.imag]) for k, v in probe['buried'].items()} if probe.get('buried') else None,
     }
 
 

@@ -134,7 +134,7 @@ function opticsView(app, r) {
   };
   return h('div', {},
     h('div', { class: 'small muted', style: 'margin-bottom:8px' },
-      `RCWA 계산 (발생 레이저 ${C.pump} nm, 측정 레이저 ${C.probe} nm, 수직 입사, s·p 평균) · 반사율 ${(100 * o.R).toFixed(1)}% · 흡수율 ${(100 * o.A).toFixed(1)}% (기판 포함)${o.fluence != null && o.dTpeak != null ? ` · 펄스 ${o.fluence} mJ/cm²에서 온도 상승: 흡수된 곳 평균 약 ${fmtK(o.dTmean)}, 국소 최고 ${fmtK(o.dTpeak)} (모서리 등 한 칸, 열 확산 전)` : ''} · 회색 = 빈 공간 (홀·공기) · 단면은 가로를 늘려 그림 (눈금은 실제 nm)`),
+      `RCWA 계산 (발생 레이저 ${C.pump} nm, 측정 레이저 ${C.probe} nm, 수직 입사, s·p 평균) · 반사율 ${(100 * o.R).toFixed(1)}% · 흡수율 ${(100 * o.A).toFixed(1)}% (기판 포함)${o.fluence != null && o.dTpeak != null ? ` · 펄스 ${o.fluence} mJ/cm²에서 온도 상승: 흡수된 곳 평균 약 ${fmtK(o.dTmean)}, 국소 최고 ${fmtK(o.dTpeak)} (모서리 등 한 칸, 열 확산 전)` : ''}${o.buried ? ` · 깊이 창: 위 ${o.buried.over.toFixed(0)} nm는 ${o.buried.mat} 덮개층 — 윗면 투과 ${(100 * o.buried.T).toFixed(0)}% × 덮개층 흡수 후 ${(100 * o.buried.att).toFixed(0)}% → 발생 레이저 ${(100 * o.buried.pump).toFixed(0)}% 도달, 측정 신호는 윗면 반사(${(100 * o.buried.Rtop).toFixed(0)}%)에 묻혀 ×${(o.buriedProbe || o.buried).det.toFixed(2)} (깊이 눈금은 창 윗면 기준)` : ''} · 회색 = 빈 공간 (홀·공기) · 단면은 가로를 늘려 그림 (눈금은 실제 nm)`),
     h('div', { style: 'display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
       h('div', { class: 'field', style: 'width:260px;margin:0' }, h('label', {}, `표시 깊이 ${(u.optDepth * dz).toFixed(0)} nm`),
         h('input', { type: 'range', min: 20, max: o.nzPad - ks, value: u.optDepth, oninput: e => { u.optDepth = +e.target.value; renderCenter(app); } })),

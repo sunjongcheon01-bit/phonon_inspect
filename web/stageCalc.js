@@ -363,6 +363,7 @@ function renderLeft(app) {
         h('input', { value: I.varVal, oninput: e => { setDef(app, 'varVal', e.target.value, { rerender: false }); refresh(); } }))) : null,
     descEl,
     d ? h('div', { class: 'small muted', style: 'margin:-4px 0 8px' }, '계산 셀이 반복되므로 모든 홀이 같은 결함인 경우(배열 결함)입니다. 콘택 하나만 결함인 경우는 4단계에서 봅니다.') : null,
+    app.cell?.ref?.over > 0 ? h('div', { class: 'note', style: 'margin-bottom:8px' }, `깊이 창 계산: 윗면 아래 ${app.cell.ref.over} nm부터 (셀 · 복셀 단계). 그 위는 두꺼운 덮개층으로 처리하고, 그래프의 깊이 · 시간은 창 윗면 기준입니다. 덮개층이 투명한 파장(예: Si는 약 1.1 µm 이상)을 쓰세요.`) : null,
     h('h2', {}, '측정 조건'),
     h('div', { class: 'pair' }, cnum('pump', '발생 레이저 λ (nm)', 10, '음파를 만드는 레이저 펄스 (펌프, pump). 흡수된 곳이 순간적으로 데워져 팽창하면서 음파가 생깁니다', 150),
       cnum('probe', '측정 레이저 λ (nm)', 10, '시간차를 두고 쏘아 표면 반사율 변화를 읽는 약한 레이저 펄스 (프로브, probe)', 150)),

@@ -89,10 +89,12 @@ if AVAILABLE:
 
     @njit(parallel=True, fastmath=True, cache=True)
     def damp_lateral(vx, vy, damp, k0):
+        """rows k0.. (bottom sponge) and every row whose damping is not 1 above it (top sponge of a buried window)"""
         nz = vx.shape[0]
-        for k in prange(k0, nz):
-            vx[k] *= damp[k]
-            vy[k] *= damp[k]
+        for k in prange(nz):
+            if k >= k0 or damp[k] != 1.0:
+                vx[k] *= damp[k]
+                vy[k] *= damp[k]
 
     @njit(parallel=True, fastmath=True, cache=True)
     def record(uz, dpe_re, dif_re, idz, rows):

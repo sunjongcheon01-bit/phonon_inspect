@@ -44,7 +44,7 @@ def eps_of(mat, lam):
     return complex(M.get(mat).n(lam)) ** 2
 
 
-def build_stack(ids, mats, W, D, hz, lam, extra_eps=None):
+def build_stack(ids, mats, W, D, hz, lam, extra_eps=None, ambient=None):
     """ids (nz, ny, nx) top first, without air rows above. Returns (Stack, layer runs [(k0, k1)])."""
     nz = ids.shape[0]
     runs = []
@@ -77,7 +77,7 @@ def build_stack(ids, mats, W, D, hz, lam, extra_eps=None):
 
     layers = [{'d': (k1 - k0) * hz, 'key': key_of(ids[k0])} for k0, k1 in runs[:-1]]
     sub = key_of(ids[runs[-1][0]])
-    st = _rcwa.Stack([W, 0.0], [0.0, D], layers, sub, rasters, epsmap)
+    st = _rcwa.Stack([W, 0.0], [0.0, D], layers, sub, rasters, epsmap, ambient=1.0 if ambient is None else ambient)
     return st, runs
 
 
@@ -120,7 +120,7 @@ def _fields(sol, ev, z):
 
 
 def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, verbose=True, extra_eps=None,
-                 progress=None, mode='3d', keep_G=False):
+                 progress=None, mode='3d', keep_G=False, ambient=None):
     """Pump absorption and probe sensitivity on the padded grid used by the FDTD (n_air void rows on top).
 
     mode '3d': per-voxel arrays q (absorbed density, 1/nm), Wpe (complex: d(R)/R per unit d eps/d eta * eta, per
@@ -132,7 +132,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     pe_tab: d eps / d eta per material index (0 = void); default 2 n dn/deta from the phonon table."""
     nz, ny, nx = ids_pad.shape
     W, D = nx * hx, ny * hy
-    st, runs = build_stack(ids_pad[n_air:], mats, W, D, hz, lam, extra_eps)
+    st, runs = build_stack(ids_pad[n_air:], mats, W, D, hz, lam, extra_eps, ambient)
     mn = _lat.harmonics(st.a1, st.a2, int(nharm), False)
     sol = _rcwa.solve(st, lam, 0.0, 0.0, mn, factor='nv')
     en = sol.energy()
@@ -140,7 +140,10 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     rp = np.array([r[0][0], r[1][1]])                       # co-polarized s->s, p->p
     k0 = 2 * np.pi / lam
     A = W * D
-    pref = (1j * k0 / 2) * 2 / A
+    # incident from a medium of index na (buried window): the incident power per unit field is na times that in air,
+    # so both the absorbed density per incident fluence and dr = (i k0 / 2 na) / A * integral d_eps E.E carry 1 / na
+    na = float(np.sqrt(ambient).real) if ambient is not None else 1.0
+    pref = (1j * k0 / 2) * 2 / A / na
     ev = _grid_eval(sol, nx, ny, hx, hy)
     epsv = np.array([1.0 + 0j] + [(extra_eps or {}).get(m) or eps_of(m, lam) for m in mats])
     if pe_tab is None:
@@ -166,7 +169,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
         E = _fields(sol, ev, (k - n_air + 0.5) * hz)
         e2 = np.sum(np.abs(E) ** 2, axis=2).mean(axis=-1)    # (ny, nx)
         ee = np.sum(E * E, axis=2)                            # (ny, nx, npol)
-        qk = k0 * np.imag(epsv[idk]) * e2
+        qk = k0 * np.imag(epsv[idk]) * e2 / na
         Gk = pref * (ee / rp).mean(axis=-1)
         Wk = Gk * pe_tab[idk]
         aW = np.abs(Wk)

@@ -70,6 +70,13 @@ function renderLeft(app) {
       : '단위셀 계산은 모든 홀이 같은 구조입니다 (배열 전체 결함).'),
     h('h3', {}, '복셀 크기'),
     h('div', { class: 'pair' }, num('dx', '가로 dx (nm)', 0.5, '가로 복셀 크기. 파장의 1/10 이하 권장'), num('dz', '깊이 dz (nm)', 0.5, '깊이 복셀 크기. 가장 얇은 막이 3칸 이상이 되게')),
+    h('h3', {}, '깊이 범위 (두꺼운 기판)'),
+    h('div', { class: 'pair' },
+      h('div', { class: 'field' }, h('label', { title: '윗면에서 이 깊이부터 계산합니다 (0 = 윗면부터). 0보다 크면 그 위는 "두꺼운 덮개층"으로 처리: 창 맨 윗줄의 재료(예: Si 기판)로 이루어졌다고 보고, 빛은 윗면 반사 · 덮개층 흡수만큼 줄어 들어오며(비결맞음), 음파는 창 위쪽으로 빠져나갑니다' }, '시작 깊이 (nm)'),
+        h('input', { type: 'number', step: 100, min: 0, value: C.zFrom || 0, onchange: e => set('zFrom', Math.max(0, +e.target.value || 0)) })),
+      h('div', { class: 'field' }, h('label', { title: '윗면에서 이 깊이까지 계산합니다 (0 = 구조 맨 아래까지)' }, '끝 깊이 (nm, 0 = 끝까지)'),
+        h('input', { type: 'number', step: 100, min: 0, value: C.zTo || 0, onchange: e => set('zTo', Math.max(0, +e.target.value || 0)) }))),
+    C.zFrom > 0 ? h('div', { class: 'small muted', style: 'margin:-4px 0 8px' }, `깊이 ${C.zFrom} nm 아래만 계산합니다. 위쪽은 창 맨 윗줄 재료의 덮개층(두께 ${C.zFrom} nm)으로 봅니다 — 창 윗면은 그 재료 한 가지여야 합니다(예: 780 µm 웨이퍼 아래 계면이면 시작 깊이 ≈ 계면 위 수 µm). 덮개층 속을 올라가는 음파의 브릴루앙 신호는 창 위에서 끊깁니다.`) : null,
     !c ? h('div', { class: 'small muted' }, app.cellBusy ? '복셀 나누는 중…' : app.cellFailed() ? '오류: ' + app.cellErr : '구조를 먼저 계산합니다…') :
       h('div', {},
         c.note ? h('div', { class: 'note', style: 'margin:6px 0' }, c.note) : null,

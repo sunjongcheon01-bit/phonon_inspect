@@ -36,25 +36,97 @@ def _props(grid, wl):
         nidx=np.array([1.0 + 0j] + [m.n(wl) for m in mats]), dnde=np.array([0j] + [m.dndeta for m in mats]))
 
 
+def pad_ids(grid, n_air=3, sub_extra=300.0, sponge=250.0):
+    """The padded FDTD grid (and the row of its top surface). Normal: n_air void rows above (free surface). Buried
+    window (grid.info['over'] > 0: the grid is a depth window under `over` nm of the material of its top row): instead
+    `sponge` worth of rows of that material with an absorbing layer (waves leave upwards into the thick overlayer)."""
+    ids, hz = grid.ids, grid.hz
+    nsub = int(round(sub_extra / hz))
+    if buried(grid):
+        top = int(round(sponge / hz))
+        return np.concatenate([np.repeat(ids[:1], top, axis=0), ids, np.repeat(ids[-1:], nsub, axis=0)]), top
+    return np.concatenate([np.zeros((n_air,) + ids.shape[1:], ids.dtype), ids, np.repeat(ids[-1:], nsub, axis=0)]), n_air
+
+
+def buried(grid):
+    return float((grid.info or {}).get('over') or 0) > 0
+
+
+def over_material(grid):
+    top = grid.ids[0]
+    if not np.all(top == top.flat[0]) or top.flat[0] == 0:
+        raise ValueError('깊이 창의 맨 윗줄이 한 재료가 아닙니다 — 창의 윗면을 위쪽 두꺼운 층(예: Si 기판) 안에 두세요')
+    return grid.mats[int(top.flat[0]) - 1]
+
+
+def buried_factors(grid, wl, R_win):
+    """Light through the overlayer (thickness d = info['over'], material of the window's top row), normal incidence,
+    incoherent (a ps pulse is shorter than the thick layer): T at the top surface, Beer-Lambert absorption a = exp(-alpha
+    d). Pump reaching the window = T a. Measured reflection = R_top + T^2 a^2 R_win, so a relative change of the
+    window's reflection is diluted by fdet = T^2 a^2 R_win / that."""
+    from .optics_rcwa import eps_of
+    m = over_material(grid)
+    n = np.sqrt(eps_of(m, wl))
+    Rt = float(abs((n.real - 1) / (n.real + 1)) ** 2)
+    T = 1 - Rt
+    a = float(np.exp(-4 * np.pi * n.imag / wl * float(grid.info['over'])))
+    Rtot = Rt + T * T * a * a * R_win
+    return {'mat': m, 'n': complex(n), 'Rtop': Rt, 'T': T, 'att': a, 'pump': T * a, 'det': T * T * a * a * R_win / Rtot,
+            'Rwin': R_win, 'Rtot': Rtot, 'over': float(grid.info['over'])}
+
+
+def _scale_buried(grid, maps, wl, role):
+    """In place: pump quantities x (T a), probe quantities x fdet (role 'pump', 'probe' or 'both')."""
+    f = buried_factors(grid, wl, maps['R'])
+    if role in ('pump', 'both'):
+        k = f['pump']
+        for key in ('q', 'qm', 'qsec', 'qprof'):
+            if maps.get(key) is not None:
+                maps[key] = maps[key] * k
+        maps['qmax'] *= k; maps['qsum'] *= k; maps['A'] *= k
+    if role in ('probe', 'both'):
+        k = f['det']
+        for key in ('Wpe', 'Wif', 'Spe', 'Sif', 'ssec', 'sprof'):
+            if maps.get(key) is not None:
+                maps[key] = maps[key] * k
+        maps['smax'] *= k
+    maps['buried'] = f
+    maps['Rwin'], maps['R'] = maps['R'], f['Rtot']
+    return maps
+
+
 def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None, mode='3d', local=False):
     """(pump, probe) optical maps on the padded grid; one RCWA solve when the wavelengths are equal.
     mode '1d': per-row summaries only (no 3D arrays) for laterally averaged runs.
-    local: thin-film optics per voxel column (optics_local; cells much wider than the wavelength)."""
-    from .optics_rcwa import optical_maps
+    local: thin-film optics per voxel column (optics_local; cells much wider than the wavelength).
+    Buried window (see pad_ids): light comes in from the overlayer material, then buried_factors."""
+    pump, probe = _rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm, progress, mode, local)
+    if buried(grid):
+        if pump is probe:
+            _scale_buried(grid, pump, pump_wl, 'both')
+        else:
+            _scale_buried(grid, pump, pump_wl, 'pump')
+            _scale_buried(grid, probe, probe_wl, 'probe')
+    return pump, probe
+
+
+def _rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm, progress, mode, local):
+    from .optics_rcwa import optical_maps, eps_of
     same = probe_wl == pump_wl
+    amb = (lambda wl: complex(eps_of(over_material(grid), wl).real)) if buried(grid) else (lambda wl: None)
     if local:
         from .optics_local import local_maps, summarize
         pp = (lambda f: progress(f if same else f / 2)) if progress else None
-        pump = local_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, pp)
+        pump = local_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, pp, ambient=amb(pump_wl))
         probe = pump if same else local_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, probe_wl,
-                                             (lambda f: progress(0.5 + f / 2)) if progress else None)
+                                             (lambda f: progress(0.5 + f / 2)) if progress else None, ambient=amb(probe_wl))
         if mode == '1d':
             n = len(grid.mats)
             pump, probe = (summarize(pump, ids_pad, n),) * 2 if same else (summarize(pump, ids_pad, n), summarize(probe, ids_pad, n))
         return pump, probe
     pp = (lambda f: progress(f if same else f / 2)) if progress else None
-    pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm, progress=pp, mode=mode)
-    probe = pump if same else optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, probe_wl, nharm,
+    pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm, progress=pp, mode=mode, ambient=amb(pump_wl))
+    probe = pump if same else optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, probe_wl, nharm, ambient=amb(probe_wl),
                                            progress=(lambda f: progress(0.5 + f / 2)) if progress else None, mode=mode)
     return pump, probe
 
@@ -69,12 +141,11 @@ class Sim:
         atten: scale of the material attenuation (Kelvin-Voigt, alpha ∝ f^2); 0 = lossless."""
         self.grid, self.wl = grid, wl
         probe_wl = probe_wl or wl
-        ids = grid.ids
         hz = grid.hz
-        nsub = int(round(sub_extra / hz))
         self.nsp = int(round(sponge / hz))
-        ids = np.concatenate([np.zeros((n_air,) + ids.shape[1:], ids.dtype), ids,
-                              np.repeat(ids[-1:], nsub, axis=0)])
+        ids, n_air = pad_ids(grid, n_air, sub_extra, sponge)
+        self.buried = buried(grid)
+        self.nsp_top = n_air if self.buried else 0              # absorbing layer at the top of a buried window
         self.k_surf = n_air
         self.ids = ids
         P = _props(grid, wl)
@@ -209,6 +280,8 @@ class Sim:
         # sponge: last nsp cells, damping applied every step
         d = np.ones(self.nz, dt_)
         rr = np.clip((np.arange(self.nz) - (self.nz - self.nsp)) / max(self.nsp, 1), 0, 1)
+        if self.nsp_top:
+            rr = np.maximum(rr, np.clip((self.nsp_top - np.arange(self.nz)) / self.nsp_top, 0, 1))
         d[:] = 1 - 0.06 * rr ** 2
         self.damp = d[:, None, None]
         self.k0 = k0

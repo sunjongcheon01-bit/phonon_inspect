@@ -22,13 +22,12 @@ N_AIR, SUB_EXTRA = 3, 300.0          # as fdtd.Sim's defaults (the maps must be 
 
 
 def padded(g):
-    nsub = int(round(SUB_EXTRA / g.hz))
-    ids = g.ids
-    return np.concatenate([np.zeros((N_AIR,) + ids.shape[1:], ids.dtype), ids, np.repeat(ids[-1:], nsub, axis=0)])
+    return F.pad_ids(g, N_AIR, SUB_EXTRA)[0]
 
 
 def unit_maps(g, pump_wl, probe_wl, nharm, progress=None, local=False):
-    return F.rcwa_maps(padded(g), N_AIR, g, pump_wl, probe_wl, nharm, progress, mode='3d', local=local)
+    ids, n_air = F.pad_ids(g, N_AIR, SUB_EXTRA)
+    return F.rcwa_maps(ids, n_air, g, pump_wl, probe_wl, nharm, progress, mode='3d', local=local)
 
 
 def merge_mats(gA, gB):
@@ -91,6 +90,6 @@ def super_maps(mA, mB, N, g, spot, offset=(0.0, 0.0)):
 def grids(gA, gB, N):
     """Reference supercell (all reference cells) and defect supercell (centre cell from gB), on one material list."""
     mats, a, b = merge_mats(gA, gB)
-    ref = Grid(tile(a, N), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} ref')
-    dfc = Grid(tile(a, N, b), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} centre defect')
+    ref = Grid(tile(a, N), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} ref', info=dict(gA.info or {}))
+    dfc = Grid(tile(a, N, b), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} centre defect', info=dict(gA.info or {}))
     return ref, dfc

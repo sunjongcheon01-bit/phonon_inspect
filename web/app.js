@@ -131,11 +131,12 @@ app.ensureCell = async () => {
         note = (note ? note + ' · ' : '') + '그린 영역(W × D)이 찾은 반복 주기의 정수배가 아니라, 주기 경계에서 가장자리가 어긋나게 이어 붙습니다';
       if (det.nonPeriodic) det.info = '영역 안에서 반복을 찾지 못했습니다 — 영역 W × D 자체를 반복 단위로 계산합니다 (패턴이 하나면 정상)';
       const half = f => tray.progress(f);
-      const ref = await voxelize(st, b.W, b.D, region, C.dx, C.dz, f => half(f * (b.def ? 0.5 : 1)));
+      const win = { from: C.zFrom, to: C.zTo };
+      const ref = await voxelize(st, b.W, b.D, region, C.dx, C.dz, f => half(f * (b.def ? 0.5 : 1)), win);
       let def = null;
       if (b.def) {
         const ds = b.def.states[b.def.states.length - 1];
-        def = await voxelize(ds, b.W, b.D, region, C.dx, C.dz, f => half(0.5 + 0.5 * f));
+        def = await voxelize(ds, b.W, b.D, region, C.dx, C.dz, f => half(0.5 + 0.5 * f), win);
       }
       app.cell = { ...det, center, region, note, ref, def, state: st };
       app.cellKey = key; app.cellErr = null;
@@ -168,8 +169,9 @@ app.buildVariant = async (overrides, withDefect = false) => {
     const errs = Object.values(b.errors);
     if (errs.length) throw new Error('구조 오류: ' + errs[0]);
     const C = app.P.phonon.cell;
-    const ref = await voxelize(b.ref[b.ref.length - 1], b.W, b.D, cell.region, C.dx, C.dz);
-    const def = withDefect && b.def ? await voxelize(b.def.states[b.def.states.length - 1], b.W, b.D, cell.region, C.dx, C.dz) : null;
+    const win = { from: C.zFrom, to: C.zTo };
+    const ref = await voxelize(b.ref[b.ref.length - 1], b.W, b.D, cell.region, C.dx, C.dz, null, win);
+    const def = withDefect && b.def ? await voxelize(b.def.states[b.def.states.length - 1], b.W, b.D, cell.region, C.dx, C.dz, null, win) : null;
     return { ref, def };
   } finally { freeBuild(b); }
 };
