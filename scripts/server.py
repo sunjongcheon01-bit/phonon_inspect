@@ -11,6 +11,7 @@ API (JSON):
   GET  /api/job/<id>?seq=N  -> {status, progress, message, seq, partial (if newer than N), result (when done)}
   POST /api/job/<id>/cancel
   GET  /api/jobs           running and recently ended jobs (to re-attach after a page reload)
+  GET  /api/storage        animation storage: bytes in use, kept results;  POST /api/store/<id>/keep {label} | /delete
   GET  /api/slice?store=<id>&plane=xz|yz|xy&pos=<index>&comp=all|down|up   one plane of a 3D run's stored frames
 """
 import functools
@@ -93,6 +94,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                'optic': os.path.isdir(os.path.join(OPTIC, 'web', 'geom'))})
         if self.path == '/api/jobs':
             return self._json({'jobs': JOBS.list()})
+        if self.path == '/api/storage':
+            return self._json(JOBS.storage())
         if self.path.startswith('/api/slice?'):
             from phonon.jobs import read_slice
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -116,6 +119,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json({'id': JOBS.submit(json.loads(raw))})
             if self.path.startswith('/api/job/') and self.path.endswith('/cancel'):
                 return self._json({'ok': JOBS.cancel(self.path.split('/')[3])})
+            if self.path.startswith('/api/store/') and self.path.endswith('/keep'):
+                return self._json({'ok': JOBS.keep(self.path.split('/')[3], (json.loads(raw or b'{}') or {}).get('label', ''))})
+            if self.path.startswith('/api/store/') and self.path.endswith('/delete'):
+                return self._json({'ok': JOBS.unkeep(self.path.split('/')[3])})
             return self._json({'error': 'unknown'}, 404)
         except Exception as e:
             return self._json({'error': f'{type(e).__name__}: {e}'}, 500)

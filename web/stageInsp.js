@@ -16,6 +16,7 @@ import { estimates, grids, precheck, matsCfg } from './stageCalc.js';
 import { voxFile } from './voxel.js';
 import { runJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
 import { download, csvColumns, dlButton, fileBase } from './export.js';
+import { decodeHeat } from './heatViews.js';
 
 const singleOf = P => {
   const s = (P.phonon.single ??= {});
@@ -78,6 +79,30 @@ async function runSuper(app) {
   app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
 }
 
+// heat of the supercell (server job 'heat' with N): reference and centre-defect supercells, 3D
+const heatKey4 = (app, S) => { const C = calcOf(app.P); return hashOf([superKey(app, S), C.heatEnd, C.rInt]); };
+async function runSuperHeat(app) {
+  if (!hasDefect(app)) { app.tray.error('3단계에서 결함을 먼저 정하세요'); return; }
+  if (!await precheck(app, true)) return;
+  await checkOrphans();
+  const S = singleOf(app.P), C = calcOf(app.P), N = S.tiles, job = app.job = { cancelled: false }, key = heatKey4(app, S);
+  app.busy = 'heat4'; app.renderStage();
+  app.tray.start(`슈퍼셀 ${N} × ${N} 열 계산 (3D)`);
+  const t0 = performance.now();
+  try {
+    const g = await grids(app);
+    const res = await runJob({ kind: 'heat', vox: voxFile(g.ref, 'ref'), vox2: voxFile(g.def, 'def'), mats: matsCfg(app),
+      settings: { ...C, heatDims: '3d', N, superSpot: S.direct ? S.spot : 0, offX: S.offX, offY: S.offY }, meta: { stage: 'heat4', label: `슈퍼셀 ${N} × ${N} 열` } },
+    { job, onProgress: (f, m) => app.tray.progress(f, m) });
+    if (res) {
+      app.res4heat = { key, N, direct: S.direct, A: decodeHeat(res.heatA, null, key), B: decodeHeat(res.heatB, null, key) };
+      app.tray.done(`슈퍼셀 열 계산 완료 · ${dur((performance.now() - t0) / 1000)}`);
+    } else app.tray.done('계산을 중지했습니다');
+  } catch (e) { app.tray.error('슈퍼셀 열 계산 오류: ' + e.message); console.error(e); }
+  app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
+}
+const heatDiff = (A, B, k = 1) => { let pk = 0, d = 0, ti = 0; for (let i = 1; i < A.dR.length; i++) { pk = Math.max(pk, Math.abs(A.dR[i])); const x = Math.abs(B.dR[i] - A.dR[i]) * k; if (x > d) { d = x; ti = i; } } return { pk, d, t: A.t[ti] }; };
+
 // all the numbers of the verdict
 function analysis(app) {
   const S = singleOf(app.P), I = defOf(app.P), A = cellArea(app), p = pairOf(app), r = app.res4;
@@ -103,13 +128,22 @@ function analysis(app) {
         `판정 구간 ${m.tWin[0].toFixed(0)}–${m.tWin[1].toFixed(0)} ps · 슈퍼셀 차이 ${m.ac.toPrecision(3)}% × ${r.N * r.N} = 콘택 하나 강도 ${out.per.toPrecision(3)}%${out.corr ? ` (배열 3D 대비 ×${out.corr.toFixed(3)})` : ''}`);
     }
   }
+  const HR = app.res4heat;
+  if (HR?.A && HR?.B) {
+    const x = heatDiff(HR.A, HR.B, HR.direct ? 1 : HR.N * HR.N), val = x.pk ? 100 * x.d / x.pk * (HR.direct ? 1 : sh) : 0;
+    row(`열반사 슈퍼셀 ${HR.N} × ${HR.N}${HR.direct ? ', 점 직접' : ': 콘택 하나 × 점 안 몫'}`, val, I.noiseA,
+      `최대 차이 ${x.t < 1000 ? x.t.toFixed(0) + ' ps' : (x.t / 1000).toFixed(2) + ' ns'}${HR.key !== heatKey4(app, S) ? ' (이전 설정)' : ''}`);
+  } else {
+    const H3 = app.res3heat;
+    if (H3?.ref && H3?.def) { const x = heatDiff(H3.ref, H3.def); row(`열반사 추정: 배열(3단계 ${H3.ref.dims.toUpperCase()}) × 점 안 몫`, x.pk ? 100 * x.d / x.pk * sh : 0, I.noiseA, '3단계 열 계산에서'); }
+  }
   return out;
 }
 
 export function status(app) {
   const a = analysis(app);
   if (!a.rows.length) return ['stale', hasDefect(app) ? '3단계 결과 필요' : '결함 없음 (3단계에서 정함)'];
-  const best = a.rows[a.rows.length - 1].g;
+  const ac = a.rows.filter(x => x.name.startsWith('음향')), best = (ac[ac.length - 1] || a.rows[a.rows.length - 1]).g;
   const fresh = !a.r || a.r.key === superKey(app, a.S);
   return [a.r && fresh ? 'ok' : 'stale', `단일 콘택 ${best[0]}${a.r ? ` · 슈퍼셀 ${a.r.N}×${a.r.N}` : ' · 추정'}`];
 }
@@ -154,6 +188,8 @@ function renderLeft(app) {
       h('button', { class: S.direct === k ? 'on' : '', disabled: busy, title: k ? '가우시안 발생 · 측정 레이저를 슈퍼셀에 직접 넣습니다. 슈퍼셀이 점보다 충분히 넓을 때만 (L ≥ 1.5 d) 단일 결함입니다' : '슈퍼셀을 고르게 비춰 결함 셀 하나의 강도를 구하고, 점 안 몫을 곱합니다 (점이 셀보다 훨씬 클 때 정확)',
         onclick: () => { singleOf(app.P).direct = k; app.changed('single'); } }, l))),
     btn, costEl,
+    h('button', { disabled: busy || !hasDefect(app), style: 'width:100%;margin-top:6px', title: '같은 슈퍼셀(정상, 가운데 결함)에서 열 확산과 열반사를 3D로 계산합니다. 열 설정(계산 시간, 계면 열저항)은 3단계 것을 씁니다',
+      onclick: () => runSuperHeat(app) }, `슈퍼셀 ${S.tiles} × ${S.tiles} 열 계산 (3D)`),
     busy ? h('button', { class: 'danger', style: 'width:100%;margin-top:6px', onclick: () => { if (app.job) app.job.cancelled = true; } }, '■ 계산 중지') : null);
   refresh();
 }
@@ -209,7 +245,18 @@ function signalView(app) {
     h('div', { class: 'small muted', style: 'margin:6px 0' }, r.direct ? `슈퍼셀 ${r.N} × ${r.N}에 지름 ${r.spot} nm 점을 직접 넣은 결과.` : `빨간 선이 초록 점선(배열 결과)과 겹치면 결함끼리 영향이 없다는 뜻입니다. 차이가 나면 그만큼 이웃 결함의 영향(다중 산란)이 있습니다.`),
     lineChart(ser, { height: 300, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (음파 성분)', legend: true,
       xband: (() => { const m = metrics(null, null, A, B, judgeOpts(app, p?.A || { grid: app.cell?.ref }, p?.B)); return { x0: m.tWin[0], x1: m.tWin[1], color: 'rgba(150,90,220,.14)' }; })() }),
-    h('div', { class: 'small muted' }, '보라색 띠 = 판정 구간.'));
+    h('div', { class: 'small muted' }, '보라색 띠 = 판정 구간.'),
+    heatCompare(app));
+}
+function heatCompare(app) {
+  const HR = app.res4heat;
+  if (!HR?.A || !HR?.B) return null;
+  const k = HR.direct ? 1 : HR.N * HR.N, xs = Array.from(HR.A.t).slice(1);
+  const ser = [{ name: HR.direct ? '열반사 결함 − 정상 (점 직접)' : `열반사 (결함 − 정상) × ${k} = 콘택 하나`, color: '#d03b3b', xs, ys: xs.map((_, i) => (HR.B.dR[i + 1] - HR.A.dR[i + 1]) * k) }];
+  const H3 = app.res3heat;
+  if (H3?.ref && H3?.def) ser.push({ name: '배열 (3단계) 열반사 결함 − 정상', color: SERIES[2], dash: true, xs: Array.from(H3.ref.t).slice(1), ys: Array.from(H3.ref.t).slice(1).map((_, i) => H3.def.dR[i + 1] - H3.ref.dR[i + 1]) });
+  return h('div', {}, h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '열반사 — 결함 − 정상'),
+    lineChart(ser, { height: 240, xlabel: '시간 (ps, 로그 눈금)', ylabel: '결함 − 정상 ΔR/R (열반사)', logX: true, legend: true }));
 }
 
 function animTab(app) {

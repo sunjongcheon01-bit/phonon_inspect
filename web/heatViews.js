@@ -15,7 +15,7 @@ export function decodeHeat(x, grid, key) {
   d.snaps = (x.snaps || []).map(s => ({ t: s.t, shape: s.shape, T: f32(s.T) }));
   return d;
 }
-const fmtK = v => (v < 1 ? v.toPrecision(2) : v.toFixed(v < 10 ? 1 : 0)) + ' K';
+const fmtK = v => (v == null || !isFinite(v) ? '—' : (v < 1 ? v.toPrecision(2) : v.toFixed(v < 10 ? 1 : 0)) + ' K');
 const at = (H, tp) => { let i = 0; while (i < H.t.length - 1 && H.t[i] < tp) i++; return i; };
 
 export function heatView(app) {
@@ -55,12 +55,44 @@ export function heatView(app) {
       if (B) cols.push(['결함 열반사 ΔR/R', B.dR], ['결함 남은 열 (비율)', B.left], ['결함 윗면 온도 (K)', B.top]);
       download(`${fileBase(app)}_열.csv`, csvColumns(cols));
     }),
+    pileView(app, A, B),
     ...charts,
     h('div', { class: 'small', style: 'margin-top:16px;font-weight:600;display:flex;gap:10px;align-items:center' }, '온도 분포 (가로 평균, 깊이 × 시간)',
       B ? h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함']].map(([k, l]) => h('button', { class: (u.which || 'ref') === k ? 'on' : '', onclick: () => { u.which = k; app.renderStage(); } }, l))) : null),
     mapView(H),
     H.snaps.length ? snapsView(H) : null,
     h('div', { class: 'small muted', style: 'margin-top:10px' }, '열반사 계수(dn/dT)는 재료표의 대략값이라 신호의 절대 크기는 참고용입니다. 열전도율 · 열용량은 셀 · 복셀 단계 재료표에서 바꿀 수 있습니다(박막 값은 벌크보다 작은 경우가 많음). 남은 열 = 계산 영역(구조 + 기판 300 nm) 안의 열 ÷ 처음 흡수된 열.'));
+}
+
+// Repeated pulses (steady state): the average absorbed power P = A E f (E = F pi w^2 / 2 for a Gaussian spot of
+// 1/e^2 radius w and peak fluence F) raises the temperature under the spot by
+//   spreading into the substrate  P / (sqrt(2 pi) k_sub w)   (Gaussian source on a half space)
+// + the structure's own vertical resistance R_film over an area that heat spreading ALONG the layers widens:
+//   A = pi w^2 / 2 + pi L^2,  L = sqrt(k_par t R_film)  (k_par: in-plane conductivity along the layers, t: thickness)
+//   - for stacks of conducting films separated by insulating ones the heat spreads over many um before crossing.
+// The single-pulse result tells whether a pulse's heat is gone before the next one (top temperature after 1 / f).
+function pileView(app, A, B) {
+  const C = calcOf(app.P), f = (C.repMHz || 80) * 1e6, d = (C.spot > 0 ? C.spot : C.heatSpot || 2000) * 1e-9, w = d / 2;
+  const F = (A.fluence ?? 1) * 10, E = F * Math.PI * w * w / 2;
+  const one = H => {
+    const L2 = (H.kPar || 0) * (H.tFilm || 0) * (H.Rfilm || 0), Aeff = Math.PI * w * w / 2 + Math.PI * L2;
+    const P = (H.absFrac || 0) * E * f, sub = H.kSub > 0 ? P / (Math.sqrt(2 * Math.PI) * H.kSub * w) : NaN, film = P / Aeff * (H.Rfilm || 0);
+    const tau = 1e12 / f, i = at(H, tau), resid = H.t[H.t.length - 1] >= tau * 0.999 ? H.top[i] : null;
+    return { P, sub, film, dc: sub + film, resid, tau };
+  };
+  const a = one(A), b = B ? one(B) : null;
+  const cell = x => h('td', { class: 'mono', style: 'padding:2px 8px' }, x);
+  const rowOf = (x, nm) => h('tr', {}, h('td', { style: 'padding:2px 8px' }, nm), cell(`${(x.P * 1e3).toPrecision(2)} mW`), cell(fmtK(x.sub)), cell(fmtK(x.film)), cell(fmtK(x.dc)),
+    cell(x.resid == null ? `계산 시간 < ${(x.tau / 1000).toFixed(1)} ns` : fmtK(x.resid)));
+  return h('div', { style: 'margin:10px 0 4px;padding:8px 10px;border:1px solid var(--line);border-radius:8px' },
+    h('div', { class: 'small', style: 'font-weight:600;margin-bottom:4px' }, `반복 펄스로 쌓이는 열 (추정) — ${(f / 1e6).toFixed(0)} MHz, 점 지름 ${(d * 1e9).toFixed(0)} nm${C.spot > 0 ? ' (3단계 레이저 점)' : ''}, 펄스 ${A.fluence ?? 1} mJ/cm²`),
+    h('table', { class: 'kvt small' },
+      h('tr', {}, ...['', '흡수 평균 전력', '기판으로 퍼짐', '막 열저항', '쌓인 평균 온도 상승', `다음 펄스 직전 윗면 (1펄스분)`].map(t => h('th', { style: 'text-align:left;padding:2px 8px' }, t))),
+      rowOf(a, '정상'), b ? rowOf(b, '결함') : null),
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, '정상 상태 추정 (대략): 가우시안 점이 반무한 기판을 데우는 온도 + 구조 막들의 세로 열저항(층별 평균) × 평균 열 흐름 — 열이 막을 따라 옆으로 퍼지는 넓이(√(k_가로 × 두께 × 열저항))까지 넓혀서 계산. 각 펄스의 온도 변화는 이 위에 더해집니다. 반복률 · 점 지름(3단계에서 레이저 점을 정하지 않았을 때)은 아래에서 바꿉니다.'),
+    h('div', { style: 'display:flex;gap:10px;align-items:center;margin-top:4px' },
+      h('span', { class: 'small' }, '반복률 (MHz)'), h('input', { type: 'number', step: 1, min: 0.001, value: C.repMHz || 80, style: 'width:80px', onchange: e => { calcOf(app.P).repMHz = Math.max(0.001, +e.target.value || 80); app.changed('calc'); } }),
+      h('span', { class: 'small' }, '점 지름 (nm)'), h('input', { type: 'number', step: 100, min: 100, value: C.heatSpot || 2000, disabled: C.spot > 0, style: 'width:90px', onchange: e => { calcOf(app.P).heatSpot = Math.max(100, +e.target.value || 2000); app.changed('calc'); } })));
 }
 
 function mapView(H) {

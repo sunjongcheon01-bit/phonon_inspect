@@ -212,7 +212,7 @@ def worker_pair(req, q):
     q.put(('done', out))
 
 
-def heat_one(g, st, q, w0, w1, label):
+def heat_one(g, st, q, w0, w1, label, maps=None):
     """Heat after the pump of one structure (phonon/heat.py): optics as the acoustic run (RCWA or local, buried
     window, spot), T0 = F q / rho c, thermoreflectance map W_pe * dndT / dndeta. Returns the packed result."""
     from . import fdtd as F
@@ -224,9 +224,10 @@ def heat_one(g, st, q, w0, w1, label):
     t_end = float(st.get('heatEnd') or 12.5) * 1000.0
     R_int = float(st.get('rInt') if st.get('rInt') not in (None, '') else 5.0) * 1e-9
     prog = lambda f: q.put(('progress', w0 + (w1 - w0) * 0.3 * f, f'광학 맵{label}'))
-    maps = S.unit_maps(g, pump, probe, nharm, prog, ox['local'])
-    if ox['spot']:
-        maps = S.super_maps(maps, None, 1, g, ox['spot'], ox['off'])
+    if maps is None:                                         # (a supercell passes its tiled maps)
+        maps = S.unit_maps(g, pump, probe, nharm, prog, ox['local'])
+        if ox['spot']:
+            maps = S.super_maps(maps, None, 1, g, ox['spot'], ox['off'])
     pm, sm = maps
     ids_pad, ks = F.pad_ids(g)
     top = 0 if F.buried(g) else ks                            # heat grid: from the surface (a buried window keeps its overlayer rows)
@@ -241,10 +242,17 @@ def heat_one(g, st, q, w0, w1, label):
     r = h.run(t_end, n_out=160, snap_ps=(10.0, 100.0, 1000.0, t_end),
               cb=lambda f: q.put(('progress', w0 + (w1 - w0) * (0.3 + 0.7 * f), f'열 계산 {dims.upper()}{label}')))
     snaps = [{'t': t, 'shape': list(a.shape), 'T': b64f(a)} for t, a in r['snaps']] if dims == '3d' else []
+    # for the repeated-pulse estimate on the page: vertical thermal resistance of the structure rows (per row the
+    # parallel mean conductivity, voids 0), the substrate conductivity, the absorbed fraction
+    kr = k[ids[(ks if top == 0 else 0):][:g.ids.shape[0]]].mean(axis=(1, 2))
+    Rfilm = float(np.sum(g.hz * 1e-9 / np.where(kr > 0, kr, np.inf)))
+    kPar, tFilm = float(kr.mean()), float(len(kr) * g.hz * 1e-9)      # in-plane (along the layers) mean, thickness
+    kSub = float(k[int(g.ids[-1].flat[0])]) if g.ids[-1].flat[0] else 0.0
     return {'dims': dims, 't': b64f(r['t']), 'dR': b64f(r['dR']), 'left': b64f(r['left']), 'top': b64f(r['top']),
             'prof': b64f(r['prof']), 'nt': int(len(r['t'])), 'nz': int(r['prof'].shape[1]), 'dz': float(g.hz), 'kTop': int(ks - top),
             'snaps': snaps, 'T0mean': float((T0 * T0).sum() / (T0.sum() or 1.0)), 'T0max': float(T0.max()),
-            'tEnd': t_end, 'rInt': R_int * 1e9, 'fluence': flu, 'buried': bool(F.buried(g))}
+            'tEnd': t_end, 'rInt': R_int * 1e9, 'fluence': flu, 'buried': bool(F.buried(g)),
+            'absFrac': float(pm['qsum']), 'Rfilm': Rfilm, 'kSub': kSub, 'kPar': kPar, 'tFilm': tFilm}
 
 
 def worker_heat(req, q):
@@ -254,6 +262,21 @@ def worker_heat(req, q):
         st = req.get('settings') or {}
         gs = [grid_from_vox(req['vox'])] + ([grid_from_vox(req['vox2'])] if req.get('vox2') else [])
         out = {}
+        N = int(st.get('N') or 0)
+        if N and len(gs) == 2:                               # single-contact defect: N x N supercell, centre cell defective
+            from . import supercell as S
+            pump, probe, _, _, nharm, _, _, _ = _cond(st)
+            loc = st.get('optMode') == 'local'
+            spot, off = float(st.get('superSpot') or 0), (float(st.get('offX') or 0), float(st.get('offY') or 0))
+            mA = S.unit_maps(gs[0], pump, probe, nharm, None, loc)
+            mB = S.unit_maps(gs[1], pump, probe, nharm, None, loc)
+            sgA, sgB = S.grids(gs[0], gs[1], N)
+            for i, (sg, m, tag, lab) in enumerate(((sgA, S.super_maps(mA, None, N, gs[0], spot, off), 'A', ' (정상 슈퍼셀)'),
+                                                   (sgB, S.super_maps(mA, mB, N, gs[0], spot, off), 'B', ' (가운데 결함)'))):
+                out['heat' + tag] = heat_one(sg, st, q, i / 2, (i + 1) / 2, lab, maps=m)
+            out['N'] = N
+            q.put(('done', out))
+            return
         for i, (g, tag) in enumerate(zip(gs, 'AB')):
             w0, w1 = i / len(gs), (i + 1) / len(gs)
             out['heat' + tag] = heat_one(g, st, q, w0, w1, '' if len(gs) == 1 else (' (정상)' if tag == 'A' else ' (결함)'))
@@ -358,6 +381,8 @@ def read_slice(root, sid, plane, pos, comp, enc='lin'):
     page can stretch the contrast (gain, per-frame range) without running out of levels; p997 (common 99.7th
     percentile) and fp997 (per frame) come along for the page's colour ranges."""
     base = os.path.join(root, os.path.basename(sid))
+    if not os.path.exists(base + '.json'):                       # kept results live in root/keep
+        base = os.path.join(root, 'keep', os.path.basename(sid))
     with open(base + '.json') as f:
         meta = json.load(f)
     a = np.load(base + '.npy', mmap_mode='r')                       # (nf, 3, nz, ny, nx)
@@ -390,21 +415,96 @@ def read_slice(root, sid, plane, pos, comp, enc='lin'):
 
 
 class Jobs:
+    """Calculation processes and the 3D frame stores (animations). Storage policy: only the latest finished 3D result
+    of every slot (stage 3 'calc', stage 4 'super') is kept; the previous one of the slot is deleted when a new one
+    finishes, and every store not kept explicitly (store_root/keep, via keep()) and older than 30 minutes is deleted when the
+    server starts."""
+
     def __init__(self, store_root=None):
         self.store_root = store_root
         self.jobs = {}
+        self.slots = {}
         self.ctx = mp.get_context('spawn')
         self.lock = threading.Lock()
+        if store_root:
+            os.makedirs(os.path.join(store_root, 'keep'), exist_ok=True)
+            now = time.time()
+            for f in os.listdir(store_root):                      # not kept, from earlier sessions (older than 30 min,
+                p = os.path.join(store_root, f)                    # so another server running on the same folder keeps its own)
+                if os.path.isfile(p) and now - os.path.getmtime(p) > 1800:
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+
+    # ---- frame stores: groups 'f<job id>' (+ '_A', '_B') ----
+    def _group(self, base, where=None):
+        d = where or self.store_root
+        try:
+            return [os.path.join(d, f) for f in os.listdir(d) if f.startswith(base + '.') or f.startswith(base + '_')]
+        except OSError:
+            return []
+
+    def _drop(self, base):
+        for p in self._group(base):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    def keep(self, base, label=''):
+        """Move a result's stores to keep/ (not deleted automatically)."""
+        base = os.path.basename(base)
+        kd = os.path.join(self.store_root, 'keep')
+        files = self._group(base)
+        if not files:
+            return os.path.exists(os.path.join(kd, base + '.json'))
+        size = 0
+        for p in files:
+            size += os.path.getsize(p)
+            os.replace(p, os.path.join(kd, os.path.basename(p)))
+        with open(os.path.join(kd, base + '.label.json'), 'w', encoding='utf-8') as f:
+            json.dump({'label': label, 't': time.time(), 'size': size}, f, ensure_ascii=False)
+        for s, b in list(self.slots.items()):
+            if b == base:
+                self.slots.pop(s)
+        return True
+
+    def unkeep(self, base):
+        """Delete a kept result (and anything of it still outside keep/)."""
+        base = os.path.basename(base)
+        for p in self._group(base, os.path.join(self.store_root, 'keep')) + self._group(base):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        return True
+
+    def storage(self):
+        kd = os.path.join(self.store_root, 'keep')
+        used = sum(os.path.getsize(os.path.join(self.store_root, f)) for f in os.listdir(self.store_root) if os.path.isfile(os.path.join(self.store_root, f)))
+        kept = []
+        for f in sorted(os.listdir(kd)):
+            if f.endswith('.label.json'):
+                try:
+                    with open(os.path.join(kd, f), encoding='utf-8') as fh:
+                        d = json.load(fh)
+                except (OSError, ValueError):
+                    d = {}
+                kept.append({'id': f[:-len('.label.json')], 'label': d.get('label', ''), 't': d.get('t'), 'size': d.get('size', 0)})
+        return {'used': used, 'kept': kept, 'keptBytes': sum(k['size'] for k in kept)}
 
     def submit(self, req):
         jid = uuid.uuid4().hex[:12]
+        store = None
         if self.store_root and (req.get('kind') == 'super' or req.get('kind') in ('run', 'pair') and (req.get('settings') or {}).get('dims') == '3d'):
-            req['_store'] = os.path.join(self.store_root, 'f' + jid)
-            self._prune()
+            store = 'f' + jid
+            req['_store'] = os.path.join(self.store_root, store)
         q = self.ctx.Queue()
         p = self.ctx.Process(target=worker, args=(req, q), daemon=True)
         job = {'status': 'running', 'progress': 0.0, 'message': '시작', 'partial': None, 'result': None, 'error': None,
-               't0': time.time(), 'kind': req.get('kind'), 'meta': req.get('meta') or {}}
+               't0': time.time(), 'kind': req.get('kind'), 'meta': req.get('meta') or {}, 'store': store,
+               'slot': (req.get('meta') or {}).get('slot') or ('super' if req.get('kind') == 'super' else 'calc')}
         with self.lock:
             self.jobs[jid] = (job, p, q)
         p.start()
@@ -427,8 +527,15 @@ class Jobs:
                 job['seq'] = job.get('seq', 0) + 1
             elif m[0] == 'done':
                 job.update(status='done', result=m[1], progress=1.0, t1=time.time())
+                if job['store']:                                   # the slot's previous result goes
+                    old = self.slots.get(job['slot'])
+                    self.slots[job['slot']] = job['store']
+                    if old and old != job['store']:
+                        self._drop(old)
             elif m[0] == 'error':
                 job.update(status='error', error=m[1], trace=m[2], t1=time.time())
+        if job['status'] in ('error', 'cancelled') and job.get('store'):
+            self._drop(job['store'])
 
     def status(self, jid, since=-1):
         e = self.jobs.get(jid)
@@ -453,18 +560,6 @@ class Jobs:
                 out.append({'id': jid, 'elapsed': now - job['t0'], **{k: job[k] for k in ('kind', 'status', 'progress', 'message', 'error', 'meta')}})
         return out
 
-    def _prune(self, keep=12):
-        try:
-            fs = sorted((f for f in os.listdir(self.store_root) if f.endswith('.npy')), key=lambda f: os.path.getmtime(os.path.join(self.store_root, f)))
-            for f in fs[:-keep]:
-                for ext in ('.npy', '.json'):
-                    try:
-                        os.remove(os.path.join(self.store_root, f[:-4] + ext))
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-
     def cancel(self, jid):
         e = self.jobs.get(jid)
         if not e:
@@ -474,4 +569,6 @@ class Jobs:
             p.terminate()
             job['status'] = 'cancelled'
             job['t1'] = time.time()
+            if job.get('store'):
+                self._drop(job['store'])
         return True

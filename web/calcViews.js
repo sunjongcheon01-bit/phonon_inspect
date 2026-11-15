@@ -315,6 +315,7 @@ export function animView(app, r, opts = {}) {
   const compTxt = (opts.compNames || { all: '전체 변형', down: '내려가는 파만', up: '올라오는 파만' })[S.legacy ? 'all' : u.animComp];
   return h('div', {},
     animControls(app, R, S, nf, u, redraw),
+    storageBar(app, R.store, redraw),
     h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `${compTxt} (변형 η_zz: 빨강 = 늘어남, 파랑 = 눌림). 진한 회색 = 빈 공간 (공기·열린 홀). 프레임 간격 ${(t[1] - t[0] || 0).toFixed(0)} ps. 색이 너무 옅으면 아래 "대비"에서 프레임마다 범위 · 배율 · 작은 값 강조를 고르세요.${S.legacy ? ' 이 결과는 가운데 x–z 단면만 저장된 이전 형식입니다 — 3D를 다시 계산하면 단면 방향·위치·성분을 고를 수 있습니다.' : u.animComp !== 'all' ? ' 방향 분리는 수직 응력·속도로 나눈 근사입니다: 수직으로 진행하는 파에는 정확하고, 비스듬한 파·횡파는 일부 섞입니다. 움직이지 않는 열팽창 성분은 빠집니다.' : ''}`),
     h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:6px;max-width:900px' },
       h('button', { title: '한 프레임 뒤로', onclick: () => { stop(); go(u.animF - 1); } }, '◀'), play,
@@ -355,6 +356,38 @@ export function animView(app, r, opts = {}) {
     h('div', { style: 'margin-bottom:6px' }, structBar(app, g.mats, redraw)),
     fr);
 }
+// Animation storage: the server keeps only the latest 3D result of each stage (and what was kept explicitly).
+const mb = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixed(2)} GB`);
+function storageBar(app, store, redraw) {
+  if (!store?.id || !app.server?.caps) return null;
+  const base = store.id.replace(/_[AB]$/, '');
+  const st = app.storage;
+  if (!st || Date.now() - st.at > 5000) {
+    if (!app._storageLoading) {
+      app._storageLoading = true;
+      fetch('/api/storage').then(r => r.json()).then(d => { app.storage = { ...d, at: Date.now() }; app._storageLoading = false; redraw(); })
+        .catch(() => { app._storageLoading = false; });
+    }
+    if (!st) return h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '애니메이션 저장 확인 중…');
+  }
+  const kept = st.kept.find(k => k.id === base);
+  const act = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
+    .then(() => { app.storage = null; redraw(); });
+  const list = app.ui.storageList ? h('div', { class: 'small', style: 'margin:4px 0 8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px' },
+    st.kept.length ? st.kept.map(k => h('div', { style: 'display:flex;gap:8px;align-items:center;margin:2px 0' },
+      h('span', { style: 'flex:1' }, `${k.label || k.id} · ${k.t ? new Date(k.t * 1000).toLocaleString() : ''} · ${mb(k.size)}`),
+      h('button', { class: 'ghost small', onclick: () => { if (confirm(`보관한 애니메이션 "${k.label || k.id}"을(를) 지울까요? 되돌릴 수 없습니다.`)) act(`/api/store/${k.id}/delete`); } }, '삭제')))
+      : h('span', { class: 'muted' }, '보관한 애니메이션이 없습니다')) : null;
+  return h('div', {},
+    h('div', { class: 'small', style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
+      kept ? h('span', {}, '✓ 이 결과는 보관됨 (자동으로 지우지 않음)') : h('button', { class: 'ghost small', title: '보관하지 않은 애니메이션은 새 3D 계산을 하거나 서버를 다시 켜면 지워집니다',
+        onclick: () => act(`/api/store/${base}/keep`, { label: `${fileBase(app)} · ${opts3label(app)}` }) }, '이 결과 보관'),
+      h('span', { class: 'muted' }, `애니메이션 저장: 지금 ${mb(st.used)} · 보관 ${st.kept.length}개 ${mb(st.keptBytes)}`),
+      h('button', { class: 'ghost small', onclick: () => { app.ui.storageList = !app.ui.storageList; redraw(); } }, app.ui.storageList ? '보관 목록 닫기' : '보관 목록')),
+    list);
+}
+const opts3label = app => { const C = app.P.phonon.calc || {}; return `${app.stage === 'insp' ? '단일 콘택' : '3단계'} ${C.pump}/${C.probe} nm ${C.tEnd} ps`; };
+
 function animControls(app, R, S, nf, u, redraw) {
   if (S.legacy) return null;
   const st = S.st, ks = R.kSurf, plane = u.animPlane;
