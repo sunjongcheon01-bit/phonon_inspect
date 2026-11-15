@@ -1,41 +1,115 @@
-// Stage 4 — single-contact defect (supercell). Planned (P4): an N x N tiling of the unit cell with only the centre
-// contact defective, so the defect's scattered wave and the probe spot weighting are computed for real. For now this
-// page ESTIMATES the single-contact signal from the stage-3 array result: one defective contact among those under the
-// laser spot gives roughly the array signal times the centre contact's share of the spot (linear, no neighbour
-// coupling), and shows what the supercell computation would cost.
-import { h } from '/optic/web/core/util.js';
-import { pairOf, verdict, grade, chip } from './compareViews.js';
-import { defOf, speed } from './settings.js';
-import { estimates } from './stageCalc.js';
+// Stage 4 — single-contact defect (supercell). The stage-3 calculation cell is tiled N x N with only the centre cell
+// defective (server job 'super', phonon/supercell.py: unit-cell optics tiled, 3D reference + defect in lockstep).
+//   * uniform illumination (default): the supercell result times N^2 is the strength of ONE defective cell; compared
+//     with the stage-3 array result it shows how much the defects interact (multiple scattering; ~4 % for OP unetch).
+//     The single contact under a Gaussian spot of diameter d (1/e^2) then is that strength times the centre cell's
+//     share of the spot, 16 A / (pi d^2), relative to the reference signal under the same spot (pump peak at the
+//     defect, probe normalised; both spots the same size).
+//   * spot inside the supercell ('direct'): the Gaussian pump / probe are put on the supercell itself; meaningful
+//     only when the supercell is wider than the spot (else the spot and the defect repeat every L = N * cell).
+import { h, hashOf } from '/optic/web/core/util.js';
+import { lineChart, SERIES } from '/optic/web/ui/plot.js';
+import { pairOf, verdict, metrics, grade, chip } from './compareViews.js';
+import { animView } from './calcViews.js';
+import { calcOf, defOf, defectDef, hasDefect, resultKey, speed } from './settings.js';
+import { estimates, grids, precheck, matsCfg } from './stageCalc.js';
+import { voxFile } from './voxel.js';
+import { runJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
+import { download, csvColumns, dlButton, fileBase } from './export.js';
 
-const singleOf = P => { const s = (P.phonon.single ??= {}); if (s.spot === undefined) s.spot = 2000; if (s.tiles === undefined) s.tiles = 5; return s; };
+const singleOf = P => {
+  const s = (P.phonon.single ??= {});
+  for (const [k, v] of Object.entries({ spot: 2000, tiles: 5, offX: 0, offY: 0, direct: false })) if (s[k] === undefined) s[k] = v;
+  if (s.tiles % 2 === 0) s.tiles += 1;           // odd: the defect sits in the middle
+  return s;
+};
 const dur = s => (s < 90 ? `${Math.max(1, s).toFixed(0)}초` : s < 5400 ? `${(s / 60).toFixed(0)}분` : `${(s / 3600).toFixed(1)}시간`);
 const bytes = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixed(1)} GB`);
 
-// area per contact (nm²) from the detected lattice, or null (uniform films, line patterns). No repeat found inside
-// the drawn area (e.g. one hole drawn): the area itself is the repeat, assumed to hold one contact.
-function cellArea(app) {
-  const c = app.cell;
-  if (!c || c.uniform || c.oneD || !c.a1 || !c.a2) return null;
-  return Math.abs(c.a1[0] * c.a2[1] - c.a1[1] * c.a2[0]) || null;
-}
-// Gaussian pump and probe with 1/e² diameter d: their product has the effective area pi d² / 16; the centre contact
-// covers A_cell of it.
-const share = (d, A) => Math.min(1, A / (Math.PI * d * d / 16));
+// area of the calculation cell (nm²): one defect per cell in stage 3
+const cellArea = app => { const g = app.cell?.ref; return g ? g.nx * g.hx * g.ny * g.hy : null; };
+// the defective cell's share of the reference signal under a Gaussian spot (pump x probe at the defect, offset r)
+const share = (d, A, r = 0) => Math.min(1, 16 * A / (Math.PI * d * d)) * Math.exp(-16 * r * r / (d * d));
+const superKey = (app, S) => hashOf([resultKey(app, 'def'), S.tiles, S.direct ? [S.spot, S.offX, S.offY] : null]);
 
-function estimate(app) {
-  const A = cellArea(app), p = pairOf(app), S = singleOf(app.P);
-  if (!A || !p) return { A, p, S };
-  const f = share(S.spot, A), v = verdict(app, p), I = defOf(app.P);
-  const rows = v.rows.map(x => { const val = x.val == null ? null : x.val * f; return { ...x, single: val, g1: grade(val, x.kind === 'opt' ? I.noiseR : I.noiseA) }; });
-  return { A, p, S, f, rows };
+function cost(app, S) {
+  const e = estimates(app);
+  if (!e) return null;
+  const n2 = S.tiles * S.tiles, sp = speed(app);
+  return { t: e.cells * n2 * e.steps * sp.cs * sp.pair + 10, mem: e.cells * n2 * 2 * 170, cells: e.cells * n2 };
+}
+
+// tiled voxel grid (for the structure overlay of the animation): centre cell from `def`
+function tileGrid(ref, def, N) {
+  const mats = [...ref.mats], lut = new Uint8Array(def.mats.length + 1);
+  def.mats.forEach((m, i) => { if (!mats.includes(m)) mats.push(m); lut[i + 1] = mats.indexOf(m) + 1; });
+  const { nx, ny, nz } = ref, NX = N * nx, NY = N * ny, ids = new Uint8Array(nz * NY * NX), c = Math.floor(N / 2);
+  for (let k = 0; k < nz; k++) for (let J = 0; J < NY; J++) for (let I = 0; I < NX; I++) {
+    const j = J % ny, i = I % nx, centre = Math.floor(J / ny) === c && Math.floor(I / nx) === c;
+    ids[(k * NY + J) * NX + I] = centre ? lut[def.ids[(k * ny + j) * nx + i]] : ref.ids[(k * ny + j) * nx + i];
+  }
+  return { ...ref, nx: NX, ny: NY, ids, mats, W: ref.W * N, D: ref.D * N };
+}
+
+async function runSuper(app) {
+  if (!hasDefect(app)) { app.tray.error('3단계에서 결함(결함 케이스 또는 변수 바꾸기)을 먼저 정하세요'); return; }
+  if (!await precheck(app, true)) return;
+  const S = singleOf(app.P), C = calcOf(app.P), c = cost(app, S);
+  if (c && (c.t > 1800 || c.mem > 6e9) && !confirm(`슈퍼셀 ${S.tiles} × ${S.tiles} 계산이 큽니다: 약 ${dur(c.t)}, 메모리 약 ${bytes(c.mem)}.\nN을 줄이거나 셀 · 복셀 단계에서 가로 복셀(dx)을 키우면 빨라집니다. 그래도 시작할까요?`)) return;
+  await checkOrphans();
+  const job = app.job = { cancelled: false }, key = superKey(app, S), N = S.tiles;
+  app.busy = 'super'; app.renderStage();
+  app.tray.start(`슈퍼셀 ${N} × ${N} 3D (정상 · 가운데 결함)`);
+  const t0 = performance.now();
+  try {
+    const g = await grids(app);
+    const put = res => {
+      app.res4 = { key, N, direct: S.direct, spot: S.spot, off: [S.offX, S.offY], desc: defectDef(app)?.desc, info: res.info,
+        optA: decodeOptics(res.optA), optB: decodeOptics(res.optB), r3A: decodeRun(res.r3A), r3B: decodeRun(res.r3B), store: res.store || null,
+        gridB: app.res4?.key === key && app.res4.gridB ? app.res4.gridB : tileGrid(g.ref, g.def, N) };
+      app.renderStage(); app.renderFlow();
+    };
+    const res = await runJob({ kind: 'super', vox: voxFile(g.ref, 'ref'), vox2: voxFile(g.def, 'def'), mats: matsCfg(app),
+      settings: { ...C, N, spot: S.direct ? S.spot : 0, offX: S.offX, offY: S.offY }, meta: { stage: 4, label: `슈퍼셀 ${N} × ${N}` } },
+    { job, onProgress: (f, m) => app.tray.progress(f, m), onPartial: p => { if (p.r3A) put(p); } });
+    if (res) { put(res); app.tray.done(`슈퍼셀 ${N} × ${N} 완료 · ${dur((performance.now() - t0) / 1000)}`); }
+    else app.tray.done('계산을 중지했습니다');
+  } catch (e) { app.tray.error('슈퍼셀 계산 오류: ' + e.message); console.error(e); }
+  app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
+}
+
+// all the numbers of the verdict
+function analysis(app) {
+  const S = singleOf(app.P), I = defOf(app.P), A = cellArea(app), p = pairOf(app), r = app.res4;
+  const arr = p ? verdict(app, p) : null;
+  const arrAc = arr ? (arr.m3?.ac ?? arr.m1.ac) : null, arrDim = arr?.m3 ? '3D' : '1D', arrOpt = arr?.m1.dR ?? null;
+  const out = { S, I, A, p, r, arrAc, arrDim, arrOpt, rows: [] };
+  if (!A) return out;
+  const roff = Math.hypot(S.offX, S.offY), sh = share(S.spot, A, roff);
+  out.sh = sh;
+  const row = (name, val, noise, note) => out.rows.push({ name, val, noise, note, g: grade(val, noise) });
+  if (arrOpt != null) row('광학: 정적 반사율 변화 (배열 결과 × 점 안 몫)', arrOpt * sh, I.noiseR, '광학은 슈퍼셀을 따로 풀지 않음 (선형 추정)');
+  if (arrAc != null) row(`음향 추정: 배열(3단계 ${arrDim}) × 점 안 몫`, arrAc * sh, I.noiseA, `배열 ${arrAc.toPrecision(3)}% × ${(100 * sh).toPrecision(2)}%`);
+  if (r) {
+    const m = metrics(null, null, r.r3A, r.r3B);
+    out.mSuper = m;
+    if (r.direct) row(`음향 슈퍼셀 ${r.N} × ${r.N}, 점 직접 (${r.spot} nm)`, m.ac, I.noiseA, `가장 큰 차이 ${m.tWin[0].toFixed(0)}–${m.tWin[1].toFixed(0)} ps · 점과 결함이 L = ${r.info.L[0].toFixed(0)} nm마다 반복`);
+    else {
+      out.per = m.ac * r.N * r.N;
+      out.corr = arrAc && arr?.m3 ? out.per / arrAc : null;
+      row(`음향 슈퍼셀 ${r.N} × ${r.N}: 콘택 하나 강도 × 점 안 몫`, out.per * sh, I.noiseA,
+        `슈퍼셀 차이 ${m.ac.toPrecision(3)}% × ${r.N * r.N} = 콘택 하나 강도 ${out.per.toPrecision(3)}%${out.corr ? ` (배열 3D 대비 ×${out.corr.toFixed(3)})` : ''}`);
+    }
+  }
+  return out;
 }
 
 export function status(app) {
-  const e = estimate(app);
-  if (!e.rows) return ['stale', '추정 (3단계 결함 결과 필요)'];
-  const best = e.rows.find(x => x.g1?.[1] === 'ok') ? '보일 수 있음' : e.rows.find(x => x.g1?.[1] === 'warn') ? '경계' : '안 보임';
-  return ['stale', `추정: ${best} (슈퍼셀 계산은 다음 단계)`];
+  const a = analysis(app);
+  if (!a.rows.length) return ['stale', hasDefect(app) ? '3단계 결과 필요' : '결함 없음 (3단계에서 정함)'];
+  const best = a.rows[a.rows.length - 1].g;
+  const fresh = !a.r || a.r.key === superKey(app, a.S);
+  return [a.r && fresh ? 'ok' : 'stale', `단일 콘택 ${best[0]}${a.r ? ` · 슈퍼셀 ${a.r.N}×${a.r.N}` : ' · 추정'}`];
 }
 
 export function render(app, root) {
@@ -50,48 +124,104 @@ export function render(app, root) {
 }
 
 function renderLeft(app) {
-  const el = document.getElementById('iLeft'), S = singleOf(app.P);
-  const num = (k, label, step, hint, min) => h('div', { class: 'field' }, h('label', { title: hint }, label),
-    h('input', { type: 'number', step, min, value: S[k], oninput: e => { const v = +e.target.value; if (e.target.value !== '' && Number.isFinite(v) && v >= min) { singleOf(app.P)[k] = v; app.changed('single', { rerender: false }); renderCenter(app); } } }));
+  const el = document.getElementById('iLeft'), S = singleOf(app.P), busy = !!app.busy, d = defectDef(app);
+  const costEl = h('div', { class: 'small muted', style: 'margin-top:6px' }), btn = h('button', { class: 'pri', disabled: busy || !hasDefect(app), style: 'width:100%', onclick: () => runSuper(app) });
+  const refresh = () => {
+    const S = singleOf(app.P), c = cost(app, S), A = cellArea(app), L = A ? Math.sqrt(A) * S.tiles : null;
+    btn.textContent = `슈퍼셀 ${S.tiles} × ${S.tiles} 3D 계산 (정상 + 가운데 결함)${c ? ` — 약 ${dur(c.t)}` : ''}`;
+    costEl.replaceChildren(c ? `${(c.cells / 1e6).toFixed(1)}백만 칸 × 2 구조 · 메모리 약 ${bytes(c.mem)}` : '',
+      S.direct && L && L < 1.5 * S.spot ? h('div', { class: 'note', style: 'margin-top:4px' }, `슈퍼셀 폭 약 ${L.toFixed(0)} nm가 점 지름(${S.spot} nm)의 1.5배보다 작아, 점이 이웃 슈퍼셀과 겹칩니다 — 결과는 "점과 결함이 ${L.toFixed(0)} nm마다 반복"인 경우입니다. N을 키우거나 "균일 조명"을 쓰세요.`) : '');
+    app.renderFlow();
+  };
+  const num = (k, label, step, hint, min, after) => h('div', { class: 'field' }, h('label', { title: hint }, label),
+    h('input', { type: 'number', step, min, value: S[k], oninput: e => { const v = +e.target.value; if (e.target.value !== '' && Number.isFinite(v) && v >= min) { singleOf(app.P)[k] = v; app.changed('single', { rerender: false }); refresh(); renderCenter(app); } },
+      onchange: e => { after?.(e); } }));
   el.replaceChildren(
     h('h2', {}, '단일 콘택 결함'),
-    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, '3단계는 계산 셀이 반복되므로 모든 홀이 같은 결함(배열 결함)입니다. 실제로는 레이저 점 안의 많은 콘택 중 하나만 불량인 경우가 많습니다. 여기서는 그 경우를 봅니다.'),
-    num('spot', '레이저 점 지름 (nm, 1/e²)', 100, '발생 · 측정 레이저 점의 지름 (가우시안 빔, 세기가 1/e²로 떨어지는 지름). 피코초 초음파 장비는 보통 1–3 µm', 100),
-    num('tiles', '슈퍼셀 크기 N (N × N 콘택)', 1, '다음 단계(슈퍼셀 계산)에서 단위셀을 N × N으로 이어 붙이고 가운데 하나만 결함으로 둡니다. 비용 추정에만 쓰입니다', 3),
-    h('div', { class: 'note', style: 'margin-top:10px' }, '지금은 추정만 합니다: 배열 결함 신호 × (가운데 콘택이 레이저 점에서 차지하는 비율). 이웃 콘택과의 결합 · 산란은 빠져 있습니다. 슈퍼셀 실제 계산은 다음 단계(P4)에서 붙입니다.'));
+    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, '3단계는 계산 셀이 반복되어 모든 셀이 같은 결함(배열 결함)입니다. 여기서는 셀을 N × N으로 이어 붙이고 가운데 하나만 결함으로 둡니다. 결함 정의와 측정 조건은 3단계 것을 씁니다.'),
+    h('div', { class: d && !d.error ? 'small' : 'note err', style: 'margin-bottom:8px' }, d ? d.error || d.desc : '결함 없음 — 3단계에서 결함을 정하세요'),
+    h('h3', {}, '레이저 점'),
+    num('spot', '점 지름 (nm, 1/e²)', 100, '발생 · 측정 레이저 점 지름 (가우시안, 세기가 1/e²로 떨어지는 지름; 둘이 같다고 봄). 펄스 에너지 밀도(3단계)는 점 중심 값입니다. 장비는 보통 1–3 µm', 100),
+    h('div', { class: 'pair' },
+      num('offX', '점 중심 이동 X (nm)', 20, '결함에서 점 중심까지 (0 = 결함 위)', -1e6),
+      num('offY', '점 중심 이동 Y (nm)', 20, '결함에서 점 중심까지 (0 = 결함 위)', -1e6)),
+    h('h3', {}, '슈퍼셀'),
+    num('tiles', 'N (N × N 셀, 홀수)', 2, '가운데 셀 하나만 결함. 결과 × N²이 "결함 셀 하나의 강도"입니다. 3–5면 결함끼리의 상호작용을 볼 수 있습니다', 1,
+      e => { const v = Math.max(1, Math.round(+e.target.value)); singleOf(app.P).tiles = v % 2 ? v : v + 1; app.changed('single'); }),
+    h('div', { class: 'seg', style: 'margin:6px 0' }, ...[[false, '균일 조명 (권장)'], [true, '점을 직접 넣기']].map(([k, l]) =>
+      h('button', { class: S.direct === k ? 'on' : '', disabled: busy, title: k ? '가우시안 발생 · 측정 레이저를 슈퍼셀에 직접 넣습니다. 슈퍼셀이 점보다 충분히 넓을 때만 (L ≥ 1.5 d) 단일 결함입니다' : '슈퍼셀을 고르게 비춰 결함 셀 하나의 강도를 구하고, 점 안 몫을 곱합니다 (점이 셀보다 훨씬 클 때 정확)',
+        onclick: () => { singleOf(app.P).direct = k; app.changed('single'); } }, l))),
+    btn, costEl,
+    busy ? h('button', { class: 'danger', style: 'width:100%;margin-top:6px', onclick: () => { if (app.job) app.job.cancelled = true; } }, '■ 계산 중지') : null);
+  refresh();
 }
 
+const TABS = [['verdict', '판정'], ['signal', '신호 비교'], ['anim', '결함 산란파 애니메이션'], ['about', '계산 방식']];
 function renderCenter(app) {
   const el = document.getElementById('iCenter'); if (!el) return;
-  const e = estimate(app), S = e.S, body = [];
-  if (!app.cell) body.push(h('div', { class: 'muted' }, '셀 · 복셀을 계산하는 중입니다…'));
-  else if (!e.A) body.push(h('div', { class: 'muted' }, app.cell.oneD ? '선(라인) 패턴입니다 — 콘택 하나의 개념이 없어 단일 콘택 추정을 하지 않습니다.' : '막만 있는 구조입니다 — 콘택이 없어 단일 콘택 추정을 하지 않습니다.'));
-  else {
-    const nSpot = Math.PI * (S.spot / 2) ** 2 / e.A, f = share(S.spot, e.A);
-    body.push(h('table', { class: 'kvt', style: 'margin-bottom:12px' },
-      ...[['콘택 하나의 면적', `${(e.A / 1e3).toFixed(1)} × 10³ nm² (피치 ≈ ${Math.sqrt(e.A).toFixed(0)} nm)`],
-        ['레이저 점 안 콘택 수', `약 ${nSpot.toFixed(0)}개 (지름 ${S.spot} nm 원 안)`],
-        ...(app.cell.nonPeriodic ? [['', '그린 영역 하나에 콘택 1개로 가정 (영역 안에서 반복을 찾지 못함)']] : []),
-        ['가운데 콘택의 몫', `${(100 * f).toPrecision(2)} % (발생 × 측정 가우시안 겹침, 유효 면적 πd²/16 기준)`]]
-        .map(([k, v]) => h('tr', {}, h('td', { style: 'padding:3px 10px 3px 0' }, k), h('td', { class: 'mono' }, v)))));
-    if (!e.rows) body.push(h('div', { class: 'muted' }, '3단계에서 결함을 정하고 정상 · 결함을 계산하면 (1D 몇 초) 단일 콘택 신호를 추정합니다.'));
-    else {
-      body.push(h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `${e.p.pair?.desc || ''} — 3단계 배열 결함 결과에서 추정${e.p.fresh ? '' : ' (3단계 결과가 이전 설정의 것입니다)'}`),
-        h('table', { class: 'kvt', style: 'width:100%;border-collapse:collapse' },
-          h('tr', {}, ...['검사 방식', '배열 결함 (3단계)', '단일 콘택 (추정)', '단일 판정'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
-          ...e.rows.map(x => h('tr', {},
-            h('td', { style: 'padding:6px' }, x.name),
-            h('td', { style: 'padding:6px' }, h('span', { class: 'mono' }, x.val == null ? '—' : x.val.toPrecision(3) + ' % '), x.g ? chip(x.g) : ''),
-            h('td', { class: 'mono', style: 'padding:6px' }, x.single == null ? '—' : x.single < 0.01 ? x.single.toExponential(1) + ' %' : x.single.toPrecision(2) + ' %'),
-            h('td', { style: 'padding:6px' }, x.g1 ? chip(x.g1) : '—')))));
-    }
-    const est = estimates(app);
-    if (est) {
-      const n2 = S.tiles * S.tiles;
-      body.push(h('h3', {}, `슈퍼셀 ${S.tiles} × ${S.tiles} 계산 비용 (다음 단계, 정상 · 결함 함께)`),
-        h('div', { class: 'small' }, `3D: 약 ${dur(est.t3 / (est.pair ? 1 : speed(app).pair) * speed(app).pair * n2)}, 메모리 약 ${bytes(est.mem3 / (est.pair ? 2 : 1) * 2 * n2)} (단위셀의 ${n2}배). 1D 층별 평균은 가운데 결함이 평균에 1/${n2}로 묻혀 의미가 없어, 단일 콘택은 3D로만 봅니다.`),
-        h('div', { class: 'small muted', style: 'margin-top:4px' }, '다음 단계에서 줄이는 방법: 결함 아래 깊이만 계산 (깊이 자르기), 빠른 계산 커널, 광학은 단위셀 결과를 이어 붙여 재사용.'));
-    }
+  const u = (app.ui.insp4 ??= {});
+  u.tab ??= 'verdict';
+  const tabs = h('div', { class: 'seg', style: 'margin-bottom:10px' }, ...TABS.map(([k, l]) => h('button', { class: u.tab === k ? 'on' : '', onclick: () => { u.tab = k; renderCenter(app); } }, l)));
+  const body = u.tab === 'verdict' ? verdictView(app) : u.tab === 'signal' ? signalView(app) : u.tab === 'anim' ? animTab(app) : aboutView();
+  el.replaceChildren(h('div', { class: 'panel' }, tabs, body));
+}
+
+function verdictView(app) {
+  const a = analysis(app);
+  if (!a.A) return h('div', { class: 'muted' }, '셀 · 복셀을 계산하는 중입니다…');
+  const nSpot = Math.PI * (a.S.spot / 2) ** 2 / a.A;
+  const stale = a.r && a.r.key !== superKey(app, a.S);
+  return h('div', {},
+    h('table', { class: 'kvt', style: 'margin-bottom:10px' },
+      ...[['계산 셀 면적 (결함 1개당)', `${(a.A / 1e3).toFixed(1)} × 10³ nm² (√ ≈ ${Math.sqrt(a.A).toFixed(0)} nm)`],
+        ['레이저 점 안 셀 수', `약 ${nSpot.toFixed(0)}개 (지름 ${a.S.spot} nm 원 안)`],
+        ['결함 셀의 몫 (점 안)', `${(100 * a.sh).toPrecision(2)} %${a.S.offX || a.S.offY ? ` (점 중심에서 ${Math.hypot(a.S.offX, a.S.offY).toFixed(0)} nm 떨어짐)` : ''}`]]
+        .map(([k, v]) => h('tr', {}, h('td', { style: 'padding:3px 10px 3px 0' }, k), h('td', { class: 'mono' }, v)))),
+    stale ? h('div', { class: 'note', style: 'margin-bottom:8px' }, '슈퍼셀 결과는 이전 설정의 것입니다 — 다시 계산하세요.') : null,
+    !a.rows.length ? h('div', { class: 'muted' }, '3단계에서 결함을 정하고 정상 · 결함을 계산하면(1D 몇 초) 추정이 나오고, 왼쪽 슈퍼셀 계산으로 확인합니다.') :
+      h('table', { class: 'kvt', style: 'width:100%;border-collapse:collapse' },
+        h('tr', {}, ...['검사 방식', '단일 콘택 신호', '가정한 잡음', '판정', '비고'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
+        ...a.rows.map(x => h('tr', {},
+          h('td', { style: 'padding:6px' }, x.name),
+          h('td', { class: 'mono', style: 'padding:6px' }, x.val == null ? '—' : x.val < 0.01 ? x.val.toExponential(1) + ' %' : x.val.toPrecision(3) + ' %'),
+          h('td', { class: 'mono', style: 'padding:6px' }, x.noise + ' %'),
+          h('td', { style: 'padding:6px' }, x.g ? chip(x.g) : '—'),
+          h('td', { class: 'small muted', style: 'padding:6px' }, x.note)))),
+    a.corr ? h('div', { class: 'small', style: 'margin-top:10px' }, `결함끼리의 상호작용: 슈퍼셀에서 구한 콘택 하나 강도가 배열 결과의 ${a.corr.toFixed(3)}배입니다 (1이면 결함끼리 서로 영향 없음 — 그러면 단일 콘택은 배열 × 몫으로 충분).`) : null,
+    h('div', { class: 'small muted', style: 'margin-top:8px' }, '신호는 같은 점으로 잰 정상 신호 최대값 대비 %입니다. 판정 기준(잡음)은 3단계 값을 씁니다.'));
+}
+
+function signalView(app) {
+  const r = app.res4, p = pairOf(app);
+  if (!r?.r3A) return h('div', { class: 'muted' }, '왼쪽 "슈퍼셀 3D 계산"을 실행하면 나옵니다.');
+  const A = r.r3A, B = r.r3B, n = Math.min(A.dRac.length, B.dRac.length), k = r.direct ? 1 : r.N * r.N;
+  const ts = Array.from(A.t).slice(0, n), diff = Array.from({ length: n }, (_, i) => (B.dRac[i] - A.dRac[i]) * k);
+  const ser = [{ name: `정상 (슈퍼셀)`, color: SERIES[0], xs: ts, ys: Array.from(A.dRac).slice(0, n) },
+    { name: r.direct ? '결함 − 정상 (점 직접)' : `(결함 − 정상) × ${k} = 콘택 하나 강도`, color: '#d03b3b', xs: ts, ys: diff }];
+  if (p?.A.r3 && p?.B.r3) {
+    const a3 = p.A.r3, b3 = p.B.r3, m = Math.min(a3.dRac.length, b3.dRac.length);
+    ser.push({ name: '배열 결함 (3단계 3D) 결함 − 정상', color: SERIES[2], dash: true, xs: Array.from(a3.t).slice(0, m), ys: Array.from({ length: m }, (_, i) => b3.dRac[i] - a3.dRac[i]) });
   }
-  el.replaceChildren(h('div', { class: 'panel' }, h('h2', { style: 'margin-top:0' }, '단일 콘택 결함 — 추정'), ...body));
+  return h('div', {},
+    dlButton('CSV: 신호', '슈퍼셀 정상 신호와 결함 − 정상 (× N²)', () => download(`${fileBase(app)}_슈퍼셀${r.N}x${r.N}_신호.csv`, csvColumns(ser.map(s => [`${s.name}`, s.ys]).reduce((c, x, i) => [...c, [`${ser[i].name} 시간 (ps)`, ser[i].xs], x], [])))),
+    h('div', { class: 'small muted', style: 'margin:6px 0' }, r.direct ? `슈퍼셀 ${r.N} × ${r.N}에 지름 ${r.spot} nm 점을 직접 넣은 결과.` : `빨간 선이 초록 점선(배열 결과)과 겹치면 결함끼리 영향이 없다는 뜻입니다. 차이가 나면 그만큼 이웃 결함의 영향(다중 산란)이 있습니다.`),
+    lineChart(ser, { height: 300, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (음파 성분)', legend: true }));
+}
+
+function animTab(app) {
+  const r = app.res4;
+  if (!r?.store) return h('div', { class: 'muted' }, '슈퍼셀 3D 계산을 하면 가운데 결함에서 퍼지는 산란파를 볼 수 있습니다 (가로 x–y 단면이 잘 보임).');
+  const st = (app.ui.insp4.anim ??= { animPlane: 'xy' });
+  r.scatter ??= { r3: { store: r.store, kSurf: r.r3B.kSurf, dz: r.r3B.dz }, grid: r.gridB, optics: r.optB };
+  return animView(app, r.scatter, { ui: st, fileTag: `슈퍼셀${r.N}x${r.N}_결함산란파`, redraw: () => { if (app.stage === 'insp' && app.ui.insp4?.tab === 'anim') renderCenter(app); },
+    compNames: { all: '결함 − 정상 (가운데 콘택에서 생긴 산란파)', down: '결함 − 정상, 내려가는 파', up: '결함 − 정상, 올라오는 파 (측정 쪽으로 돌아오는 결함 정보)' } });
+}
+
+function aboutView() {
+  return h('div', { class: 'small', style: 'display:grid;gap:8px;max-width:900px' },
+    h('div', {}, '슈퍼셀: 3단계 계산 셀을 N × N으로 이어 붙이고 가운데 셀만 결함 구조로 바꿉니다. 정상 · 결함 두 슈퍼셀을 같은 시간 간격으로 함께 계산해(3D) 결함 − 정상을 정확히 구합니다.'),
+    h('div', {}, '광학: 슈퍼셀을 RCWA로 다시 풀지 않고, 정상 · 결함 단위셀의 빛 흡수 · 측정 감도 지도를 이어 붙입니다(가운데만 결함 지도). 결함과 이웃 사이의 광학적 결합은 빠집니다 — 결함이 빛이 닿는 깊이보다 아래에 있으면 정확합니다.'),
+    h('div', {}, '균일 조명(권장): 슈퍼셀 전체를 고르게 비춥니다. 결함 − 정상 × N²이 결함 셀 하나의 강도입니다. 실제 점(지름 d)은 보통 셀보다 훨씬 크므로, 단일 콘택 신호 = 콘택 하나 강도 × 점 안 몫(16A / πd², 같은 점으로 잰 정상 신호 대비, 결함이 점 중심일 때)입니다. 배열 결과와 비교해 결함끼리의 상호작용(다중 산란)이 얼마나 되는지도 봅니다.'),
+    h('div', {}, '점을 직접 넣기: 가우시안 발생 · 측정 레이저를 슈퍼셀에 직접 넣습니다. 계산 영역은 주기적으로 반복되므로, 슈퍼셀 폭 L이 점 지름보다 충분히 클 때(L ≥ 1.5 d)만 "단일 결함"입니다. 점이 작아 결함 산란파가 점 밖으로 퍼지는 효과는 이 방식으로만 보입니다.'),
+    h('div', { class: 'muted' }, '검증 (OP 예제 K=10, U 0→2, 300 ps): N = 1은 3단계 배열 결과와 같음, N = 3 균일 조명에서 결함 − 정상 = 배열의 0.115배 (1/9 = 0.111) → 결함끼리 상호작용 약 4%.'));
 }

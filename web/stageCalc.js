@@ -49,7 +49,7 @@ export function estimates(app) {
 const WARN_T = 1800, WARN_M = 6e9;
 
 // Voxel grids of the reference and the defect structure (overrides: structure variables changed, e.g. for a sweep).
-async function grids(app, overrides = {}) {
+export async function grids(app, overrides = {}) {
   const I = defOf(app.P), any = Object.keys(overrides).length;
   if (I.src === 'case') {
     const v = any ? await app.buildVariant(overrides, true) : { ref: app.cell.ref, def: app.cell.def };
@@ -61,7 +61,7 @@ async function grids(app, overrides = {}) {
   return { ref: A, def: (await app.buildVariant({ ...overrides, [I.varName]: I.varVal })).ref };
 }
 
-async function precheck(app, needDefect) {
+export async function precheck(app, needDefect) {
   if (app.busy) return false;
   if (!app.server) { app.tray.error('계산 서버가 연결되지 않았습니다 — PHONON.bat로 여세요'); return false; }
   if (!await app.ensureCell()) return false;

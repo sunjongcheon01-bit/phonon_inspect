@@ -108,6 +108,8 @@ def worker(req, q):
     try:
         if req.get('kind') == 'pair':
             return worker_pair(req, q)
+        if req.get('kind') == 'super':
+            return worker_super(req, q)
         from . import fdtd as F
         apply_materials(req.get('mats'))
         g = grid_from_vox(req['vox'])
@@ -185,6 +187,53 @@ def worker_pair(req, q):
     q.put(('done', out))
 
 
+def worker_super(req, q):
+    """Single-contact defect: reference and defect N x N supercells (unit cell vox, defect unit cell vox2, the centre
+    cell defective) under a Gaussian spot, 3D in lockstep (phonon/supercell.py). settings: as 'pair' plus N, spot
+    (1/e^2 diameter, nm; 0 = uniform), offX / offY (spot centre relative to the defect, nm)."""
+    try:
+        from . import fdtd as F
+        from . import supercell as S
+        apply_materials(req.get('mats'))
+        gA, gB = grid_from_vox(req['vox']), grid_from_vox(req['vox2'])
+        st = req.get('settings') or {}
+        pump, probe, tEnd, atten, nharm, _, fps, flu = _cond(st)
+        N = max(1, int(st.get('N', 5)))
+        spot, off = float(st.get('spot') or 0), (float(st.get('offX') or 0), float(st.get('offY') or 0))
+        prog = lambda a, b, msg: (lambda f: q.put(('progress', a + (b - a) * f, msg)))
+        mA = S.unit_maps(gA, pump, probe, nharm, prog(0.0, 0.05, 'RCWA 광학 맵 (정상 단위셀)'))
+        mB = S.unit_maps(gB, pump, probe, nharm, prog(0.05, 0.10, 'RCWA 광학 맵 (결함 단위셀)'))
+        q.put(('progress', 0.10, f'슈퍼셀 {N} × {N} 만드는 중'))
+        sgA, sgB = S.grids(gA, gB, N)
+        oA, oB = S.super_maps(mA, None, N, gA, spot, off), S.super_maps(mA, mB, N, gA, spot, off)
+        sims = [F.Sim(sgA, wl=pump, probe_wl=probe, optics='rcwa', optmaps=oA, atten=atten, fluence=flu),
+                F.Sim(sgB, wl=pump, probe_wl=probe, optics='rcwa', optmaps=oB, atten=atten, fluence=flu)]
+        out = {}
+        for s, tag, o in zip(sims, 'AB', (oA, oB)):
+            p = pack_optics(o, s.k_surf)
+            p.update(fluence=flu, dTpeak=s.dTpeak, dTmean=s.dTmean)
+            out['opt' + tag] = p
+        out['info'] = {'N': N, 'spot': spot, 'off': list(off), 'L': [N * gA.ids.shape[2] * gA.hx, N * gA.ids.shape[1] * gA.hy],
+                       'cells': int(sims[0].nx * sims[0].ny * sims[0].nz)}
+        q.put(('partial', dict(out)))
+        base = req.get('_store')
+        stores = [FrameStore(base + '_A', sims[0]), FrameStore(base + '_B', sims[1]), FrameStore(base, sims[0], pair_comps)] if base else None
+
+        def snap(t, ss):
+            for st_, x in zip(stores, (ss[0], ss[1], ss)):
+                st_.add(t, x)
+        rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
+                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}, 정상 · 결함 함께)')))
+        out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
+        out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
+        if stores:
+            q.put(('progress', 0.99, '3D 프레임 저장'))
+            out['r3A']['store'], out['r3B']['store'], out['store'] = (s.save() for s in stores)
+        q.put(('done', out))
+    except Exception as e:
+        q.put(('error', f'{type(e).__name__}: {e}', traceback.format_exc()))
+
+
 class FrameStore:
     """Full 3D frames (eta_zz, down part, up part) at every snapshot, int8 with a scale per frame and component,
     laterally decimated to at most ~64 x 64. Saved as <path>.npy (nf, 3, nz, ny', nx') int8 + <path>.json."""
@@ -251,7 +300,7 @@ class Jobs:
 
     def submit(self, req):
         jid = uuid.uuid4().hex[:12]
-        if self.store_root and req.get('kind') in ('run', 'pair') and (req.get('settings') or {}).get('dims') == '3d':
+        if self.store_root and (req.get('kind') == 'super' or req.get('kind') in ('run', 'pair') and (req.get('settings') or {}).get('dims') == '3d'):
             req['_store'] = os.path.join(self.store_root, 'f' + jid)
             self._prune()
         q = self.ctx.Queue()
