@@ -28,7 +28,7 @@ def _props(grid, wl):
     tab = lambda f, void: np.array([void] + [f(m) for m in mats])
     return dict(
         rho=tab(lambda m: m.rho, 0.0), lam=tab(lambda m: m.lam, 0.0), mu=tab(lambda m: m.mu, 0.0),
-        gamma=tab(lambda m: m.gamma, 0.0), vL=tab(lambda m: m.vL, 0.0),
+        gamma=tab(lambda m: m.gamma, 0.0), vL=tab(lambda m: m.vL, 0.0), cv=tab(lambda m: m.cv, 1.0),
         # Kelvin-Voigt relaxation time: amplitude attenuation alpha(f) = alpha100 (f / 100 GHz)^2 = w^2 tau / (2 v)
         tau=tab(lambda m: 2 * m.vL * m.alpha100 / (2 * np.pi * 100e9) ** 2, 0.0),
         nidx=np.array([1.0 + 0j] + [m.n(wl) for m in mats]), dnde=np.array([0j] + [m.dndeta for m in mats]))
@@ -48,7 +48,8 @@ def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None,
 
 class Sim:
     def __init__(self, grid, wl=400.0, n_air=3, sub_extra=300.0, sponge=250.0, effective_1d=False, cfl=0.8,
-                 f32=True, optics='simple', probe_wl=None, nharm=121, optmaps=None, atten=1.0, progress=None):
+                 f32=True, optics='simple', probe_wl=None, nharm=121, optmaps=None, atten=1.0, progress=None,
+                 fluence=None):
         """optics: 'simple' (Beer-Lambert + laterally averaged Born detection) or 'rcwa' (pump |E|^2 Im eps and
         probe E.E sensitivity from optic_RCWA_inspect, incl. moving interfaces). optmaps: precomputed
         (pump, probe) maps from optics_rcwa.optical_maps to share between the 3D and 1D runs.
@@ -66,6 +67,10 @@ class Sim:
         P = _props(grid, wl)
         dt_ = np.float32 if f32 else np.float64
         self.dx, self.dy, self.dz = grid.hx * NM, grid.hy * NM, hz * NM
+        # pump strength: fluence [mJ/cm^2] -> absolute temperature rise dT = F q / (rho c) (q: absorbed energy density per
+        # incident fluence, 1/nm for RCWA); None = legacy scaling, hottest point +1 K whatever the wavelength
+        self.fluence = fluence
+        Fq = None if fluence is None else fluence * 10.0 * 1e9      # mJ/cm^2 -> J/m^2, and q 1/nm -> 1/m
         light = effective_1d and optics == 'rcwa' and (optmaps is None or optmaps[0].get('mode') == '1d')
         if light:
             # laterally averaged run without any 3D property / optics arrays (large cells stay light): material
@@ -82,7 +87,16 @@ class Sim:
             rho, lam, mu = col(f @ P['rho']), col(f @ P['lam']), col(f @ P['mu'])
             l2m_r = f @ l2m_t
             tauv = col((f @ (P['tau'] * atten * l2m_t)) / np.maximum(l2m_r, 1e-30))
-            s0 = col(-(pump['qm'] @ P['gamma']) / ((pump['qmax'] or 1.0) * ncell))
+            if Fq is None:
+                s0 = col(-(pump['qm'] @ P['gamma']) / ((pump['qmax'] or 1.0) * ncell))
+                self.dTpeak = self.dTmean = 1.0
+            else:
+                s0 = col(-(pump['qm'] @ (P['gamma'] * Fq / P['cv'])) / ncell)
+                pk = np.unravel_index(int(np.argmax(pump['qm'][:, 1:])), pump['qm'][:, 1:].shape)
+                self.dTpeak = float(pump['qmax'] * Fq / P['cv'][pk[1] + 1])
+                cnt = np.maximum(f * ncell, 1e-30)                  # voxels per row and material
+                dTrm = pump['qm'] / cnt * Fq / P['cv']              # mean rise of each material in each row
+                self.dTmean = float((pump['qm'] * dTrm).sum() / (pump['qm'].sum() or 1.0))
             nidx, pe = col(f @ P['nidx']), col(f @ (2 * P['nidx'] * P['dnde']))
             dV, dA = grid.hx * grid.hy * hz, grid.hx * grid.hy
             self.Dpe = col(probe['Spe'] * dV).astype(np.complex64)
@@ -119,7 +133,12 @@ class Sim:
         elif optics != 'simple':
             raise ValueError(optics)
         # temperature rise ~ q / (rho c); rho c ~ 1.6-2.5 MJ/m^3K for all these solids, so take dT ∝ q, peak 1 K
-        self.dT = q / (q.max() or 1)
+        if Fq is None:
+            self.dT = q / (q.max() or 1)
+        else:   # Beer-Lambert q is in 1/m already (and ignores the surface reflection)
+            self.dT = q * (Fq if optics == 'rcwa' else fluence * 10.0) / P['cv'][ids]
+        self.dTpeak = float(self.dT.max())
+        self.dTmean = float((q * self.dT).sum() / (q.sum() or 1.0))   # absorption-weighted mean
         s0 = -gam * self.dT
         if effective_1d:
             # laterally averaged medium: density, moduli (Voigt, columns parallel to z), source, optics

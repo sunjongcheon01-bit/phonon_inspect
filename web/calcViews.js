@@ -123,7 +123,7 @@ function sectionCSV(o, data, g) {
 }
 function opticsView(app, r) {
   const o = r.optics; if (!o) return h('div', { class: 'muted' }, '광학 맵이 아직 없습니다');
-  const g = r.grid, dz = g.hz, ks = o.kSurf, u = app.ui, C = app.P.phonon.calc;
+  const g = r.grid, dz = g.hz, ks = o.kSurf, u = app.ui, C = r.settings || app.P.phonon.calc;
   u.optDepth ??= Math.min(o.nzPad - ks, Math.round(1200 / dz));
   const k1 = Math.min(o.nzPad, ks + u.optDepth);
   const depth = k => ((k - ks + 0.5) * dz).toFixed(0);
@@ -134,7 +134,7 @@ function opticsView(app, r) {
   };
   return h('div', {},
     h('div', { class: 'small muted', style: 'margin-bottom:8px' },
-      `RCWA 계산 (발생 레이저 ${C.pump} nm, 측정 레이저 ${C.probe} nm, 수직 입사, s·p 평균) · 반사율 ${(100 * o.R).toFixed(1)}% · 흡수율 ${(100 * o.A).toFixed(1)}% (기판 포함) · 회색 = 빈 공간 (홀·공기) · 단면은 가로를 늘려 그림 (눈금은 실제 nm)`),
+      `RCWA 계산 (발생 레이저 ${C.pump} nm, 측정 레이저 ${C.probe} nm, 수직 입사, s·p 평균) · 반사율 ${(100 * o.R).toFixed(1)}% · 흡수율 ${(100 * o.A).toFixed(1)}% (기판 포함)${o.fluence != null && o.dTpeak != null ? ` · 펄스 ${o.fluence} mJ/cm²에서 온도 상승: 흡수된 곳 평균 약 ${fmtK(o.dTmean)}, 국소 최고 ${fmtK(o.dTpeak)} (모서리 등 한 칸, 열 확산 전)` : ''} · 회색 = 빈 공간 (홀·공기) · 단면은 가로를 늘려 그림 (눈금은 실제 nm)`),
     h('div', { style: 'display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
       h('div', { class: 'field', style: 'width:260px;margin:0' }, h('label', {}, `표시 깊이 ${(u.optDepth * dz).toFixed(0)} nm`),
         h('input', { type: 'range', min: 20, max: o.nzPad - ks, value: u.optDepth, oninput: e => { u.optDepth = +e.target.value; renderCenter(app); } })),
@@ -197,7 +197,7 @@ function etaView(app, r) {
         download(`${fileBase(app)}_음파진행_${{ all: '전체', down: '내려가는파', up: '올라오는파' }[u.etaDir]}_${R === r.r3 ? '3D' : '1D'}.csv`, csvMatrix('깊이 (nm) \\ 시간 (ps)', ts, zs, (k, t) => img[k * nt + t]));
       })),
     h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '음파가 깊이 방향으로 어떻게 움직이는지 (가로 평균 변형 η_zz). 비스듬한 줄 = 내려가거나 올라오는 음파 펄스, 기울기 = 음속. 빨강 = 늘어남, 파랑 = 눌림. 초록 점선 = 음원 깊이에서 출발해 경계에서 반사되어 표면으로 돌아오는 예상 경로 (층별 평균 음속 기준).'),
-    fr, colorbar('div', -m, m, '변형 η_zz (최대 온도 상승 1 K 기준)'));
+    fr, colorbar('div', -m, m, r.optics?.fluence != null ? `변형 η_zz (펄스 ${r.optics.fluence} mJ/cm² 기준)` : '변형 η_zz (최대 온도 상승 1 K 기준)'));
 }
 
 // --- animation --------------------------------------------------------------------------------------------------
@@ -341,16 +341,35 @@ export function showSeg(has3d, show, set) {
   return h('div', { class: 'seg' }, ...[['both', '1D + 3D'], ['1d', '1D 층별 평균'], ['3d', '3D 실제 형상']].map(([k, l]) =>
     h('button', { class: show === k ? 'on' : '', onclick: () => set(k) }, l)));
 }
-export function spectrum(t, x, fmax = 300) {
-  const n = x.length, dt = (t[1] - t[0]) * 1e-12, w = i => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
+// Amplitude spectrum of x(t) inside the time gate [t0, t1] (ps). Tukey window: flat (weight 1) over the gate except a
+// cosine taper on `taper` of its length (half at each end), so the whole gate counts nearly equally - unlike a Hann
+// window over the whole record, which weights the middle and all but removes both ends (the surface spike at the start
+// and late echoes). Mean removed inside the gate. Returns [freqs (GHz), amplitude (x * ps), [t0, t1] used].
+export function spectrum(t, x, { t0 = -Infinity, t1 = Infinity, fmax = 300, taper = 0.2 } = {}) {
+  let i0 = 0, i1 = t.length - 1;
+  while (i0 < i1 && t[i0] < t0) i0++;
+  while (i1 > i0 && t[i1] > t1) i1--;
+  const n = i1 - i0 + 1, dtp = t[1] - t[0], dt = dtp * 1e-12, nt = Math.max(1, Math.floor(taper * n / 2));
+  const w = i => (i < nt ? 0.5 - 0.5 * Math.cos(Math.PI * i / nt) : i > n - 1 - nt ? 0.5 - 0.5 * Math.cos(Math.PI * (n - 1 - i) / nt) : 1);
+  let mu = 0; for (let i = 0; i < n; i++) mu += x[i0 + i]; mu /= n;
+  const v = Float64Array.from({ length: n }, (_, i) => (x[i0 + i] - mu) * w(i));
   const fs = [], A = [];
-  for (let f = 2; f <= fmax; f += 1) {
+  for (let f = 1; f <= fmax; f += 1) {
     let re = 0, im = 0;
     const om = 2 * Math.PI * f * 1e9 * dt;
-    for (let i = 0; i < n; i++) { const v = x[i] * w(i); re += v * Math.cos(om * i); im -= v * Math.sin(om * i); }
-    fs.push(f); A.push(Math.hypot(re, im));
+    for (let i = 0; i < n; i++) { re += v[i] * Math.cos(om * i); im -= v[i] * Math.sin(om * i); }
+    fs.push(f); A.push(Math.hypot(re, im) * dtp);
   }
-  return [fs, A];
+  return [fs, A, [t[i0], t[i1]]];
+}
+const fmtK = v => (v == null ? '—' : v < 1 ? v.toPrecision(2) + ' K' : v.toFixed(v < 10 ? 1 : 0) + ' K');
+// y range of the series leaving out t < skip (the surface spike), padded; null when nothing is left
+function zoomRange(sers, skip) {
+  let lo = Infinity, hi = -Infinity;
+  for (const s of sers) s.xs.forEach((x, i) => { if (x >= skip && isFinite(s.ys[i])) { lo = Math.min(lo, s.ys[i]); hi = Math.max(hi, s.ys[i]); } });
+  if (!(hi > lo)) return null;
+  const p = (hi - lo) * 0.08;
+  return [lo - p, hi + p];
 }
 function drView(app, r) {
   const u = app.ui, raw = !!u.drRaw;
@@ -384,7 +403,20 @@ function drView(app, r) {
   const interp = (t, T, Y) => { const out = new Float64Array(t.length); let j = 0; for (let i = 0; i < t.length; i++) { while (j < T.length - 2 && T[j + 1] < t[i]) j++; const f = Math.max(0, Math.min(1, (t[i] - T[j]) / ((T[j + 1] - T[j]) || 1))); out[i] = Y[j] + (Y[j + 1] - Y[j]) * f; } return out; };
   const key1 = raw ? 'dR' : 'dRac';
   const dser = diffs.map(([A, B, n, d]) => { const yb = interp(A.t, B.t, B[key1]); return { name: `${n} 결함 − 정상`, color: n === '3D' ? SERIES[7] : SERIES[1], dash: d, xs: Array.from(A.t), ys: Array.from(A[key1], (v, i) => yb[i] - v) }; });
-  const sp = runs.map(([R, n, c, d]) => { const [fs, A] = spectrum(R.t, R.dRac); const m = Math.max(...A) || 1; return { name: n, color: c, dash: d, xs: fs, ys: A.map(v => v / m) }; });
+  // zoom (leave the surface spike out of the y range) and the frequency gate: view settings
+  u.drZoom ??= true; u.drSkip ??= 30; u.fGate ??= { t0: 30, t1: null };
+  const skip = u.drZoom ? u.drSkip : -Infinity;
+  const tEndR = Math.max(...runs.map(([R]) => R.t[R.t.length - 1]));
+  const g0 = Math.max(0, u.fGate.t0 ?? 0), g1 = Math.min(tEndR, u.fGate.t1 ?? tEndR);
+  const spRaw = runs.map(([R, n, c, d]) => { const [fs, A, gt] = spectrum(R.t, R.dRac, { t0: g0, t1: g1 }); return { name: n, color: c, dash: d, xs: fs, ys: A, gt }; });
+  // defect minus normal, same gate; all curves on ONE scale (the largest curve = 1), so sizes compare
+  for (const [A, B, n, d] of diffs) {
+    const yb = interp(A.t, B.t, B.dRac), [fs, S, gt] = spectrum(A.t, Array.from(A.dRac, (v, i) => yb[i] - v), { t0: g0, t1: g1 });
+    spRaw.push({ name: `${n} 결함 − 정상`, color: '#d03b3b', dash: d, xs: fs, ys: S, gt });
+  }
+  const spMax = Math.max(...spRaw.map(s => Math.max(...s.ys))) || 1;
+  const sp = spRaw.map(s => ({ ...s, ys: s.ys.map(v => v / spMax) }));
+  const gate = spRaw[0]?.gt || [g0, g1], gateTxt = `${gate[0].toFixed(0)}–${gate[1].toFixed(0)} ps`;
   const dm = model(app, r), M = marksOf(u);
   const x0 = Math.min(...runs.map(([R]) => R.t[0])), x1 = Math.max(...runs.map(([R]) => R.t[R.t.length - 1]));
   // top depth axis: auto = round trip for a shallow source, one-way for a deep one, off for laterally mixed structures
@@ -403,9 +435,21 @@ function drView(app, r) {
     vlines = [...dA.map(e => ({ x: e.t, label: `정상 ${shortLab(e.label)}`, color: ECHO_C })),
       ...dB.filter(e => !dA.some(a => Math.abs(a.t - e.t) < 2)).map(e => ({ x: e.t, label: `결함 ${shortLab(e.label)}`, color: '#d03b3b' }))];
   }
-  const ch1 = chartOverlay(lineChart(ser(raw ? 'dR' : 'dRac'), { height: 260, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (상대)', legend: true }), { x0, x1, vlines, topAxis: top });
-  const ch2 = chartOverlay(lineChart(ser(raw ? 'us' : 'usac'), { height: 200, xlabel: '시간 (ps)', ylabel: '표면 움직임 (pm)', legend: true }), { x0, x1, vlines });
-  const chD = dser.length ? chartOverlay(lineChart(dser, { height: 220, xlabel: '시간 (ps)', ylabel: '결함 − 정상 ΔR/R', legend: true }), { x0, x1, vlines }) : null;
+  const band = { x0: gate[0], x1: gate[1], color: 'rgba(120,120,220,.10)' };
+  const s1 = ser(raw ? 'dR' : 'dRac'), s2 = ser(raw ? 'us' : 'usac');
+  const ch1 = chartOverlay(lineChart(s1, { height: 260, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (상대)', legend: true, yRange: zoomRange(s1, skip), xband: band }), { x0, x1, vlines, topAxis: top });
+  const ch2 = chartOverlay(lineChart(s2, { height: 200, xlabel: '시간 (ps)', ylabel: '표면 움직임 (pm)', legend: true, yRange: zoomRange(s2, skip) }), { x0, x1, vlines });
+  const chD = dser.length ? chartOverlay(lineChart(dser, { height: 220, xlabel: '시간 (ps)', ylabel: '결함 − 정상 ΔR/R', legend: true, yRange: zoomRange(dser, skip), xband: band }), { x0, x1, vlines }) : null;
+  const numIn = (val, set, ph) => h('input', { type: 'number', step: 10, min: 0, value: val ?? '', placeholder: ph, style: 'width:70px',
+    onchange: e => { set(e.target.value === '' ? null : Math.max(0, +e.target.value)); renderCenter(app); } });
+  const zoomBar = h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 6px' },
+    h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center', title: '맨 처음의 큰 표면 신호(흡수 직후)를 세로 범위에서 빼고 확대합니다. 작은 메아리가 보이게 됩니다. 표면 신호는 그래프 밖으로 잘립니다.' },
+      h('input', { type: 'checkbox', checked: u.drZoom, onchange: e => { u.drZoom = e.target.checked; renderCenter(app); } }), '처음 표면 신호 빼고 확대 — 처음'),
+    numIn(u.drSkip, v => { u.drSkip = v ?? 30; }, '30'), h('span', { class: 'small' }, 'ps 제외'),
+    h('span', { class: 'small', style: 'margin-left:12px', title: '이 시간 구간만 주파수로 바꿉니다 (위 그래프의 옅은 색 띠). 비우면 끝까지.' }, '주파수 변환 구간'),
+    numIn(u.fGate.t0, v => { u.fGate.t0 = v ?? 0; }, '0'), h('span', { class: 'small' }, '–'),
+    numIn(u.fGate.t1, v => { u.fGate.t1 = v; }, '끝'), h('span', { class: 'small' }, 'ps'),
+    h('button', { class: 'ghost small', onclick: () => { u.fGate = { t0: 30, t1: null }; renderCenter(app); } }, '기본 (30 ps–끝)'));
   const names = { round: '왕복', oneway: '편도', off: '끔' };
   return h('div', {},
     h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
@@ -425,13 +469,16 @@ function drView(app, r) {
         for (const x of dser) cols.push([`${x.name} 시간 (ps)`, x.xs], [`${x.name} (${raw ? '원 신호' : '음파 성분'})`, x.ys]);
         download(`${fileBase(app)}_측정신호.csv`, csvColumns(cols));
       }),
-      dlButton('CSV: 주파수', '측정 신호(음파 성분)의 주파수 성분 (최대 1)', () => {
-        download(`${fileBase(app)}_측정신호_주파수.csv`, csvColumns([['주파수 (GHz)', sp[0].xs], ...sp.map(x => [`${x.name} (최대 1)`, x.ys])]));
+      dlButton('CSV: 주파수', `측정 신호(음파 성분)의 주파수 성분, ${gateTxt} 구간, 모든 곡선 공통 눈금 (가장 큰 곡선 최대 = 1)`, () => {
+        download(`${fileBase(app)}_측정신호_주파수_${gate[0].toFixed(0)}-${gate[1].toFixed(0)}ps.csv`, csvColumns([['주파수 (GHz)', sp[0].xs], ...sp.map(x => [`${x.name} (${gateTxt}, 공통 눈금)`, x.ys])]));
       })),
     dm.complex && mode !== 'off' ? h('div', { class: 'note', style: 'margin-bottom:6px' }, '이 구조는 같은 깊이에 음속이 다른 재료가 섞여 있어, 시간 ↔ 깊이 대응이 하나로 정해지지 않습니다. 깊이 눈금은 층별 평균 음속 기준의 대략값입니다.') : null,
     h('div', { class: 'small muted', style: 'margin-bottom:4px' }, raw ? '데워진 막이 천천히 식는 변화까지 포함한 계산 그대로' : '음파 성분만: 느린 열 변화(20 ps 이동 평균)를 뺀 신호 — 실측 데이터 처리와 같음'),
     cmpNote ? h('div', { class: 'note', style: 'margin-bottom:6px' }, cmpNote) : null,
+    zoomBar,
+    u.drZoom ? h('div', { class: 'small muted', style: 'margin-bottom:4px' }, `확대 중: 처음 ${u.drSkip} ps는 세로 범위에서 뺐습니다 (첫 표면 신호는 그래프 위아래로 잘림). 옅은 색 띠 = 주파수로 바꾼 구간.`) : null,
     ch1, chD, ch2,
-    lineChart(sp, { height: 200, xlabel: '주파수 (GHz)', ylabel: '신호 주파수 성분 (최대 1)', zeroFloor: true, legend: true }),
+    h('div', { class: 'small', style: 'margin-top:6px' }, `주파수 성분 — ${gateTxt} 구간만 변환 (Tukey 창: 구간 대부분은 그대로, 양 끝 10%씩만 부드럽게 줄임). 모든 곡선이 같은 눈금이라 크기를 서로 비교할 수 있습니다${diffs.length ? '; 빨간 선 = 결함 − 정상 신호의 주파수 성분' : ''}.`),
+    lineChart(sp, { height: 200, xlabel: '주파수 (GHz)', ylabel: `주파수 성분 (${gateTxt}, 공통 눈금)`, zeroFloor: true, legend: true }),
     h('div', { class: 'small muted' }, `측정 신호 = 측정 레이저가 본 반사율 변화. 절대 크기는 재료 계수(대략값) 때문에 참고용이고, 모양과 시간(메아리 도착 시각)이 의미 있습니다. 깊이 눈금과 점선은 층별 평균 음속 기준이며 첫 메아리에만 맞습니다 (두 번 왕복한 메아리는 두 배 깊게 읽힘, 3D의 횡파 성분은 더 느림). 음원 깊이 ${dm.zs.toFixed(0)} nm (발생 레이저 흡수 최대). 주파수 그래프의 좁은 봉우리는 투명한 막의 브릴루앙 진동(f = 2nv/λ)이나 막 공진입니다.`));
 }

@@ -107,7 +107,7 @@ export async function runCalc(app, kind, dims = '1d') {
     app.tray.progress(0, '구조 준비');
     const g = pair || which === 'def' ? await grids(app) : { ref: app.cell.ref, def: null };
     const ctx = { kind, dims, pair, which, keyA: resultKey(app, 'ref'), keyB: resultKey(app, 'def'), desc: defectDef(app)?.desc || null,
-      settings: { pump: C.pump, probe: C.probe, tEnd: C.tEnd, atten: C.atten, nharm: C.nharm }, label };
+      settings: { pump: C.pump, probe: C.probe, tEnd: C.tEnd, atten: C.atten, nharm: C.nharm, fluence: C.fluence }, label };
     ctx.pairKey = hashOf([ctx.keyA, ctx.keyB]);
     const settings = { ...C, dims }, mats = matsCfg(app);
     const body = pair ? { kind: 'pair', vox: voxFile(g.ref, 'ref'), vox2: voxFile(g.def, 'def'), mats, settings }
@@ -183,6 +183,68 @@ async function runSweep(app) {
   app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
 }
 
+// RCWA order advice for the cell: the orders that really leave the cell (|m| <= L / lambda in air) must all be in, and
+// metal edges / high contrast want ~1.5x that plus a margin. Also flags too many orders (more than voxel columns, or
+// matrices that get big) and wavelengths whose n, k come only from the rough acoustic table.
+export function rcwaAdvice(app) {
+  const g = app.cell?.ref;
+  if (!g) return null;
+  const C = calcOf(app.P), lam = Math.min(C.pump, C.probe), Lx = g.nx * g.hx, Ly = g.ny * g.hy;
+  const prop = (2 * Math.floor(Lx / lam) + 1) * (2 * Math.floor(Ly / lam) + 1);
+  const Mx = Math.ceil(1.5 * Lx / lam) + 2, My = Math.ceil(1.5 * Ly / lam) + 2;
+  const rec = Math.min(g.nx * g.ny, Math.max(81, (2 * Mx + 1) * (2 * My + 1)));
+  const warn = [];
+  if (C.nharm < prop) warn.push(`실제로 셀 밖으로 나가는 회절 차수(${prop}개)보다 적습니다 — 반사율·흡수가 틀립니다`);
+  else if (C.nharm < rec * 0.6) warn.push('추천보다 적습니다 — 아래 "수렴 확인"으로 확인하세요');
+  if (C.nharm > g.nx * g.ny) warn.push(`가로 복셀 수(${g.nx}×${g.ny} = ${g.nx * g.ny})보다 많아 의미가 없습니다`);
+  if (C.nharm > 1500) warn.push(`차수가 많아 느리고 메모리를 많이 씁니다 (행렬 ${2 * C.nharm}×${2 * C.nharm}, 약 ${(16 * (2 * C.nharm) ** 2 * 6 / 1e9).toFixed(1)} GB)`);
+  const om = app.server?.optMap || {};
+  const rough = [...new Set([...g.mats, ...(app.cell.def?.mats || [])])].filter(id => !om[String(id).toLowerCase()]);
+  for (const wl of new Set([C.pump, C.probe])) {
+    if (wl < 150 || wl > 1700) warn.push(`${wl} nm는 광학 재료 DB 범위(150–1700 nm) 밖입니다`);
+    else if (rough.length && wl !== 400 && wl !== 800) warn.push(`${rough.join(', ')}: 광학 DB에 없어 ${wl} nm의 n, k를 가장 가까운 400 / 800 nm 값으로 씁니다`);
+  }
+  return { Lx, Ly, lam, prop, rec, warn };
+}
+
+// Convergence check: optics only, the structure shown, at three orders; R, absorption, peak temperature rise.
+async function runConv(app) {
+  if (!await precheck(app, whichOf(app) === 'def')) return;
+  const C = calcOf(app.P), n0 = C.nharm, ns = [...new Set([Math.max(9, Math.round(n0 / 2)), n0, Math.round(n0 * 2)])];
+  const which = hasDefect(app) ? whichOf(app) : 'ref';
+  await checkOrphans();
+  const job = app.job = { cancelled: false };
+  app.busy = 'conv'; app.renderStage();
+  app.tray.start(`RCWA 수렴 확인 (${ns.join(' · ')})`);
+  const rows = [];
+  app.res3conv = { key: hashOf([resultKey(app, which), which]), which, rows };
+  try {
+    const g = which === 'def' ? (await grids(app)).def : app.cell.ref;
+    for (let i = 0; i < ns.length && !job.cancelled; i++) {
+      const res = await runJob({ kind: 'optics', vox: voxFile(g, app.P.name), mats: matsCfg(app), settings: { ...C, nharm: ns[i], dims: '1d' }, meta: { stage: 'conv', label: `RCWA 수렴 확인 ${ns[i]}차` } },
+        { job, onProgress: (f, m) => app.tray.progress((i + f) / ns.length, `${ns[i]}차 · ${m || ''}`) });
+      if (!res) break;
+      const o = res.optics;
+      rows.push({ n: ns[i], R: o.R, Rp: o.Rprobe, A: o.absGrid, dT: o.dTmean });
+      app.renderStage();
+    }
+    app.tray.done(job.cancelled ? '수렴 확인 중지' : '수렴 확인 완료');
+  } catch (e) { app.tray.error('수렴 확인 오류: ' + e.message); console.error(e); }
+  app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
+}
+function convView(app) {
+  const V = app.res3conv;
+  if (!V?.rows.length) return null;
+  const last = V.rows[V.rows.length - 1], pct = (a, b) => (b ? `${(100 * (a / b - 1)).toFixed(2)}%` : '—');
+  const td = (x, st = '') => h('td', { class: 'mono', style: 'padding:2px 6px;' + st }, x);
+  return h('div', { style: 'margin-top:6px' },
+    h('table', { class: 'kvt small' },
+      h('tr', {}, ...['차수', '반사율', '흡수 (격자 안)', '평균 ΔT', `최대 차수 대비`].map(t => h('th', { style: 'text-align:left;padding:2px 6px' }, t))),
+      ...V.rows.map(x => h('tr', {}, td(x.n), td(`${(100 * x.R).toFixed(2)}%`), td(`${(100 * x.A).toFixed(2)}%`), td(x.dT == null ? '—' : x.dT.toPrecision(3) + ' K'),
+        td(x === last ? '기준' : `R ${pct(x.R, last.R)}, ΔT ${x.dT && last.dT ? pct(x.dT, last.dT) : '—'}`)))),
+    h('div', { class: 'small muted' }, `${V.which === 'def' ? '결함' : '정상'} 구조. 차수를 늘려도 값이 1% 안쪽으로 변하면 충분합니다.${V.key !== hashOf([resultKey(app, V.which), V.which]) ? ' (이전 설정의 결과)' : ''}`));
+}
+
 export function status(app) {
   const p = pairOf(app);
   if (p && hasDefect(app)) {
@@ -228,7 +290,16 @@ function renderLeft(app) {
   const estEl = h('div', { class: 'small muted', style: 'margin-top:6px' });
   const sweepBtn = h('button', { disabled: busy, style: 'width:100%', onclick: () => runSweep(app) });
   const stale = h('div', { class: 'note', style: 'margin-top:8px' }, '보이는 결과는 이전 설정의 결과입니다 — 다시 계산하세요');
+  const advEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' });
   const refresh = () => {
+    const adv = rcwaAdvice(app);
+    if (adv) advEl.replaceChildren(
+      h('div', { class: 'muted' }, `셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 짧은 파장 ${adv.lam} nm: 셀 밖으로 나가는 차수 ${adv.prop}개 · 추천 약 ${adv.rec}개 `,
+        calcOf(app.P).nharm !== adv.rec ? h('button', { class: 'ghost small', disabled: busy, onclick: () => setCalc(app, 'nharm', adv.rec) }, `${adv.rec} 쓰기`) : null),
+      ...adv.warn.map(w => h('div', { class: 'note', style: 'margin-top:4px' }, w)),
+      h('button', { class: 'ghost small', disabled: busy, style: 'margin-top:4px', title: '보고 있는 구조의 광학만 차수 3개(지금의 ½, 지금, 2배)로 계산해 반사율 · 흡수 · 평균 온도 상승이 얼마나 변하는지 봅니다', onclick: () => runConv(app) },
+        `수렴 확인 (차수 ${[...new Set([Math.max(9, Math.round(calcOf(app.P).nharm / 2)), calcOf(app.P).nharm, calcOf(app.P).nharm * 2])].join(' · ')})`),
+      convView(app));
     const d = defectDef(app), est = estimates(app), pair = !!d && !d.error, tag = pair ? ' — 정상 + 결함' : '';
     descEl.className = d?.error ? 'note err' : 'small muted';
     descEl.textContent = d ? d.error || d.desc : '결함 없음: 정상 구조만 계산합니다';
@@ -263,8 +334,10 @@ function renderLeft(app) {
       cnum('probe', '측정 레이저 λ (nm)', 10, '시간차를 두고 쏘아 표면 반사율 변화를 읽는 약한 레이저 펄스 (프로브, probe)', 150)),
     h('div', { class: 'pair' }, cnum('tEnd', '계산 시간 (ps)', 50, '펌프 뒤 몇 ps까지 계산할지. 깊이 z의 메아리는 약 2z / (6–7 nm/ps)에 돌아옵니다', 50),
       cnum('atten', '감쇠 배율', 0.1, '재료표 α₁₀₀(100 GHz에서의 음파 감쇠)에 곱하는 배율 (0이면 무손실). SiO₂ 외 재료는 추정값이라 0.3–3으로 범위를 보세요')),
+    cnum('fluence', '발생 레이저 펄스 에너지 밀도 (mJ/cm²)', 0.1, '시료 표면에 닿는 펄스 하나의 에너지 ÷ 면적 (플루언스). 흡수된 에너지 ÷ 열용량으로 실제 온도 상승을 계산하므로, 파장이나 구조가 달라도 같은 펄스 에너지 기준으로 신호 크기를 비교할 수 있습니다. 피코초 초음파 장비는 보통 0.1–5 mJ/cm²', 0),
     h('div', { class: 'pair' }, cnum('framePs', '애니메이션 프레임 간격 (ps)', 5, '3D 음파 애니메이션의 저장 간격. 작을수록 부드럽지만 저장이 커집니다 (계산 결과에는 영향 없음)', 2),
-      cnum('nharm', 'RCWA 차수', 20, 'RCWA 푸리에 차수 개수. 단위셀(셀 < 파장)은 121이면 충분, 슈퍼셀·짧은 파장·금속 채움은 더 필요', 1, true)),
+      cnum('nharm', 'RCWA 차수', 20, 'RCWA 푸리에 차수 개수 (가로 · 세로 합친 총 개수, 예: 11 × 11 = 121). 셀이 파장보다 크거나 금속이 있으면 더 필요합니다 — 아래 추천과 수렴 확인을 보세요', 1, true)),
+    advEl,
     d && !d.error ? h('h3', {}, '판정 기준 (가정)') : null,
     d && !d.error ? h('div', { class: 'pair' },
       dnum('noiseR', '반사율 반복성 (%)', 0.05, '정적 반사율 측정의 반복 정밀도. 이보다 3배 이상 크면 "보임"'),

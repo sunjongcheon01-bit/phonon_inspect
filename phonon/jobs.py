@@ -82,22 +82,25 @@ def pack_optics(optmaps, k_surf):
 
 
 def _cond(s):
+    flu = s.get('fluence')
     return (float(s.get('pump', 400)), float(s.get('probe') or s.get('pump', 400)), float(s.get('tEnd', 800)),
-            float(s.get('atten', 1.0)), int(s.get('nharm', 121)), s.get('dims', '1d'), float(s.get('framePs', 10)))
+            float(s.get('atten', 1.0)), int(s.get('nharm', 121)), s.get('dims', '1d'), float(s.get('framePs', 10)),
+            None if flu in (None, '') else float(flu))
 
 
 def _structure(F, g, cond, q, w0, w1, label):
     """Optics and the 1D run of one structure. 1D only: light optics (row summaries, no 3D arrays) and no 3D model;
     with 3D: full optical maps and the 3D model (returned for the 3D run). Returns (optics, r1, sim3 or None)."""
-    pump, probe, tEnd, atten, nharm, dims, _ = cond
+    pump, probe, tEnd, atten, nharm, dims, _, flu = cond
     prog = lambda f: q.put(('progress', w0 + (w1 - w0) * f, f'RCWA 광학 맵{label}'))
     sim3 = None
     if dims == '3d':
-        sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, atten=atten, progress=prog)
-        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', effective_1d=True, optmaps=sim3.optmaps, atten=atten)
+        sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, atten=atten, progress=prog, fluence=flu)
+        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', effective_1d=True, optmaps=sim3.optmaps, atten=atten, fluence=flu)
     else:
-        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, effective_1d=True, atten=atten, progress=prog)
+        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, effective_1d=True, atten=atten, progress=prog, fluence=flu)
     opt = pack_optics(s1.optmaps, s1.k_surf)
+    opt['fluence'], opt['dTpeak'], opt['dTmean'] = flu, (sim3 or s1).dTpeak, (sim3 or s1).dTmean
     return opt, s1, sim3
 
 
