@@ -1,6 +1,6 @@
 @echo off
 rem phonon_inspect: starts the local server and opens the page. Close this window to stop the server.
-rem Needs Python 3 with numpy (numba recommended: ~60x faster 3D) and the optic_RCWA_inspect folder, found next to this
+rem Needs Python 3 with numpy and scipy (numba recommended: ~60x faster 3D) and the optic_RCWA_inspect folder, found next to this
 rem folder (also as optic_RCWA_inspect-main / -master from a ZIP), at C:\Github\optic_RCWA_inspect, or via OPTIC_REPO.
 rem Missing packages are offered for installation (pip, needs internet) on start.
 set PY=%LOCALAPPDATA%\Programs\Python\Python313\python.exe
@@ -13,11 +13,11 @@ echo Python 3을 찾지 못했습니다. https://www.python.org/downloads/ 에서 설치하세
 pause
 exit /b 1
 :havepy
-"%PY%" -c "import numpy" 2>nul
+"%PY%" -c "import numpy, scipy" 2>nul
 if errorlevel 1 (
-  echo numpy가 없습니다. 설치합니다...
-  "%PY%" -m pip install numpy
-  if errorlevel 1 ( echo numpy 설치에 실패했습니다. & pause & exit /b 1 )
+  echo numpy / scipy가 없습니다. 설치합니다 (인터넷 필요^)...
+  "%PY%" -m pip install numpy scipy
+  if errorlevel 1 ( echo numpy / scipy 설치에 실패했습니다. & pause & exit /b 1 )
 )
 "%PY%" -c "import numba" 2>nul
 if errorlevel 1 (

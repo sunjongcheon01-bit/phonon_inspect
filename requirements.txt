@@ -1,2 +1,3 @@
 numpy>=1.24
+scipy>=1.10   # the RCWA engine of optic_RCWA_inspect (linear solves)
 numba>=0.59   # optional: compiled 3D kernels, ~60x faster (phonon/kernels.py)

@@ -46,7 +46,7 @@ optic_RCWA_inspect model_*.json ────────────────
 
 `PHONON.bat`을 실행하면 서버가 켜지고 브라우저에서 http://127.0.0.1:8791/ 이 열립니다. 서버 창을 닫으면 서버도 꺼집니다.
 
-**다른 PC에서 쓰기:** phonon_inspect와 optic_RCWA_inspect 두 폴더를 **같은 폴더 안에 나란히** 두면 됩니다(GitHub ZIP으로 받아 생긴 `optic_RCWA_inspect-main` 같은 이름도 그대로 찾음). 다른 곳에 두면 환경변수 `OPTIC_REPO`에 그 경로를 넣습니다(`phonon/paths.py`: OPTIC_REPO → 옆 폴더 → `C:\Github\optic_RCWA_inspect` 순으로 찾음). Python 3은 Python 3.13 기본 설치 위치 → `py` → `python` 순으로 찾고, numpy · numba가 없으면 설치를 묻습니다.
+**다른 PC에서 쓰기:** phonon_inspect와 optic_RCWA_inspect 두 폴더를 **같은 폴더 안에 나란히** 두면 됩니다(GitHub ZIP으로 받아 생긴 `optic_RCWA_inspect-main` 같은 이름도 그대로 찾음). 다른 곳에 두면 환경변수 `OPTIC_REPO`에 그 경로를 넣습니다(`phonon/paths.py`: OPTIC_REPO → 옆 폴더 → `C:\Github\optic_RCWA_inspect` 순으로 찾음). Python 3은 Python 3.13 기본 설치 위치 → `py` → `python` 순으로 찾고, numpy · scipy가 없으면 설치하고 numba는 설치를 묻습니다.
 
 화면 순서는 optic RCWA inspect와 같습니다: **구조 → 셀 · 복셀 → 음향 투과 · 배열 결함 → 단일 콘택 결함**
 
@@ -170,7 +170,7 @@ python scripts/run_pair.py A.json B.json --model --h 5 --tag x      # 광학 모
   - 변수 `K`: 착지 쌍.
   - 변수 `U`: 미식각 막 수. `U=2`가 1쌍 미식각입니다.
   - 이 파일은 Studio에서도 그대로 열립니다.
-- 필요 환경: Node ≥ 22, Python 3 + numpy + matplotlib. **numba를 권장합니다**(`requirements.txt`; `PHONON.bat`이 시작할 때 numpy · numba가 없으면 설치를 묻습니다 — 인터넷 필요): 3D 계산을 컴파일된 다중 코어 커널(`phonon/kernels.py`)로 돌립니다. 없으면 numpy로 돌고, `PHONON_NUMBA=0`으로 끌 수 있습니다.
+- 필요 환경: Node ≥ 22, Python 3 + numpy + matplotlib. **numba를 권장합니다**(`requirements.txt`; `PHONON.bat`이 시작할 때 numpy · scipy가 없으면 설치하고 numba는 설치를 묻습니다 — 인터넷 필요): 3D 계산을 컴파일된 다중 코어 커널(`phonon/kernels.py`)로 돌립니다. 없으면 numpy로 돌고, `PHONON_NUMBA=0`으로 끌 수 있습니다.
 - 계산 시간 (8코어 PC, 2026-11-15): 3D는 칸 · 스텝당 numba 약 4.3×10⁻⁹ s, numpy 약 2.7×10⁻⁷ s(약 60배 차이)입니다. OP K=10 단위셀(53만 칸, 800 ps, 약 2900스텝)의 정상 + 결함 3D가 numpy 약 18분 → numba 약 30초입니다. 두 커널의 결과 차이는 10⁻⁶ 수준입니다(`tests/test_kernels.py`). 1D는 몇 초입니다.
 
 ## 한계 (v1)
