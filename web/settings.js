@@ -5,7 +5,8 @@
 // P.phonon.calc: measuring condition. P.phonon.insp: defect definition, verdict noise levels, sweep.
 import { hashOf } from '/optic/web/core/util.js';
 
-export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1 };
+export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1,
+  optMode: 'rcwa', spot: 0, spotX: 0, spotY: 0 };   // optics: 'rcwa' | 'local' (thin film per column); spot: 1/e^2 diameter nm (0 = uniform), centre offset
 export const DEFAULT_DEF = { varName: 'U', varVal: '2', noiseR: 0.1, noiseA: 1, sweepItem: 'K', sweepVals: '1-29',
   // verdict time window: 'auto' (the 40 ps with the largest difference), 'manual' [winT0, winT1], 'echo' (an expected
   // echo arrival, echoKey 'ref:i' / 'def:i', +- echoHalf); normalisation: 'all' (reference peak over the whole record)

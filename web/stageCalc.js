@@ -196,6 +196,9 @@ export function rcwaAdvice(app) {
   const Mx = Math.ceil(1.5 * Lx / lam) + 2, My = Math.ceil(1.5 * Ly / lam) + 2;
   const rec = Math.min(g.nx * g.ny, Math.max(81, (2 * Mx + 1) * (2 * My + 1)));
   const warn = [];
+  // cells much wider than the wavelength: local thin-film optics is the practical (and adequate) choice
+  const wide = Math.min(Lx, Ly) / lam > 4 || rec > 1500;
+  if (C.optMode === 'local') return { Lx, Ly, lam, prop, rec, warn, wide, local: true };
   if (C.nharm < prop) warn.push(`실제로 셀 밖으로 나가는 회절 차수(${prop}개)보다 적습니다 — 반사율·흡수가 틀립니다`);
   else if (C.nharm < rec * 0.6) warn.push('추천보다 적습니다 — 아래 "수렴 확인"으로 확인하세요');
   if (C.nharm > g.nx * g.ny) warn.push(`가로 복셀 수(${g.nx}×${g.ny} = ${g.nx * g.ny})보다 많아 의미가 없습니다`);
@@ -206,7 +209,8 @@ export function rcwaAdvice(app) {
     if (wl < 150 || wl > 1700) warn.push(`${wl} nm는 광학 재료 DB 범위(150–1700 nm) 밖입니다`);
     else if (rough.length && wl !== 400 && wl !== 800) warn.push(`${rough.join(', ')}: 광학 DB에 없어 ${wl} nm의 n, k를 가장 가까운 400 / 800 nm 값으로 씁니다`);
   }
-  return { Lx, Ly, lam, prop, rec, warn };
+  if (wide) warn.push(`셀이 파장의 ${(Math.min(Lx, Ly) / lam).toFixed(0)}배로 넓습니다 — RCWA는 차수가 많이 들어 느립니다. "국소 박막 근사"를 권합니다 (홀 가장자리 근처만 덜 정확). 또 RCWA 측정 신호는 정반사(0차)만 받는 것으로 계산하는데, 피치가 파장보다 몇 배 크면 실제 대물렌즈는 회절된 빛도 함께 받습니다 — 국소 박막 근사는 이것까지 받는 것으로 계산합니다.`);
+  return { Lx, Ly, lam, prop, rec, warn, wide };
 }
 
 // Convergence check: optics only, the structure shown, at three orders; R, absorption, peak temperature rise.
@@ -313,10 +317,16 @@ function renderLeft(app) {
   const estEl = h('div', { class: 'small muted', style: 'margin-top:6px' });
   const sweepBtn = h('button', { disabled: busy, style: 'width:100%', onclick: () => runSweep(app) });
   const stale = h('div', { class: 'note', style: 'margin-top:8px' }, '보이는 결과는 이전 설정의 결과입니다 — 다시 계산하세요');
-  const advEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' });
+  const advEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' }), spotEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' });
   const refresh = () => {
-    const adv = rcwaAdvice(app);
-    if (adv) advEl.replaceChildren(
+    const adv = rcwaAdvice(app), Cs = calcOf(app.P), gc = app.cell?.ref;
+    if (gc && Cs.spot > 0) {
+      const L = Math.min(gc.nx * gc.hx, gc.ny * gc.hy);
+      spotEl.replaceChildren(L < 1.5 * Cs.spot ? h('div', { class: 'note' }, `셀(${L.toFixed(0)} nm)이 점 지름의 1.5배보다 좁아, 점이 이웃 셀의 점과 겹칩니다 — 결과는 "점이 ${L.toFixed(0)} nm마다 반복"인 경우입니다.`)
+        : h('div', { class: 'muted' }, `점 지름 ${Cs.spot} nm, 중심 (${Cs.spotX}, ${Cs.spotY}) nm — 발생 레이저 세기는 점 중심 값이 펄스 에너지 밀도, 측정은 점 안 가중 평균.`));
+    } else spotEl.replaceChildren();
+    if (adv?.local) advEl.replaceChildren(h('div', { class: 'muted' }, `국소 박막 근사: 가로 위치마다 아래 막들을 평평한 박막으로 계산합니다 (셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 파장 ${adv.lam} nm${adv.wide ? ' — 적합' : ' — 셀이 파장에 비해 좁아 홀 가장자리 회절이 빠집니다. RCWA를 권합니다'}). RCWA 차수는 쓰지 않습니다.`));
+    else if (adv) advEl.replaceChildren(
       h('div', { class: 'muted' }, `셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 짧은 파장 ${adv.lam} nm: 셀 밖으로 나가는 차수 ${adv.prop}개 · 추천 약 ${adv.rec}개 `,
         calcOf(app.P).nharm !== adv.rec ? h('button', { class: 'ghost small', disabled: busy, onclick: () => setCalc(app, 'nharm', adv.rec) }, `${adv.rec} 쓰기`) : null),
       ...adv.warn.map(w => h('div', { class: 'note', style: 'margin-top:4px' }, w)),
@@ -361,7 +371,13 @@ function renderLeft(app) {
     cnum('fluence', '발생 레이저 펄스 에너지 밀도 (mJ/cm²)', 0.1, '시료 표면에 닿는 펄스 하나의 에너지 ÷ 면적 (플루언스). 흡수된 에너지 ÷ 열용량으로 실제 온도 상승을 계산하므로, 파장이나 구조가 달라도 같은 펄스 에너지 기준으로 신호 크기를 비교할 수 있습니다. 피코초 초음파 장비는 보통 0.1–5 mJ/cm²', 0),
     h('div', { class: 'pair' }, cnum('framePs', '애니메이션 프레임 간격 (ps)', 5, '3D 음파 애니메이션의 저장 간격. 작을수록 부드럽지만 저장이 커집니다 (계산 결과에는 영향 없음)', 2),
       cnum('nharm', 'RCWA 차수', 20, 'RCWA 푸리에 차수 개수 (가로 · 세로 합친 총 개수, 예: 11 × 11 = 121). 셀이 파장보다 크거나 금속이 있으면 더 필요합니다 — 아래 추천과 수렴 확인을 보세요', 1, true)),
+    h('div', { class: 'field' }, h('label', { title: 'RCWA: 회절까지 정확 (셀이 파장 몇 배까지). 국소 박막 근사: 가로 위치마다 평평한 박막으로 계산, 셀 크기와 상관없이 빠름 (피치가 파장보다 훨씬 클 때, 홀 가장자리 근처는 덜 정확)' }, '광학 계산 방식'),
+      h('div', { class: 'seg' }, ...[['rcwa', 'RCWA (회절 포함)'], ['local', '국소 박막 근사']].map(([k, l]) =>
+        h('button', { class: C.optMode === k ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'optMode', k) }, l)))),
     advEl,
+    h('div', { class: 'pair' }, cnum('spot', '레이저 점 지름 (nm, 0 = 고른 조명)', 100, '발생 · 측정 레이저 점의 지름 (가우시안 1/e², 둘이 같다고 봄). 0이면 셀 전체를 고르게 비춥니다. 계산 셀이 반복되므로 셀이 점보다 충분히 넓을 때(1.5배 이상)만 "점 하나"입니다 — 피치가 수 µm인 구조에서 Cu 위 / Si 위처럼 쏘는 자리를 고를 때 씁니다', 0),
+      h('div', {}, cnum('spotX', '점 중심 X (nm, 셀 중심 기준)', 50, '셀 중심에서 점 중심까지', -1e6), cnum('spotY', '점 중심 Y (nm)', 50, '셀 중심에서 점 중심까지', -1e6))),
+    spotEl,
     d && !d.error ? h('h3', {}, '판정 기준 (가정)') : null,
     d && !d.error ? h('div', { class: 'pair' },
       dnum('noiseR', '반사율 반복성 (%)', 0.05, '정적 반사율 측정의 반복 정밀도. 이보다 3배 이상 크면 "보임"'),

@@ -36,11 +36,22 @@ def _props(grid, wl):
         nidx=np.array([1.0 + 0j] + [m.n(wl) for m in mats]), dnde=np.array([0j] + [m.dndeta for m in mats]))
 
 
-def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None, mode='3d'):
+def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None, mode='3d', local=False):
     """(pump, probe) optical maps on the padded grid; one RCWA solve when the wavelengths are equal.
-    mode '1d': per-row summaries only (no 3D arrays) for laterally averaged runs."""
+    mode '1d': per-row summaries only (no 3D arrays) for laterally averaged runs.
+    local: thin-film optics per voxel column (optics_local; cells much wider than the wavelength)."""
     from .optics_rcwa import optical_maps
     same = probe_wl == pump_wl
+    if local:
+        from .optics_local import local_maps, summarize
+        pp = (lambda f: progress(f if same else f / 2)) if progress else None
+        pump = local_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, pp)
+        probe = pump if same else local_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, probe_wl,
+                                             (lambda f: progress(0.5 + f / 2)) if progress else None)
+        if mode == '1d':
+            n = len(grid.mats)
+            pump, probe = (summarize(pump, ids_pad, n),) * 2 if same else (summarize(pump, ids_pad, n), summarize(probe, ids_pad, n))
+        return pump, probe
     pp = (lambda f: progress(f if same else f / 2)) if progress else None
     pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm, progress=pp, mode=mode)
     probe = pump if same else optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, probe_wl, nharm,
@@ -51,7 +62,7 @@ def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None,
 class Sim:
     def __init__(self, grid, wl=400.0, n_air=3, sub_extra=300.0, sponge=250.0, effective_1d=False, cfl=0.8,
                  f32=True, optics='simple', probe_wl=None, nharm=121, optmaps=None, atten=1.0, progress=None,
-                 fluence=None):
+                 fluence=None, optlocal=False):
         """optics: 'simple' (Beer-Lambert + laterally averaged Born detection) or 'rcwa' (pump |E|^2 Im eps and
         probe E.E sensitivity from optic_RCWA_inspect, incl. moving interfaces). optmaps: precomputed
         (pump, probe) maps from optics_rcwa.optical_maps to share between the 3D and 1D runs.
@@ -79,7 +90,7 @@ class Sim:
             # fractions per row, RCWA per-row summaries
             self.optics = 'rcwa'
             if optmaps is None:
-                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm, progress, mode='1d')
+                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm, progress, mode='1d', local=optlocal)
             pump, probe = optmaps
             self.optmaps, self.absorbed_frac = optmaps, pump['qsum']
             nm1, ncell = len(grid.mats) + 1, ids.shape[1] * ids.shape[2]
@@ -122,7 +133,7 @@ class Sim:
         self.optics = optics
         if optics == 'rcwa':
             if optmaps is None:
-                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm, progress, mode='3d')
+                optmaps = rcwa_maps(ids, n_air, grid, wl, probe_wl, nharm, progress, mode='3d', local=optlocal)
             pump, probe = optmaps
             self.optmaps = optmaps
             q = pump['q'].astype(np.float64)

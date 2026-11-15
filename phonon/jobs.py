@@ -81,6 +81,13 @@ def pack_optics(optmaps, k_surf):
     }
 
 
+def _optx(s):
+    """Optics extras: local thin-film optics, laser spot (1/e^2 diameter, nm; 0 = uniform) and its centre offset
+    from the cell centre (nm)."""
+    return {'local': s.get('optMode') == 'local', 'spot': float(s.get('spot') or 0),
+            'off': (float(s.get('spotX') or 0), float(s.get('spotY') or 0))}
+
+
 def _cond(s):
     flu = s.get('fluence')
     return (float(s.get('pump', 400)), float(s.get('probe') or s.get('pump', 400)), float(s.get('tEnd', 800)),
@@ -88,19 +95,33 @@ def _cond(s):
             None if flu in (None, '') else float(flu))
 
 
-def _structure(F, g, cond, q, w0, w1, label):
+def _structure(F, g, cond, q, w0, w1, label, ox=None):
     """Optics and the 1D run of one structure. 1D only: light optics (row summaries, no 3D arrays) and no 3D model;
     with 3D: full optical maps and the 3D model (returned for the 3D run). Returns (optics, r1, sim3 or None)."""
     pump, probe, tEnd, atten, nharm, dims, _, flu = cond
-    prog = lambda f: q.put(('progress', w0 + (w1 - w0) * f, f'RCWA 광학 맵{label}'))
+    ox = ox or {'local': False, 'spot': 0.0, 'off': (0.0, 0.0)}
+    prog = lambda f: q.put(('progress', w0 + (w1 - w0) * f, f'{"국소 박막 광학" if ox["local"] else "RCWA 광학 맵"}{label}'))
     sim3 = None
+    if ox['spot']:
+        # Gaussian pump / probe on the cell (periodic: the spot repeats every cell): 3D maps, weighted
+        from . import supercell as S
+        from .optics_local import summarize
+        maps = S.super_maps(S.unit_maps(g, pump, probe, nharm, prog, ox['local']), None, 1, g, ox['spot'], ox['off'])
+        if dims == '3d':
+            sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', optmaps=maps, atten=atten, fluence=flu)
+        ip = S.padded(g)
+        sm = tuple(summarize(m, ip, len(g.mats)) for m in maps) if maps[0] is not maps[1] else (summarize(maps[0], ip, len(g.mats)),) * 2
+        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', effective_1d=True, optmaps=sm, atten=atten, fluence=flu)
+        opt = pack_optics(maps, s1.k_surf)
+        opt.update(fluence=flu, dTpeak=(sim3 or s1).dTpeak, dTmean=(sim3 or s1).dTmean, local=ox['local'], spot=ox['spot'])
+        return opt, s1, sim3
     if dims == '3d':
-        sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, atten=atten, progress=prog, fluence=flu)
+        sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, atten=atten, progress=prog, fluence=flu, optlocal=ox['local'])
         s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', effective_1d=True, optmaps=sim3.optmaps, atten=atten, fluence=flu)
     else:
-        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, effective_1d=True, atten=atten, progress=prog, fluence=flu)
+        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, effective_1d=True, atten=atten, progress=prog, fluence=flu, optlocal=ox['local'])
     opt = pack_optics(s1.optmaps, s1.k_surf)
-    opt['fluence'], opt['dTpeak'], opt['dTmean'] = flu, (sim3 or s1).dTpeak, (sim3 or s1).dTmean
+    opt['fluence'], opt['dTpeak'], opt['dTmean'], opt['local'] = flu, (sim3 or s1).dTpeak, (sim3 or s1).dTmean, ox['local']
     return opt, s1, sim3
 
 
@@ -118,7 +139,7 @@ def worker(req, q):
         if req['kind'] == 'optics':
             cond = cond[:5] + ('1d',) + cond[6:]
         w_opt = 0.15 if dims == '3d' else 0.9
-        opt, s1, sim3 = _structure(F, g, cond, q, 0.0, w_opt, '')
+        opt, s1, sim3 = _structure(F, g, cond, q, 0.0, w_opt, '', _optx(req.get('settings') or {}))
         if req['kind'] == 'optics':
             q.put(('done', {'optics': opt}))
             return
@@ -160,7 +181,7 @@ def worker_pair(req, q):
     w = 0.12 if dims == '3d' else 0.9
     out, s1s, sims = {}, [], []
     for i, (g, tag, lab) in enumerate(((gA, 'A', ' (정상)'), (gB, 'B', ' (결함)'))):
-        opt, s1, sim3 = _structure(F, g, cond, q, w * i / 2, w * (i + 1) / 2, lab)
+        opt, s1, sim3 = _structure(F, g, cond, q, w * i / 2, w * (i + 1) / 2, lab, _optx(req.get('settings') or {}))
         out['opt' + tag] = opt
         s1s.append(s1)
         sims.append(sim3)
@@ -201,8 +222,9 @@ def worker_super(req, q):
         N = max(1, int(st.get('N', 5)))
         spot, off = float(st.get('spot') or 0), (float(st.get('offX') or 0), float(st.get('offY') or 0))
         prog = lambda a, b, msg: (lambda f: q.put(('progress', a + (b - a) * f, msg)))
-        mA = S.unit_maps(gA, pump, probe, nharm, prog(0.0, 0.05, 'RCWA 광학 맵 (정상 단위셀)'))
-        mB = S.unit_maps(gB, pump, probe, nharm, prog(0.05, 0.10, 'RCWA 광학 맵 (결함 단위셀)'))
+        loc = st.get('optMode') == 'local'
+        mA = S.unit_maps(gA, pump, probe, nharm, prog(0.0, 0.05, '광학 맵 (정상 단위셀)'), loc)
+        mB = S.unit_maps(gB, pump, probe, nharm, prog(0.05, 0.10, '광학 맵 (결함 단위셀)'), loc)
         q.put(('progress', 0.10, f'슈퍼셀 {N} × {N} 만드는 중'))
         sgA, sgB = S.grids(gA, gB, N)
         oA, oB = S.super_maps(mA, None, N, gA, spot, off), S.super_maps(mA, mB, N, gA, spot, off)

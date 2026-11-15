@@ -27,8 +27,8 @@ def padded(g):
     return np.concatenate([np.zeros((N_AIR,) + ids.shape[1:], ids.dtype), ids, np.repeat(ids[-1:], nsub, axis=0)])
 
 
-def unit_maps(g, pump_wl, probe_wl, nharm, progress=None):
-    return F.rcwa_maps(padded(g), N_AIR, g, pump_wl, probe_wl, nharm, progress, mode='3d')
+def unit_maps(g, pump_wl, probe_wl, nharm, progress=None, local=False):
+    return F.rcwa_maps(padded(g), N_AIR, g, pump_wl, probe_wl, nharm, progress, mode='3d', local=local)
 
 
 def merge_mats(gA, gB):
