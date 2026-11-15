@@ -9,7 +9,7 @@
 //     only when the supercell is wider than the spot (else the spot and the defect repeat every L = N * cell).
 import { h, hashOf } from '/optic/web/core/util.js';
 import { lineChart, SERIES } from '/optic/web/ui/plot.js';
-import { pairOf, verdict, metrics, grade, chip } from './compareViews.js';
+import { pairOf, verdict, metrics, grade, chip, judgeOpts } from './compareViews.js';
 import { animView } from './calcViews.js';
 import { calcOf, defOf, defectDef, hasDefect, resultKey, speed } from './settings.js';
 import { estimates, grids, precheck, matsCfg } from './stageCalc.js';
@@ -91,14 +91,16 @@ function analysis(app) {
   if (arrOpt != null) row('광학: 정적 반사율 변화 (배열 결과 × 점 안 몫)', arrOpt * sh, I.noiseR, '광학은 슈퍼셀을 따로 풀지 않음 (선형 추정)');
   if (arrAc != null) row(`음향 추정: 배열(3단계 ${arrDim}) × 점 안 몫`, arrAc * sh, I.noiseA, `배열 ${arrAc.toPrecision(3)}% × ${(100 * sh).toPrecision(2)}%`);
   if (r) {
-    const m = metrics(null, null, r.r3A, r.r3B);
+    const jo = judgeOpts(app, p?.A || { grid: app.cell?.ref }, p?.B || (app.cell?.def && { grid: app.cell.def }));
+    const m = metrics(null, null, r.r3A, r.r3B, jo);
+    out.jo = jo;
     out.mSuper = m;
-    if (r.direct) row(`음향 슈퍼셀 ${r.N} × ${r.N}, 점 직접 (${r.spot} nm)`, m.ac, I.noiseA, `가장 큰 차이 ${m.tWin[0].toFixed(0)}–${m.tWin[1].toFixed(0)} ps · 점과 결함이 L = ${r.info.L[0].toFixed(0)} nm마다 반복`);
+    if (r.direct) row(`음향 슈퍼셀 ${r.N} × ${r.N}, 점 직접 (${r.spot} nm)`, m.ac, I.noiseA, `판정 구간 ${m.tWin[0].toFixed(0)}–${m.tWin[1].toFixed(0)} ps · 점과 결함이 L = ${r.info.L[0].toFixed(0)} nm마다 반복`);
     else {
       out.per = m.ac * r.N * r.N;
       out.corr = arrAc && arr?.m3 ? out.per / arrAc : null;
       row(`음향 슈퍼셀 ${r.N} × ${r.N}: 콘택 하나 강도 × 점 안 몫`, out.per * sh, I.noiseA,
-        `슈퍼셀 차이 ${m.ac.toPrecision(3)}% × ${r.N * r.N} = 콘택 하나 강도 ${out.per.toPrecision(3)}%${out.corr ? ` (배열 3D 대비 ×${out.corr.toFixed(3)})` : ''}`);
+        `판정 구간 ${m.tWin[0].toFixed(0)}–${m.tWin[1].toFixed(0)} ps · 슈퍼셀 차이 ${m.ac.toPrecision(3)}% × ${r.N * r.N} = 콘택 하나 강도 ${out.per.toPrecision(3)}%${out.corr ? ` (배열 3D 대비 ×${out.corr.toFixed(3)})` : ''}`);
     }
   }
   return out;
@@ -188,7 +190,7 @@ function verdictView(app) {
           h('td', { style: 'padding:6px' }, x.g ? chip(x.g) : '—'),
           h('td', { class: 'small muted', style: 'padding:6px' }, x.note)))),
     a.corr ? h('div', { class: 'small', style: 'margin-top:10px' }, `결함끼리의 상호작용: 슈퍼셀에서 구한 콘택 하나 강도가 배열 결과의 ${a.corr.toFixed(3)}배입니다 (1이면 결함끼리 서로 영향 없음 — 그러면 단일 콘택은 배열 × 몫으로 충분).`) : null,
-    h('div', { class: 'small muted', style: 'margin-top:8px' }, '신호는 같은 점으로 잰 정상 신호 최대값 대비 %입니다. 판정 기준(잡음)은 3단계 값을 씁니다.'));
+    h('div', { class: 'small muted', style: 'margin-top:8px' }, `판정 구간: ${(a.jo || judgeOpts(app, a.p?.A || { grid: app.cell?.ref }, a.p?.B)).txt} · % 기준: ${(a.jo || judgeOpts(app, a.p?.A || { grid: app.cell?.ref }, a.p?.B)).normTxt} (같은 점으로 잰 정상 신호). 판정 구간 · 기준 · 잡음은 3단계 "판정 기준"에서 바꿉니다. 배열 × 몫 추정 줄은 3단계 판정값(같은 구간 · 기준)에서 나옵니다.`));
 }
 
 function signalView(app) {
@@ -205,7 +207,9 @@ function signalView(app) {
   return h('div', {},
     dlButton('CSV: 신호', '슈퍼셀 정상 신호와 결함 − 정상 (× N²)', () => download(`${fileBase(app)}_슈퍼셀${r.N}x${r.N}_신호.csv`, csvColumns(ser.map(s => [`${s.name}`, s.ys]).reduce((c, x, i) => [...c, [`${ser[i].name} 시간 (ps)`, ser[i].xs], x], [])))),
     h('div', { class: 'small muted', style: 'margin:6px 0' }, r.direct ? `슈퍼셀 ${r.N} × ${r.N}에 지름 ${r.spot} nm 점을 직접 넣은 결과.` : `빨간 선이 초록 점선(배열 결과)과 겹치면 결함끼리 영향이 없다는 뜻입니다. 차이가 나면 그만큼 이웃 결함의 영향(다중 산란)이 있습니다.`),
-    lineChart(ser, { height: 300, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (음파 성분)', legend: true }));
+    lineChart(ser, { height: 300, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (음파 성분)', legend: true,
+      xband: (() => { const m = metrics(null, null, A, B, judgeOpts(app, p?.A || { grid: app.cell?.ref }, p?.B)); return { x0: m.tWin[0], x1: m.tWin[1], color: 'rgba(150,90,220,.14)' }; })() }),
+    h('div', { class: 'small muted' }, '보라색 띠 = 판정 구간.'));
 }
 
 function animTab(app) {

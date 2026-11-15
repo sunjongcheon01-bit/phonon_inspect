@@ -11,7 +11,7 @@ import { acKey, missingMats } from './stageCell.js';
 import { voxFile } from './voxel.js';
 import { runJob, pollJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
 import { calcOf, defOf, setCalc, setDef, defectDef, hasDefect, resultKey, speed } from './settings.js';
-import { pairOf, metrics, verdict } from './compareViews.js';
+import { pairOf, metrics, verdict, judgeOpts, echoChoices } from './compareViews.js';
 
 export function matsCfg(app) {
   const c = app.cell, out = {};
@@ -176,7 +176,8 @@ async function runSweep(app) {
       const res = await runJob({ kind: 'pair', vox: voxFile(g.ref, 'ref'), vox2: voxFile(g.def, 'def'), mats: matsCfg(app), settings, meta: { stage: 'sweep', label: `스윕 ${msg}` } },
         { job, onProgress: f => app.tray.progress((i + f) / vals.length, msg) });
       if (!res) break;
-      rows.push({ v, ...metrics(res.optA, res.optB, decodeRun(res.r1A), decodeRun(res.r1B)) });
+      const jo = judgeOpts(app, { grid: g.ref, optics: decodeOptics(res.optA) }, { grid: g.def, optics: decodeOptics(res.optB) });
+      rows.push({ v, ...metrics(res.optA, res.optB, decodeRun(res.r1A), decodeRun(res.r1B), jo) });
       app.renderStage();
     }
     app.tray.done(job.cancelled ? `스윕 중지 · ${rows.length}개 완료` : `스윕 완료 · ${rows.length}개`);
@@ -244,6 +245,27 @@ function convView(app) {
       ...V.rows.map(x => h('tr', {}, td(x.n), td(`${(100 * x.R).toFixed(2)}%`), td(`${(100 * x.A).toFixed(2)}%`), td(x.dT == null ? '—' : x.dT.toPrecision(3) + ' K'),
         td(x === last ? '기준' : `R ${pct(x.R, last.R)}, ΔT ${x.dT && last.dT ? pct(x.dT, last.dT) : '—'}`)))),
     h('div', { class: 'small muted' }, `${V.which === 'def' ? '결함' : '정상'} 구조. 차수를 늘려도 값이 1% 안쪽으로 변하면 충분합니다.${V.key !== hashOf([resultKey(app, V.which), V.which]) ? ' (이전 설정의 결과)' : ''}`));
+}
+
+// verdict time window and normalisation (stage 3 settings, used by stages 3 and 4)
+function judgeControls(app, dnum, busy) {
+  const I = defOf(app.P), R = app.res3s || {};
+  const ch = echoChoices(app, R.ref || (app.cell?.ref && { grid: app.cell.ref }), R.def || (app.cell?.def && { grid: app.cell.def }));
+  const set = (k, v) => { setDef(app, k, v); };
+  return h('div', {},
+    h('div', { class: 'field' }, h('label', { title: '음향 판정에 쓸 차이 신호의 시간 구간. 고른 구간은 측정 신호 그래프에 보라색 점선으로 표시됩니다' }, '판정 시간 구간'),
+      h('select', { disabled: busy, onchange: e => set('winMode', e.target.value) },
+        ...[['auto', '자동: 차이가 가장 큰 40 ps'], ['echo', '예상 메아리에 맞추기'], ['manual', '직접 정하기']].map(([k, l]) => h('option', { value: k, selected: I.winMode === k }, l)))),
+    I.winMode === 'manual' ? h('div', { class: 'pair' }, dnum('winT0', '시작 (ps)', 10, '판정 구간 시작', 0), dnum('winT1', '끝 (ps)', 10, '판정 구간 끝', 0)) : null,
+    I.winMode === 'echo' ? h('div', { class: 'pair' },
+      h('div', { class: 'field' }, h('label', { title: '층별 평균 음속으로 계산한 예상 메아리 도착 (측정 신호의 점선과 같음). 결함 쪽 메아리는 결함 구조를 계산해야 나옵니다' }, '메아리'),
+        h('select', { disabled: busy, onchange: e => set('echoKey', e.target.value) },
+          ...(ch.length ? ch.map(x => h('option', { value: x.key, selected: I.echoKey === x.key }, x.label)) : [h('option', {}, '계산 후 고를 수 있음')]))),
+      dnum('echoHalf', '± 폭 (ps)', 5, '메아리 도착 시각 앞뒤로 이만큼', 1)) : null,
+    h('div', { class: 'field' }, h('label', { title: '결함 신호를 무엇으로 나눠 %로 만들지. 처음 표면 신호는 구조에 따라 크기가 크게 달라, 메아리끼리 비교하려면 "처음 N ps 빼고"가 공정합니다' }, '% 기준 (정상 신호 최대)'),
+      h('select', { disabled: busy, onchange: e => set('norm', e.target.value) },
+        ...[['all', '전체 (처음 표면 신호 포함)'], ['skip', '처음 N ps 빼고 (메아리 크기 기준)']].map(([k, l]) => h('option', { value: k, selected: I.norm === k }, l)))),
+    I.norm === 'skip' ? dnum('normSkip', 'N (ps)', 10, '이 시간 이후의 정상 신호 최대로 나눕니다', 0) : null);
 }
 
 export function status(app) {
@@ -344,6 +366,7 @@ function renderLeft(app) {
     d && !d.error ? h('div', { class: 'pair' },
       dnum('noiseR', '반사율 반복성 (%)', 0.05, '정적 반사율 측정의 반복 정밀도. 이보다 3배 이상 크면 "보임"'),
       dnum('noiseA', '음향 잡음 (%)', 0.5, '측정 신호 잡음을 정상 신호 최대값에 대한 %로. 이보다 3배 이상 크면 "보임"')) : null,
+    d && !d.error ? judgeControls(app, dnum, busy) : null,
     h('h3', {}, '계산'),
     h('div', { style: 'display:grid;gap:6px' },
       h('button', { disabled: busy, onclick: () => runCalc(app, 'optics') }, `빛 흡수 · 측정 감도만 (RCWA)${hasDefect(app) ? ` — ${whichOf(app) === 'def' ? '결함' : '정상'} 구조` : ''}`),

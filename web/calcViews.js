@@ -7,7 +7,7 @@ import { framed, hline, polyline, chartOverlay, fkSplit } from './axes.js';
 import { depthModel } from './depthmodel.js';
 import { download, csvColumns, csvMatrix, dlButton, fileBase, mapGIF } from './export.js';
 import { hasDefect, resultKey } from './settings.js';
-import { verdictView, scatterEta, scatterAnim, sweepView } from './compareViews.js';
+import { verdictView, scatterEta, scatterAnim, sweepView, metrics, judgeOpts } from './compareViews.js';
 
 const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)']];
 const CMP_TABS = [['verdict', '판정'], ['scat', '결함 산란파 (깊이 × 시간)'], ['scatAnim', '결함 산란파 애니메이션'], ['sweep', '스윕']];
@@ -475,7 +475,13 @@ function drView(app, r) {
   const s1 = ser(raw ? 'dR' : 'dRac'), s2 = ser(raw ? 'us' : 'usac');
   const ch1 = chartOverlay(lineChart(s1, { height: 260, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (상대)', legend: true, yRange: zoomRange(s1, skip), xband: band }), { x0, x1, vlines, topAxis: top });
   const ch2 = chartOverlay(lineChart(s2, { height: 200, xlabel: '시간 (ps)', ylabel: '표면 움직임 (pm)', legend: true, yRange: zoomRange(s2, skip) }), { x0, x1, vlines });
-  const chD = dser.length ? chartOverlay(lineChart(dser, { height: 220, xlabel: '시간 (ps)', ylabel: '결함 − 정상 ΔR/R', legend: true, yRange: zoomRange(dser, skip), xband: band }), { x0, x1, vlines }) : null;
+  // the verdict's time window (stage-3 "판정 기준"), on the difference chart
+  let jv = [];
+  if (diffs.length) {
+    const [A0, B0] = diffs[diffs.length - 1], m = metrics(null, null, A0, B0, judgeOpts(app, RR.ref, RR.def));
+    jv = [{ x: m.tWin[0], label: '판정 구간', color: '#8a4fd8' }, { x: m.tWin[1], label: '', color: '#8a4fd8' }];
+  }
+  const chD = dser.length ? chartOverlay(lineChart(dser, { height: 220, xlabel: '시간 (ps)', ylabel: '결함 − 정상 ΔR/R', legend: true, yRange: zoomRange(dser, skip), xband: band }), { x0, x1, vlines: [...vlines, ...jv] }) : null;
   const numIn = (val, set, ph) => h('input', { type: 'number', step: 10, min: 0, value: val ?? '', placeholder: ph, style: 'width:70px',
     onchange: e => { set(e.target.value === '' ? null : Math.max(0, +e.target.value)); renderCenter(app); } });
   const zoomBar = h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 6px' },

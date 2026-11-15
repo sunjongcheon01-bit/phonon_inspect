@@ -6,7 +6,7 @@ import { h } from '/optic/web/core/util.js';
 import { lineChart, drawImage, colorbar, SERIES } from '/optic/web/ui/plot.js';
 import { framed, polyline } from './axes.js';
 import { depthModel } from './depthmodel.js';
-import { animView, boundLines, marksBar } from './calcViews.js';
+import { animView, boundLines, marksBar, model } from './calcViews.js';
 import { defOf, calcOf, resultKey } from './settings.js';
 import { download, csvColumns, csvMatrix, dlButton, fileBase } from './export.js';
 
@@ -19,30 +19,66 @@ export function pairOf(app) {
   return { A: R.ref, B: R.def, pair: R.pair || null, fresh: R.ref.key === resultKey(app, 'ref') && R.def.key === resultKey(app, 'def') };
 }
 
-export function metrics(optA, optB, A, B, win = 40) {
+// Verdict numbers. opt: { win: [t0, t1] (ps) or null = automatic (the `auto` ps with the largest difference),
+// skip: the reference peak is taken after this time (ps; 0 = whole record, incl. the surface spike), k: factor on
+// the difference (N^2 for a supercell) }. ac = max |B - A| in the window * k / reference peak, in %.
+export function metrics(optA, optB, A, B, opt = {}) {
+  const { win = null, skip = 0, k = 1, auto = 40 } = typeof opt === 'number' ? { auto: opt } : opt;
   const out = { dR: optA && optB ? Math.abs(optB.R / optA.R - 1) * 100 : null };
   if (A && B) {
-    const n = Math.min(A.dRac.length, B.dRac.length), dt = A.t[1] - A.t[0], w = Math.max(1, Math.round(win / dt));
-    let pk = 0; for (let i = 0; i < n; i++) pk = Math.max(pk, Math.abs(A.dRac[i]));
-    const d = new Float32Array(n); for (let i = 0; i < n; i++) d[i] = B.dRac[i] - A.dRac[i];
-    let best = 0, bi = 0, acc = 0;
-    for (let i = 0; i < n; i++) { acc += d[i] * d[i]; if (i >= w) acc -= d[i - w] * d[i - w]; if (i >= w - 1 && acc > best) { best = acc; bi = i - w + 1; } }
-    let dmax = 0, ti = 0; for (let i = bi; i < Math.min(n, bi + w); i++) if (Math.abs(d[i]) > dmax) { dmax = Math.abs(d[i]); ti = i; }
-    out.ac = pk ? dmax / pk * 100 : 0;              // peak |difference| in the best window, % of the reference peak
-    out.tWin = [A.t[bi], A.t[Math.min(n - 1, bi + w - 1)]];
+    const n = Math.min(A.dRac.length, B.dRac.length), dt = A.t[1] - A.t[0];
+    let pk = 0; for (let i = 0; i < n; i++) if (A.t[i] >= skip) pk = Math.max(pk, Math.abs(A.dRac[i]));
+    const d = new Float32Array(n); for (let i = 0; i < n; i++) d[i] = (B.dRac[i] - A.dRac[i]) * k;
+    let i0, i1;
+    if (win) {
+      i0 = 0; while (i0 < n - 1 && A.t[i0] < win[0]) i0++;
+      i1 = i0; while (i1 < n - 1 && A.t[i1 + 1] <= win[1]) i1++;
+    } else {
+      const w = Math.max(1, Math.round(auto / dt));
+      let best = 0, bi = 0, acc = 0;
+      for (let i = 0; i < n; i++) { acc += d[i] * d[i]; if (i >= w) acc -= d[i - w] * d[i - w]; if (i >= w - 1 && acc > best) { best = acc; bi = i - w + 1; } }
+      i0 = bi; i1 = Math.min(n - 1, bi + w - 1);
+    }
+    let dmax = 0, ti = i0; for (let i = i0; i <= i1; i++) if (Math.abs(d[i]) > dmax) { dmax = Math.abs(d[i]); ti = i; }
+    out.ac = pk ? dmax / pk * 100 : 0;
+    out.tWin = [A.t[i0], A.t[i1]];
     out.tMax = A.t[ti];
+    out.inRange = !win || (win[0] < A.t[n - 1] && win[1] > A.t[0]);
   }
   return out;
+}
+
+// echoes offered for the 'echo' window: expected arrivals in the reference and the defect structure
+export function echoChoices(app, ref, def) {
+  const out = [];
+  for (const [tag, r, nm] of [['ref', ref, '정상'], ['def', def, '결함']]) {
+    if (!r?.grid) continue;
+    model(app, r).echoes.forEach((e, i) => out.push({ key: `${tag}:${i}`, t: e.t, label: `${nm}: ${e.label.startsWith('홀 바닥') ? '홀 바닥' : e.label} 메아리 (${e.t.toFixed(0)} ps)` }));
+  }
+  return out;
+}
+// the verdict options from the settings: { win, skip, txt }
+export function judgeOpts(app, ref, def) {
+  const I = defOf(app.P), skip = I.norm === 'skip' ? I.normSkip : 0;
+  const normTxt = skip ? `처음 ${skip} ps를 뺀 정상 신호 최대 대비` : '정상 신호 전체 최대 대비';
+  if (I.winMode === 'manual') return { win: [I.winT0, I.winT1], skip, txt: `직접 정한 구간 ${I.winT0}–${I.winT1} ps`, normTxt };
+  if (I.winMode === 'echo') {
+    const e = echoChoices(app, ref, def).find(x => x.key === I.echoKey);
+    if (e) return { win: [e.t - I.echoHalf, e.t + I.echoHalf], skip, txt: `${e.label} ± ${I.echoHalf} ps`, normTxt };
+    return { win: null, skip, txt: '자동 (고른 메아리가 없어 자동 구간)', normTxt };
+  }
+  return { win: null, skip, txt: '자동 (차이가 가장 큰 40 ps)', normTxt };
 }
 export const grade = (val, noise) => (val == null ? null : val >= 3 * noise ? ['보임', 'ok'] : val >= noise ? ['경계', 'warn'] : ['안 보임', 'bad']);
 export function verdict(app, p) {
   const I = defOf(app.P), rows = [];
-  const m1 = metrics(p.A.optics, p.B.optics, p.A.r1, p.B.r1), m3 = p.A.r3 && p.B.r3 ? metrics(p.A.optics, p.B.optics, p.A.r3, p.B.r3) : null;
+  const jo = judgeOpts(app, p.A, p.B);
+  const m1 = metrics(p.A.optics, p.B.optics, p.A.r1, p.B.r1, jo), m3 = p.A.r3 && p.B.r3 ? metrics(p.A.optics, p.B.optics, p.A.r3, p.B.r3, jo) : null;
   const mk = (kind, name, val, noise, note) => { const g = grade(val, noise); rows.push({ kind, name, val, noise, note, g, ok: g?.[1] === 'ok' }); };
   mk('opt', '광학: 정적 반사율 변화 |R결함/R정상 − 1|', m1.dR, I.noiseR, `측정 레이저 ${calcOf(app.P).probe} nm, RCWA`);
-  mk('1d', '음향 1D 층별 평균: 차이 신호 최대 ÷ 정상 신호 최대', m1.ac, I.noiseA, m1.tWin ? `가장 큰 차이 ${m1.tWin[0].toFixed(0)}–${m1.tWin[1].toFixed(0)} ps (최대 ${m1.tMax.toFixed(0)} ps)` : '');
-  if (m3) mk('3d', '음향 3D 실제 형상: 차이 신호 최대 ÷ 정상 신호 최대', m3.ac, I.noiseA, `가장 큰 차이 ${m3.tWin[0].toFixed(0)}–${m3.tWin[1].toFixed(0)} ps (최대 ${m3.tMax.toFixed(0)} ps)`);
-  return { rows, m1, m3 };
+  mk('1d', '음향 1D 층별 평균: 차이 신호 최대 ÷ 정상 신호 최대', m1.ac, I.noiseA, m1.tWin ? `판정 구간 ${m1.tWin[0].toFixed(0)}–${m1.tWin[1].toFixed(0)} ps (최대 ${m1.tMax.toFixed(0)} ps)${m1.inRange ? '' : ' — 계산 시간 밖'}` : '');
+  if (m3) mk('3d', '음향 3D 실제 형상: 차이 신호 최대 ÷ 정상 신호 최대', m3.ac, I.noiseA, `판정 구간 ${m3.tWin[0].toFixed(0)}–${m3.tWin[1].toFixed(0)} ps (최대 ${m3.tMax.toFixed(0)} ps)${m3.inRange ? '' : ' — 계산 시간 밖'}`);
+  return { rows, m1, m3, jo };
 }
 export const chip = g => h('span', { style: `display:inline-block;padding:2px 8px;border-radius:10px;font-weight:600;background:${g[1] === 'ok' ? 'var(--ok-bg,#d8f3e6)' : g[1] === 'warn' ? 'var(--warn-bg,#fdf0d5)' : 'var(--bad-bg,#fbe1e1)'};color:${g[1] === 'ok' ? 'var(--ok-ink,#11734b)' : g[1] === 'warn' ? 'var(--warn-ink,#8a5a00)' : 'var(--bad-ink,#a82424)'}` }, g[0]);
 const need = msg => h('div', { class: 'muted' }, msg);
@@ -52,6 +88,7 @@ export function verdictView(app) {
   const p = pairOf(app);
   if (!p) return need('정상과 결함을 함께 계산하면 판정이 나옵니다 — 왼쪽에서 결함을 정하고 1D 계산 (몇 초).');
   const v = verdict(app, p), desc = p.pair?.desc || '';
+  const jtxt = `판정 구간: ${v.jo.txt} · % 기준: ${v.jo.normTxt} (왼쪽 "판정 기준"에서 바꿈)`;
   return h('div', {}, staleNote(p),
     h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px' },
       h('span', { class: 'small muted' }, `배열 결함 (모든 홀이 같은 결함) · ${desc} · 정상 R ${(100 * p.A.optics.R).toFixed(2)}% · 결함 R ${(100 * p.B.optics.R).toFixed(2)}%`),
@@ -71,7 +108,7 @@ export function verdictView(app) {
         h('td', { style: 'padding:6px' }, x.g ? chip(x.g) : '—'),
         h('td', { class: 'small muted', style: 'padding:6px' }, x.note)))),
     h('div', { class: 'small muted', style: 'margin-top:10px' },
-      '판정: 신호가 잡음의 3배 이상이면 "보임", 1–3배면 "경계", 그보다 작으면 "안 보임". 잡음 수준은 왼쪽 판정 기준의 가정값입니다. 음향 신호의 절대 크기는 재료 계수(대략값)에 따르므로 정상 신호 대비 비율로 판정합니다. 1D는 홀 산란이 없어 3D보다 차이를 크게 보는 경향이 있습니다 — 최종 판단은 3D로 하세요. 이 판정은 모든 홀이 같은 결함인 경우(상한)이고, 콘택 하나만 결함인 경우는 4단계에서 봅니다.'));
+      jtxt + '. 판정: 신호가 잡음의 3배 이상이면 "보임", 1–3배면 "경계", 그보다 작으면 "안 보임". 잡음 수준은 왼쪽 판정 기준의 가정값입니다. 음향 신호의 절대 크기는 재료 계수(대략값)에 따르므로 정상 신호 대비 비율로 판정합니다. 1D는 홀 산란이 없어 3D보다 차이를 크게 보는 경향이 있습니다 — 최종 판단은 3D로 하세요. 이 판정은 모든 홀이 같은 결함인 경우(상한)이고, 콘택 하나만 결함인 경우는 4단계에서 봅니다.'));
 }
 
 export function scatterEta(app, redraw) {
