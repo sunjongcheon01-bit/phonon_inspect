@@ -371,7 +371,7 @@ function animControls(app, R, S, nf, u, redraw) {
 // 1D / 3D / both selector (only the 1D label when there is no 3D result)
 export function showSeg(has3d, show, set) {
   if (!has3d) return h('span', { class: 'small muted' }, '1D 층별 평균 (3D 결과 없음)');
-  return h('div', { class: 'seg' }, ...[['both', '1D + 3D'], ['1d', '1D 층별 평균'], ['3d', '3D 실제 형상']].map(([k, l]) =>
+  return h('div', { class: 'seg' }, ...[['3d', '3D 실제 형상'], ['1d', '1D 층별 평균'], ['both', '1D + 3D 겹쳐 보기']].map(([k, l]) =>
     h('button', { class: show === k ? 'on' : '', onclick: () => set(k) }, l)));
 }
 // Amplitude spectrum of x(t) inside the time gate [t0, t1] (ps). Tukey window: flat (weight 1) over the gate except a
@@ -404,11 +404,14 @@ function zoomRange(sers, skip) {
   const p = (hi - lo) * 0.08;
   return [lo - p, hi + p];
 }
+// a chart with a small title above it and room between charts (the legend chips sat right under the previous
+// chart's x-axis label)
+const titled = (title, el) => [h('div', { class: 'small', style: 'margin-top:18px;margin-bottom:2px;font-weight:600' }, title), el];
 function drView(app, r) {
   const u = app.ui, raw = !!u.drRaw;
   if (!r.r1) return h('div', { class: 'muted' }, 'FDTD 결과가 아직 없습니다');
   // which profiles to show: both, 1D only, 3D only (3D choices only once a 3D result exists)
-  u.drShow ??= 'both';
+  u.drShow ??= '3d';               // one model at a time by default (3D when there is one); 1D + 3D on request
   const show = r.r3 ? u.drShow : '1d';
   // normal + defect overlay (both computed in this stage): colours by structure, dashes for 1D
   const RR = app.res3s || {}, canCmp = !!(RR.ref?.r1 && RR.def?.r1), cmp = canCmp && (u.drCompare ??= true);
@@ -510,8 +513,9 @@ function drView(app, r) {
     cmpNote ? h('div', { class: 'note', style: 'margin-bottom:6px' }, cmpNote) : null,
     zoomBar,
     u.drZoom ? h('div', { class: 'small muted', style: 'margin-bottom:4px' }, `확대 중: 처음 ${u.drSkip} ps는 세로 범위에서 뺐습니다 (첫 표면 신호는 그래프 위아래로 잘림). 옅은 색 띠 = 주파수로 바꾼 구간.`) : null,
-    ch1, chD, ch2,
-    h('div', { class: 'small', style: 'margin-top:6px' }, `주파수 성분 — ${gateTxt} 구간만 변환 (Tukey 창: 구간 대부분은 그대로, 양 끝 10%씩만 부드럽게 줄임). 모든 곡선이 같은 눈금이라 크기를 서로 비교할 수 있습니다${diffs.length ? '; 빨간 선 = 결함 − 정상 신호의 주파수 성분' : ''}.`),
+    ...titled('측정 신호 — 반사율 변화 ΔR/R', ch1), ...(chD ? titled('결함 − 정상 (차이 신호)', chD) : []), ...titled('표면 움직임', ch2),
+    h('div', { class: 'small', style: 'margin-top:18px;font-weight:600' }, '주파수 성분'),
+    h('div', { class: 'small', style: 'margin-top:2px' }, `주파수 성분 — ${gateTxt} 구간만 변환 (Tukey 창: 구간 대부분은 그대로, 양 끝 10%씩만 부드럽게 줄임). 모든 곡선이 같은 눈금이라 크기를 서로 비교할 수 있습니다${diffs.length ? '; 빨간 선 = 결함 − 정상 신호의 주파수 성분' : ''}.`),
     lineChart(sp, { height: 200, xlabel: '주파수 (GHz)', ylabel: `주파수 성분 (${gateTxt}, 공통 눈금)`, zeroFloor: true, legend: true }),
     h('div', { class: 'small muted' }, `측정 신호 = 측정 레이저가 본 반사율 변화. 절대 크기는 재료 계수(대략값) 때문에 참고용이고, 모양과 시간(메아리 도착 시각)이 의미 있습니다. 깊이 눈금과 점선은 층별 평균 음속 기준이며 첫 메아리에만 맞습니다 (두 번 왕복한 메아리는 두 배 깊게 읽힘, 3D의 횡파 성분은 더 느림). 음원 깊이 ${dm.zs.toFixed(0)} nm (발생 레이저 흡수 최대). 주파수 그래프의 좁은 봉우리는 투명한 막의 브릴루앙 진동(f = 2nv/λ)이나 막 공진입니다.`));
 }

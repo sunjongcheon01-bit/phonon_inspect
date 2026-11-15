@@ -60,7 +60,8 @@ export function chartOverlay(wrap, { x0, x1, vlines = [], topAxis = null }) {
   wrap.style.position = 'relative';
   const svg = sv('svg', { style: 'position:absolute;left:0;pointer-events:none;overflow:visible' });
   wrap.append(svg);
-  if (topAxis) wrap.style.paddingTop = '30px';
+  // room for the top axis right above the plot (below the legend chips, which lineChart puts first)
+  if (topAxis) cv.before(Object.assign(document.createElement('div'), { style: 'height:30px' }));
   const draw = () => {
     const w = cv.clientWidth, H = cv.clientHeight, top = cv.offsetTop;
     if (!w) return;
