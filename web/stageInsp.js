@@ -5,7 +5,7 @@
 // coupling), and shows what the supercell computation would cost.
 import { h } from '/optic/web/core/util.js';
 import { pairOf, verdict, grade, chip } from './compareViews.js';
-import { defOf } from './settings.js';
+import { defOf, speed } from './settings.js';
 import { estimates } from './stageCalc.js';
 
 const singleOf = P => { const s = (P.phonon.single ??= {}); if (s.spot === undefined) s.spot = 2000; if (s.tiles === undefined) s.tiles = 5; return s; };
@@ -89,7 +89,7 @@ function renderCenter(app) {
     if (est) {
       const n2 = S.tiles * S.tiles;
       body.push(h('h3', {}, `슈퍼셀 ${S.tiles} × ${S.tiles} 계산 비용 (다음 단계, 정상 · 결함 함께)`),
-        h('div', { class: 'small' }, `3D: 약 ${dur(est.t3 / (est.pair ? 1 : 2.6) * 2.6 * n2)}, 메모리 약 ${bytes(est.mem3 / (est.pair ? 2 : 1) * 2 * n2)} (단위셀의 ${n2}배). 1D 층별 평균은 가운데 결함이 평균에 1/${n2}로 묻혀 의미가 없어, 단일 콘택은 3D로만 봅니다.`),
+        h('div', { class: 'small' }, `3D: 약 ${dur(est.t3 / (est.pair ? 1 : speed(app).pair) * speed(app).pair * n2)}, 메모리 약 ${bytes(est.mem3 / (est.pair ? 2 : 1) * 2 * n2)} (단위셀의 ${n2}배). 1D 층별 평균은 가운데 결함이 평균에 1/${n2}로 묻혀 의미가 없어, 단일 콘택은 3D로만 봅니다.`),
         h('div', { class: 'small muted', style: 'margin-top:4px' }, '다음 단계에서 줄이는 방법: 결함 아래 깊이만 계산 (깊이 자르기), 빠른 계산 커널, 광학은 단위셀 결과를 이어 붙여 재사용.'));
     }
   }

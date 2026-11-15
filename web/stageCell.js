@@ -4,6 +4,7 @@
 import { h } from '/optic/web/core/util.js';
 import { thinFilms } from './voxel.js';
 import { framed, hline } from './axes.js';
+import { speed } from './settings.js';
 
 const PROPS = [['rho', 'ρ (kg/m³)', 1], ['vL', 'vL (m/s)', 1], ['vT', 'vT (m/s)', 1], ['alpha100', 'α₁₀₀ (1/m)', 1e4], ['gamma', '3Bβ (Pa/K)', 1e5]];
 const hex = s => [1, 3, 5].map(i => parseInt((s || '#999999').slice(i, i + 2), 16));
@@ -47,7 +48,7 @@ function estimate(app) {
   const cells = g.nx * g.ny * (g.nz + Math.round(300 / g.hz) + 3);
   const t = 800e-12, steps3 = t / dt3;
   return { f1: vLmin / (10 * dz) / 1e9, f3: vTmin / (10 * Math.max(dx, dy, dz)) / 1e9, cells, steps3: Math.round(steps3),
-    sec3: cells * steps3 * 2.7e-7, steps1: Math.round(t / dt1) };
+    sec3: cells * steps3 * speed(app).cs, steps1: Math.round(t / dt1) };
 }
 const dur = s => (s < 90 ? `${s.toFixed(0)}초` : s < 5400 ? `${(s / 60).toFixed(0)}분` : `${(s / 3600).toFixed(1)}시간`);
 

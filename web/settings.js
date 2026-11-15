@@ -45,3 +45,7 @@ export const hasDefect = app => { const d = defectDef(app); return !!d && !d.err
 // Keys a result is checked against: structure + cell + materials + measuring condition (+ the defect for 'def').
 export const condKey = app => hashOf([app.cellKey, app.P.phonon.matKey, app.P.phonon.matEdit, { ...calcOf(app.P), framePs: null }]);
 export const resultKey = (app, which) => hashOf([condKey(app), which, which === 'def' ? defectDef(app)?.key ?? null : null]);
+
+// 3D FDTD cost on this server: seconds per cell and step, and the pair (reference + defect) factor. Compiled kernels
+// (numba, measured 2026-11-15: 4.3e-9 s, 8 cores) or numpy (2.7e-7 s).
+export const speed = app => (app.server?.caps?.includes('numba') ? { cs: 6e-9, pair: 2.2 } : { cs: 2.7e-7, pair: 2.6 });

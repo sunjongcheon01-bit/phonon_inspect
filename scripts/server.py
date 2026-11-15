@@ -44,6 +44,11 @@ def material_table():
     return rows
 
 
+def kernels_ok():
+    from phonon import kernels
+    return kernels.AVAILABLE
+
+
 def opt_map():
     try:
         from phonon.optics_rcwa import OPT_MAP
@@ -82,7 +87,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/api/info':
-            return self._json({'version': VERSION, 'caps': ['optics', 'run', 'slice', 'pair', 'jobs', 'light1d'], 'materials': material_table(), 'optMap': opt_map(),
+            return self._json({'version': VERSION, 'caps': ['optics', 'run', 'slice', 'pair', 'jobs', 'light1d'] + (['numba'] if kernels_ok() else []), 'materials': material_table(), 'optMap': opt_map(),
                                'optic': os.path.isdir(os.path.join(OPTIC, 'web', 'geom'))})
         if self.path == '/api/jobs':
             return self._json({'jobs': JOBS.list()})

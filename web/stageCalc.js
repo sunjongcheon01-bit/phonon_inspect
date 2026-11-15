@@ -10,7 +10,7 @@ import { renderCenter } from './calcViews.js';
 import { acKey, missingMats } from './stageCell.js';
 import { voxFile } from './voxel.js';
 import { runJob, pollJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
-import { calcOf, defOf, setCalc, setDef, defectDef, hasDefect, resultKey } from './settings.js';
+import { calcOf, defOf, setCalc, setDef, defectDef, hasDefect, resultKey, speed } from './settings.js';
 import { pairOf, metrics, verdict } from './compareViews.js';
 
 export function matsCfg(app) {
@@ -31,7 +31,8 @@ const dur = s => (s < 90 ? `${Math.max(1, s).toFixed(0)}초` : s < 5400 ? `${(s 
 const bytes = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixed(1)} GB`);
 
 // Rough cost of a run on this PC class (measured 2026-11): 1D = light optics per voxel row + a tiny FDTD; 3D = full
-// optical maps + the 3D FDTD (2.7e-7 s per cell-step, ~140 B per cell). A pair doubles memory and is ~2.6x the time.
+// optical maps + the 3D FDTD (settings.speed: compiled kernels or numpy per cell-step, ~140 B per cell). A pair
+// doubles memory and takes ~2.2-2.6x the time.
 export function estimates(app) {
   const g = app.cell?.ref;
   if (!g) return null;
@@ -42,7 +43,7 @@ export function estimates(app) {
   const vmax = Math.max(1000, ...Object.values(matsCfg(app)).map(m => (m.key && app.server?.materials[m.key]?.vL) || 0));
   const dt = 0.8 / (vmax * Math.sqrt(2 / (g.hx * 1e-9) ** 2 + 1 / (g.hz * 1e-9) ** 2));
   const steps = C.tEnd * 1e-12 / dt;
-  const t3 = cells * steps * 2.7e-7 * (pair ? 2.6 : 1) + 3 * t1;
+  const sp = speed(app), t3 = cells * steps * sp.cs * (pair ? sp.pair : 1) + 3 * t1;
   return { pair, t1, t3, mem3: cells * 140 * k, cells, steps, vox: g.nx * g.ny * g.nz };
 }
 const WARN_T = 1800, WARN_M = 6e9;

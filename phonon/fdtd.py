@@ -13,10 +13,12 @@ Absolute dR/R is not meaningful (gamma, dn/deta are placeholders); shapes and ti
 
 A 1D effective-medium run is the same solver on a 1 x 1 lateral grid with laterally averaged properties.
 """
+import os
 import time
 
 import numpy as np
 
+from . import kernels as KN
 from . import materials as M
 
 NM = 1e-9
@@ -202,6 +204,16 @@ class Sim:
         # E^2(z) with the laterally averaged index, z at cell centres measured from the top of the grid
         self.E2 = np.exp(2j * k0 * (np.cumsum(self.n_avg) - self.n_avg / 2) * self.dz)
         self.t = 0.0
+        # compiled 3D kernels (phonon/kernels.py) when numba is there; laterally averaged runs stay on numpy (cheap)
+        self._nb = KN.AVAILABLE and (self.nx > 1 or self.ny > 1) and os.environ.get('PHONON_NUMBA', '1') != '0'
+        if self._nb:
+            self.damp1 = np.ascontiguousarray(self.damp[:, 0, 0], dtype=np.float64)
+            self._rows = np.zeros(self.nz)
+            self._rec_nb = (self.optics == 'rcwa' and getattr(self, 'Dpe', None) is not None
+                            and self.Dpe.shape == sh and self.Dif.shape == sh)
+            if self._rec_nb:
+                self.dpe_re = np.ascontiguousarray(self.Dpe.real, dtype=dt_)
+                self.dif_re = np.ascontiguousarray(self.Dif.real * 1e9, dtype=dt_)
 
     # ---- finite differences ----
     @staticmethod
@@ -225,7 +237,24 @@ class Sim:
         o[1:] -= f[:-1]
         return o
 
+    def _step_nb(self):
+        dt, ix, iy, iz = self.dt, 1.0 / self.dx, 1.0 / self.dy, 1.0 / self.dz
+        KN.velocity(self.vx, self.vy, self.vz, self.uz, self.sxx, self.syy, self.szz, self.sxy, self.sxz, self.syz,
+                    self.bx, self.by, self.bz, self.damp1, dt, ix, iy, iz)
+        if self.visc:
+            e = self.el
+            extra = (e['sxx'], e['syy'], e['szz'], e['sxy'], e['sxz'], e['syz'], self.tau, self.txy, self.txz, self.tyz)
+        else:
+            s = self.sxx
+            extra = (s, s, s, s, s, s, s, s, s, s)
+        KN.stress(self.vx, self.vy, self.vz, self.sxx, self.syy, self.szz, self.sxy, self.sxz, self.syz, self.lam,
+                  self.l2m, self.mxy, self.mxz, self.myz, self.damp1, dt, ix, iy, iz, self.visc, *extra)
+        KN.damp_lateral(self.vx, self.vy, self.damp1, self.nz - self.nsp)
+        self.t += dt
+
     def step(self):
+        if self._nb:
+            return self._step_nb()
         dt, dx, dy, dz = self.dt, self.dx, self.dy, self.dz
         P, Mn, Zp, Zm = self._dxp, self._dxm, self._dzp, self._dzm
         lat = self.nx > 1 or self.ny > 1
@@ -284,6 +313,12 @@ class Sim:
         return self._dzm(self.uz) / self.dz                         # eta_zz at cell centres
 
     def _record(self, T, dR, us, etaz):
+        if self._nb and self._rec_nb:
+            dR.append(float(KN.record(self.uz, self.dpe_re, self.dif_re, 1.0 / self.dz, self._rows)))
+            us.append(float(self.uz[self.k_surf].mean()))
+            etaz.append(self._rows.astype(np.float32))
+            T.append(self.t * 1e12)
+            return
         eta = self.strain()
         if self.optics == 'rcwa':
             dR.append(float(np.real(np.sum(self.Dpe * eta) + np.sum(self.Dif * self.uz) * 1e9)))

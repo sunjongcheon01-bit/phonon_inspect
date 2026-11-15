@@ -134,8 +134,8 @@ python scripts/run_pair.py A.json B.json --model --h 5 --tag x      # 광학 모
   - 변수 `K`: 착지 쌍.
   - 변수 `U`: 미식각 막 수. `U=2`가 1쌍 미식각입니다.
   - 이 파일은 Studio에서도 그대로 열립니다.
-- 필요 환경: Node ≥ 22, Python 3 + numpy + matplotlib.
-- 계산 시간: 160 nm 셀, dx 5 nm, 깊이 약 2.5 µm에서 3D가 스텝당 약 0.12 s 걸립니다. 800 ps(약 2900스텝)면 약 6분입니다. 1D는 1초 이내입니다.
+- 필요 환경: Node ≥ 22, Python 3 + numpy + matplotlib. **numba를 권장합니다**(`pip install numba`): 3D 계산을 컴파일된 다중 코어 커널(`phonon/kernels.py`)로 돌립니다. 없으면 numpy로 돌고, `PHONON_NUMBA=0`으로 끌 수 있습니다.
+- 계산 시간 (8코어 PC, 2026-11-15): 3D는 칸 · 스텝당 numba 약 4.3×10⁻⁹ s, numpy 약 2.7×10⁻⁷ s(약 60배 차이)입니다. OP K=10 단위셀(53만 칸, 800 ps, 약 2900스텝)의 정상 + 결함 3D가 numpy 약 18분 → numba 약 30초입니다. 두 커널의 결과 차이는 10⁻⁶ 수준입니다(`tests/test_kernels.py`). 1D는 몇 초입니다.
 
 ## 한계 (v1)
 
