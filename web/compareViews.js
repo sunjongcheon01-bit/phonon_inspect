@@ -77,6 +77,12 @@ export function verdict(app, p) {
   const mk = (kind, name, val, noise, note) => { const g = grade(val, noise); rows.push({ kind, name, val, noise, note, g, ok: g?.[1] === 'ok' }); };
   mk('opt', '광학: 정적 반사율 변화 |R결함/R정상 − 1|', m1.dR, I.noiseR, `측정 레이저 ${calcOf(app.P).probe} nm, RCWA`);
   mk('1d', '음향 1D 층별 평균: 차이 신호 최대 ÷ 정상 신호 최대', m1.ac, I.noiseA, m1.tWin ? `판정 구간 ${m1.tWin[0].toFixed(0)}–${m1.tWin[1].toFixed(0)} ps (최대 ${m1.tMax.toFixed(0)} ps)${m1.inRange ? '' : ' — 계산 시간 밖'}` : '');
+  const HA = app.res3heat?.ref, HB = app.res3heat?.def;
+  if (HA && HB) {
+    let pk = 0, dmax = 0, ti = 0;
+    for (let i = 1; i < HA.dR.length; i++) { pk = Math.max(pk, Math.abs(HA.dR[i])); const d = Math.abs(HB.dR[i] - HA.dR[i]); if (d > dmax) { dmax = d; ti = i; } }
+    mk('heat', `열반사 (${HA.dims.toUpperCase()}): 차이 최대 ÷ 정상 최대`, pk ? 100 * dmax / pk : 0, I.noiseA, `${(HA.tEnd / 1000).toFixed(1)} ns까지, 최대 차이 ${HA.t[ti] < 1000 ? HA.t[ti].toFixed(0) + ' ps' : (HA.t[ti] / 1000).toFixed(2) + ' ns'} · 남은 열 ${(100 * HA.left[HA.left.length - 1]).toFixed(0)}% / ${(100 * HB.left[HB.left.length - 1]).toFixed(0)}%`);
+  }
   if (m3) mk('3d', '음향 3D 실제 형상: 차이 신호 최대 ÷ 정상 신호 최대', m3.ac, I.noiseA, `판정 구간 ${m3.tWin[0].toFixed(0)}–${m3.tWin[1].toFixed(0)} ps (최대 ${m3.tMax.toFixed(0)} ps)${m3.inRange ? '' : ' — 계산 시간 밖'}`);
   return { rows, m1, m3, jo };
 }

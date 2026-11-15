@@ -12,6 +12,7 @@ import { voxFile } from './voxel.js';
 import { runJob, pollJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
 import { calcOf, defOf, setCalc, setDef, defectDef, hasDefect, resultKey, speed } from './settings.js';
 import { pairOf, metrics, verdict, judgeOpts, echoChoices } from './compareViews.js';
+import { heatKey, decodeHeat } from './heatViews.js';
 
 export function matsCfg(app) {
   const c = app.cell, out = {};
@@ -147,6 +148,29 @@ export async function reattach(app, j) {
   return true;
 }
 
+// Heat after the pump (server job 'heat'): the normal structure and, with a defect, the defect structure too.
+async function runHeat(app, dims) {
+  const pair = hasDefect(app);
+  if (!await precheck(app, pair)) return;
+  await checkOrphans();
+  const C = calcOf(app.P), job = app.job = { cancelled: false }, label = `열 계산 ${dims.toUpperCase()}${pair ? ' (정상 · 결함)' : ''}`;
+  app.busy = 'heat'; app.renderStage();
+  app.tray.start(label);
+  const t0 = performance.now();
+  try {
+    const g = pair ? await grids(app) : { ref: app.cell.ref, def: null };
+    const keys = { ref: heatKey(app, 'ref'), def: heatKey(app, 'def') };
+    const res = await runJob({ kind: 'heat', vox: voxFile(g.ref, 'ref'), ...(pair ? { vox2: voxFile(g.def, 'def') } : {}), mats: matsCfg(app),
+      settings: { ...C, heatDims: dims }, meta: { stage: 'heat', label } }, { job, onProgress: (f, m) => app.tray.progress(f, m) });
+    if (res) {
+      app.res3heat = { ref: decodeHeat(res.heatA, g.ref, keys.ref), def: pair ? decodeHeat(res.heatB, g.def, keys.def) : null };
+      app.ui.calcTab = 'heat';
+      app.tray.done(`${label} 완료 · ${dur((performance.now() - t0) / 1000)}`);
+    } else app.tray.done('계산을 중지했습니다');
+  } catch (e) { app.tray.error('열 계산 오류: ' + e.message); console.error(e); }
+  app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
+}
+
 export function parseVals(s) {
   const out = [];
   for (const part of String(s).split(',')) {
@@ -276,7 +300,7 @@ export function status(app) {
   const p = pairOf(app);
   if (p && hasDefect(app)) {
     const v = verdict(app, p);
-    const best = v.rows.find(x => x.kind !== 'opt' && x.ok) ? '음향으로 보임' : v.rows.find(x => x.kind === 'opt' && x.ok) ? '광학으로 보임' : '안 보임';
+    const best = v.rows.find(x => (x.kind === '1d' || x.kind === '3d') && x.ok) ? '음향으로 보임' : v.rows.find(x => x.kind === 'heat' && x.ok) ? '열반사로 보임' : v.rows.find(x => x.kind === 'opt' && x.ok) ? '광학으로 보임' : '안 보임';
     return [p.fresh ? 'ok' : 'stale', `${p.fresh ? '' : '(이전 설정) '}배열 결함 ${best} · ${p.B.r3 ? '3D' : '1D'}`];
   }
   const r = app.res3s?.ref;
@@ -389,6 +413,14 @@ function renderLeft(app) {
       h('button', { disabled: busy, onclick: () => runCalc(app, 'optics') }, `빛 흡수 · 측정 감도만 (RCWA)${hasDefect(app) ? ` — ${whichOf(app) === 'def' ? '결함' : '정상'} 구조` : ''}`),
       btn1, btn3),
     stop, estEl,
+    h('h3', {}, '열 (확산 · 열반사)'),
+    h('div', { class: 'pair' },
+      cnum('heatEnd', '계산 시간 (ns)', 0.5, '열을 몇 ns까지 계산할지. 레이저 반복 주기(80 MHz면 12.5 ns) 동안 열이 얼마나 빠지는지 봅니다', 0.01),
+      cnum('rInt', '계면 열저항 (m²K/GW)', 1, '서로 다른 재료 사이 계면의 열저항 (Kapitza). 0이면 없음. 보통 1–20 (금속/유전체 ~5, 결함 · 박리 계면은 더 큼)', 0)),
+    h('div', { class: 'pair' },
+      h('button', { disabled: busy, onclick: () => runHeat(app, '1d') }, '열 계산 1D (빠름)'),
+      h('button', { disabled: busy, onclick: () => runHeat(app, '3d') }, '열 계산 3D')),
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, '흡수된 발생 레이저 에너지가 퍼지고 기판으로 빠져나가는 과정, 열반사 신호(온도로 바뀌는 반사율)를 계산합니다. 결함이 있으면 정상 · 결함을 함께 계산합니다. 결과는 가운데 "열" 탭.'),
     h('div', { class: 'small muted', style: 'margin-top:8px' },
       '1D 층별 평균: 각 깊이를 가로로 평균한 막으로 계산 (홀 산란 없음, 빠름). 3D 실제 형상: 복셀 구조 그대로 (홀 산란 포함). 3D는 1D 결과를 먼저 보여 주고 이어서 계산합니다. 결함이 있으면 정상과 결함을 같은 조건으로 함께 계산해, 결함 − 정상(결함 산란파)을 정확히 구합니다.'),
     d && !d.error ? h('h3', {}, '스윕 (1D)') : null,

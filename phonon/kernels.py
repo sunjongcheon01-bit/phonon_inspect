@@ -112,3 +112,134 @@ if AVAILABLE:
             acc[k] = a
             rows[k] = m / (nx * ny)
         return acc.sum()
+
+
+# ---- heat: approximate-factorisation backward Euler (phonon/heat.py) ----------------------------------------------
+# A T = [ (gx_i (T_i+1 - T_i) - gx_i-1 (T_i - T_i-1)) / hx + (same in y) / hy + (gz_k (T_k+1 - T_k) - gz_k-1 (...)) / hz_k ] / C
+# step: r = dt A T;  (I - dt Ax) u = r (x lines, periodic);  (I - dt Ay) w = u (y, periodic);  (I - dt Az) d = w (z);
+# T += d. Void cells (C = 0) stay at 0.
+def _tri(a, b, c, d, x, cp, dp, n):
+    cp[0] = c[0] / b[0]
+    dp[0] = d[0] / b[0]
+    for i in range(1, n):
+        m = b[i] - a[i] * cp[i - 1]
+        cp[i] = c[i] / m
+        dp[i] = (d[i] - a[i] * dp[i - 1]) / m
+    x[n - 1] = dp[n - 1]
+    for i in range(n - 2, -1, -1):
+        x[i] = dp[i] - cp[i] * x[i + 1]
+
+
+def _cyc(a, b, c, d, x, n):
+    """periodic tridiagonal: a[i] multiplies x[i-1] (a[0]: x[n-1]), c[i] x[i+1] (c[n-1]: x[0])."""
+    if n == 1:
+        x[0] = d[0] / (b[0] + a[0] + c[0])
+        return
+    if n == 2:
+        p, q = b[0], a[0] + c[0]
+        r, s = a[1] + c[1], b[1]
+        det = p * s - q * r
+        x[0] = (d[0] * s - q * d[1]) / det
+        x[1] = (p * d[1] - r * d[0]) / det
+        return
+    g = -b[0]
+    bb = b.copy()
+    bb[0] = b[0] - g
+    bb[n - 1] = b[n - 1] - a[0] * c[n - 1] / g
+    cp, dp = np.empty(n), np.empty(n)
+    _tri(a, bb, c, d, x, cp, dp, n)
+    u = np.zeros(n)
+    u[0] = g
+    u[n - 1] = c[n - 1]
+    z = np.empty(n)
+    _tri(a, bb, c, u, z, cp, dp, n)
+    f = (x[0] + a[0] * x[n - 1] / g) / (1 + z[0] + a[0] * z[n - 1] / g)
+    for i in range(n):
+        x[i] -= f * z[i]
+
+
+def heat_adi_py(T, C, gx, gy, gz, hzs, hx, hy, dt):
+    nz, ny, nx = T.shape
+    r = np.zeros((nz, ny, nx))
+    for k in _prange(nz):
+        for j in range(ny):
+            jm = j - 1 if j > 0 else ny - 1
+            jp = j + 1 if j < ny - 1 else 0
+            for i in range(nx):
+                c = C[k, j, i]
+                if c <= 0:
+                    continue
+                im = i - 1 if i > 0 else nx - 1
+                ip = i + 1 if i < nx - 1 else 0
+                t = T[k, j, i]
+                fx = (gx[k, j, i] * (T[k, j, ip] - t) - gx[k, j, im] * (t - T[k, j, im])) / hx
+                fy = (gy[k, j, i] * (T[k, jp, i] - t) - gy[k, jm, i] * (t - T[k, jm, i])) / hy
+                fz = 0.0
+                if k < nz - 1:
+                    fz += gz[k, j, i] * (T[k + 1, j, i] - t)
+                if k > 0:
+                    fz -= gz[k - 1, j, i] * (t - T[k - 1, j, i])
+                r[k, j, i] = dt * (fx + fy + fz / hzs[k]) / c
+    # x lines
+    for k in _prange(nz):
+        a, b, cc, d, x = np.empty(nx), np.empty(nx), np.empty(nx), np.empty(nx), np.empty(nx)
+        for j in range(ny):
+            for i in range(nx):
+                c = C[k, j, i]
+                im = i - 1 if i > 0 else nx - 1
+                if c > 0:
+                    w = dt / (hx * c)
+                    a[i] = -w * gx[k, j, im]
+                    cc[i] = -w * gx[k, j, i]
+                    b[i] = 1 - a[i] - cc[i]
+                else:
+                    a[i] = 0.0; cc[i] = 0.0; b[i] = 1.0
+                d[i] = r[k, j, i]
+            _cyc(a, b, cc, d, x, nx)
+            for i in range(nx):
+                r[k, j, i] = x[i]
+    # y lines
+    for k in _prange(nz):
+        a, b, cc, d, x = np.empty(ny), np.empty(ny), np.empty(ny), np.empty(ny), np.empty(ny)
+        for i in range(nx):
+            for j in range(ny):
+                c = C[k, j, i]
+                jm = j - 1 if j > 0 else ny - 1
+                if c > 0:
+                    w = dt / (hy * c)
+                    a[j] = -w * gy[k, jm, i]
+                    cc[j] = -w * gy[k, j, i]
+                    b[j] = 1 - a[j] - cc[j]
+                else:
+                    a[j] = 0.0; cc[j] = 0.0; b[j] = 1.0
+                d[j] = r[k, j, i]
+            _cyc(a, b, cc, d, x, ny)
+            for j in range(ny):
+                r[k, j, i] = x[j]
+    # z lines
+    for j in _prange(ny):
+        a, b, cc, d, x, cp, dp = np.empty(nz), np.empty(nz), np.empty(nz), np.empty(nz), np.empty(nz), np.empty(nz), np.empty(nz)
+        for i in range(nx):
+            for k in range(nz):
+                c = C[k, j, i]
+                if c > 0:
+                    w = dt / (hzs[k] * c)
+                    a[k] = -w * gz[k - 1, j, i] if k > 0 else 0.0
+                    cc[k] = -w * gz[k, j, i] if k < nz - 1 else 0.0
+                    b[k] = 1 - a[k] - cc[k]
+                else:
+                    a[k] = 0.0; cc[k] = 0.0; b[k] = 1.0
+                d[k] = r[k, j, i]
+            _tri(a, b, cc, d, x, cp, dp, nz)
+            for k in range(nz):
+                T[k, j, i] += x[k]
+
+
+if AVAILABLE:
+    _prange = prange
+    _tri = njit(cache=True)(_tri)
+    _cyc = njit(cache=True)(_cyc)
+    heat_adi = njit(parallel=True, cache=True)(heat_adi_py)
+else:                                                    # pragma: no cover
+    _prange = range
+    heat_adi = heat_adi_py

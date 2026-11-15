@@ -5,7 +5,7 @@
 // P.phonon.calc: measuring condition. P.phonon.insp: defect definition, verdict noise levels, sweep.
 import { hashOf } from '/optic/web/core/util.js';
 
-export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1,
+export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1, heatEnd: 12.5, rInt: 5,
   optMode: 'rcwa', spot: 0, spotX: 0, spotY: 0 };   // optics: 'rcwa' | 'local' (thin film per column); spot: 1/e^2 diameter nm (0 = uniform), centre offset
 export const DEFAULT_DEF = { varName: 'U', varVal: '2', noiseR: 0.1, noiseA: 1, sweepItem: 'K', sweepVals: '1-29',
   // verdict time window: 'auto' (the 40 ps with the largest difference), 'manual' [winT0, winT1], 'echo' (an expected
@@ -48,7 +48,7 @@ export function defectDef(app) {
 export const hasDefect = app => { const d = defectDef(app); return !!d && !d.error; };
 
 // Keys a result is checked against: structure + cell + materials + measuring condition (+ the defect for 'def').
-export const condKey = app => hashOf([app.cellKey, app.P.phonon.matKey, app.P.phonon.matEdit, { ...calcOf(app.P), framePs: null }]);
+export const condKey = app => hashOf([app.cellKey, app.P.phonon.matKey, app.P.phonon.matEdit, { ...calcOf(app.P), framePs: null, heatEnd: null, rInt: null }]);
 export const resultKey = (app, which) => hashOf([condKey(app), which, which === 'def' ? defectDef(app)?.key ?? null : null]);
 
 // 3D FDTD cost on this server: seconds per cell and step, and the pair (reference + defect) factor. Compiled kernels

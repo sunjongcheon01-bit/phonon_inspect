@@ -6,7 +6,7 @@ import { thinFilms } from './voxel.js';
 import { framed, hline } from './axes.js';
 import { speed } from './settings.js';
 
-const PROPS = [['rho', 'ρ (kg/m³)', 1], ['vL', 'vL (m/s)', 1], ['vT', 'vT (m/s)', 1], ['alpha100', 'α₁₀₀ (1/m)', 1e4], ['gamma', '3Bβ (Pa/K)', 1e5]];
+const PROPS = [['rho', 'ρ (kg/m³)', 1], ['vL', 'vL (m/s)', 1], ['vT', 'vT (m/s)', 1], ['alpha100', 'α₁₀₀ (1/m)', 1e4], ['gamma', '3Bβ (Pa/K)', 1e5], ['kth', 'k 열전도 (W/m·K)', 1], ['cv', 'ρc (J/m³K)', 1e5]];
 const hex = s => [1, 3, 5].map(i => parseInt((s || '#999999').slice(i, i + 2), 16));
 
 // acoustic table entry of a Studio material: the chosen key, else the id itself or an alias in the table

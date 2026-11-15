@@ -7,9 +7,10 @@ import { framed, hline, polyline, chartOverlay, fkSplit } from './axes.js';
 import { depthModel } from './depthmodel.js';
 import { download, csvColumns, csvMatrix, dlButton, fileBase, mapGIF } from './export.js';
 import { hasDefect, resultKey } from './settings.js';
+import { heatView, heatOn } from './heatViews.js';
 import { verdictView, scatterEta, scatterAnim, sweepView, metrics, judgeOpts } from './compareViews.js';
 
-const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)']];
+const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)'], ['heat', '열 (온도 · 열반사)']];
 const CMP_TABS = [['verdict', '판정'], ['scat', '결함 산란파 (깊이 × 시간)'], ['scatAnim', '결함 산란파 애니메이션'], ['sweep', '스윕']];
 const BOUND_C = '#e8a33a', ECHO_C = '#1baf7a';
 
@@ -29,6 +30,7 @@ export function renderCenter(app) {
     el.replaceChildren(h('div', { class: 'panel' }, tabs, body));
     return;
   }
+  if (u.calcTab === 'heat') { el.replaceChildren(h('div', { class: 'panel' }, tabs, heatView(app))); return; }
   // reference / defect: each keeps its own results; the single-structure views show one of them
   const which = app.ui.which3 || 'ref';
   const whichBar = cmpOn && app.selectWhich ? h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px' },
@@ -434,7 +436,14 @@ function drView(app, r) {
     if (show === '3d' && !diffs.length) cmpNote = (cmpNote ? cmpNote + ' ' : '') + '3D 비교는 정상과 결함 모두 3D로 계산해야 합니다.';
   } else runs = [...(show !== '3d' ? [[r.r1, '1D 층별 평균', SERIES[1], true]] : []), ...(r.r3 && show !== '1d' ? [[r.r3, '3D 실제 형상', SERIES[0], false]] : [])];
   if (!runs.length) runs = [[r.r1, '1D 층별 평균', SERIES[1], true]];
-  const ser = key => runs.map(([R, n, c, d]) => ({ name: n, color: c, dash: d, xs: Array.from(R.t), ys: Array.from(R[key]) }));
+  // thermoreflectance (heat tab results) added to the raw signal: what is actually measured
+  const wOf = R => (R === RR.def?.r1 || R === RR.def?.r3 ? 'def' : R === RR.ref?.r1 || R === RR.ref?.r3 ? 'ref' : (app.ui.which3 || 'ref'));
+  const withHeat = raw && u.drHeat && app.res3heat?.ref;
+  const ser = key => runs.map(([R, n, c, d]) => {
+    let ys = Array.from(R[key]);
+    if (withHeat && key === 'dR') { const th = heatOn(app, wOf(R), R.t); if (th) { ys = ys.map((v, i) => v + th[i]); n += ' + 열반사'; } }
+    return { name: n, color: c, dash: d, xs: Array.from(R.t), ys };
+  });
   // defect minus normal on the normal's time grid (the two runs may use slightly different time steps)
   const interp = (t, T, Y) => { const out = new Float64Array(t.length); let j = 0; for (let i = 0; i < t.length; i++) { while (j < T.length - 2 && T[j + 1] < t[i]) j++; const f = Math.max(0, Math.min(1, (t[i] - T[j]) / ((T[j + 1] - T[j]) || 1))); out[i] = Y[j] + (Y[j + 1] - Y[j]) * f; } return out; };
   const key1 = raw ? 'dR' : 'dRac';
@@ -500,6 +509,8 @@ function drView(app, r) {
         h('input', { type: 'checkbox', checked: cmp, disabled: !canCmp, onchange: e => { u.drCompare = e.target.checked; renderCenter(app); } }),
         canCmp ? '정상 · 결함 겹쳐 보기' : '정상 · 결함 겹쳐 보기 (결함과 함께 계산하면 사용 가능)') : null,
       h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: raw, onchange: e => { u.drRaw = e.target.checked; renderCenter(app); } }), ' 느린 열 변화 포함 (원 신호)'),
+      app.res3heat?.ref ? h('label', { class: 'small', title: '열 탭에서 계산한 열반사 신호(온도로 바뀌는 반사율)를 원 신호에 더합니다 — 실제 장비가 재는 신호. 원 신호를 켰을 때만 적용' },
+        h('input', { type: 'checkbox', checked: !!u.drHeat, onchange: e => { u.drHeat = e.target.checked; if (e.target.checked) u.drRaw = true; renderCenter(app); } }), ' 열반사 더하기 (실제 측정)') : null,
       h('span', { class: 'small' }, '위쪽 깊이 눈금'),
       h('div', { class: 'seg' }, ...[['auto', `자동 (${names[autoMode]})`], ['round', '왕복'], ['oneway', '편도'], ['off', '끔']].map(([k, l]) =>
         h('button', { class: u.drDepth === k ? 'on' : '', title: { auto: '음원 깊이와 구조를 보고 고릅니다', round: '이 시각에 들어온 첫 메아리가 어느 깊이에서 반사되었는가 (표면 근처 음원)', oneway: '이 시각에 음파 펄스가 어느 깊이를 지나는가 (깊은 음원, 투명 막의 브릴루앙 진동)', off: '' }[k], onclick: () => { u.drDepth = k; renderCenter(app); } }, l))),

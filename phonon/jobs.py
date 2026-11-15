@@ -20,7 +20,7 @@ from dataclasses import replace
 
 import numpy as np
 
-EDITABLE = ('rho', 'vL', 'vT', 'alpha100', 'gamma')
+EDITABLE = ('rho', 'vL', 'vT', 'alpha100', 'gamma', 'kth', 'cv')
 
 
 def b64f(a):
@@ -133,6 +133,8 @@ def worker(req, q):
             return worker_pair(req, q)
         if req.get('kind') == 'super':
             return worker_super(req, q)
+        if req.get('kind') == 'heat':
+            return worker_heat(req, q)
         from . import fdtd as F
         apply_materials(req.get('mats'))
         g = grid_from_vox(req['vox'])
@@ -208,6 +210,56 @@ def worker_pair(req, q):
         q.put(('progress', 0.99, '3D 프레임 저장 (정상 · 결함 · 결함 산란파)'))
         out['r3A']['store'], out['r3B']['store'], out['store'] = (st.save() for st in stores)
     q.put(('done', out))
+
+
+def heat_one(g, st, q, w0, w1, label):
+    """Heat after the pump of one structure (phonon/heat.py): optics as the acoustic run (RCWA or local, buried
+    window, spot), T0 = F q / rho c, thermoreflectance map W_pe * dndT / dndeta. Returns the packed result."""
+    from . import fdtd as F
+    from . import supercell as S
+    from . import heat as H
+    pump, probe, _, _, nharm, _, _, flu = _cond(st)
+    ox = _optx(st)
+    dims = st.get('heatDims') or '1d'
+    t_end = float(st.get('heatEnd') or 12.5) * 1000.0
+    R_int = float(st.get('rInt') if st.get('rInt') not in (None, '') else 5.0) * 1e-9
+    prog = lambda f: q.put(('progress', w0 + (w1 - w0) * 0.3 * f, f'광학 맵{label}'))
+    maps = S.unit_maps(g, pump, probe, nharm, prog, ox['local'])
+    if ox['spot']:
+        maps = S.super_maps(maps, None, 1, g, ox['spot'], ox['off'])
+    pm, sm = maps
+    ids_pad, ks = F.pad_ids(g)
+    top = 0 if F.buried(g) else ks                            # heat grid: from the surface (a buried window keeps its overlayer rows)
+    ids = ids_pad[top:]
+    k, cv, ratio = H.props(g.mats)
+    Fq = (flu if flu is not None else 1.0) * 10.0 * 1e9
+    T0 = np.asarray(pm['q'][top:], float) * Fq / np.where(cv[ids] > 0, cv[ids], np.inf)
+    dV = g.hx * g.hy * g.hz
+    Wth = np.asarray(sm['Wpe'][top:]) * dV * ratio[ids]
+    h = H.Heat(ids, g.mats, g.hx, g.hy, g.hz, T0, Wth, dims=dims, R_int=R_int)
+    q.put(('progress', w0 + (w1 - w0) * 0.3, f'열 계산 {dims.upper()}{label}'))
+    r = h.run(t_end, n_out=160, snap_ps=(10.0, 100.0, 1000.0, t_end),
+              cb=lambda f: q.put(('progress', w0 + (w1 - w0) * (0.3 + 0.7 * f), f'열 계산 {dims.upper()}{label}')))
+    snaps = [{'t': t, 'shape': list(a.shape), 'T': b64f(a)} for t, a in r['snaps']] if dims == '3d' else []
+    return {'dims': dims, 't': b64f(r['t']), 'dR': b64f(r['dR']), 'left': b64f(r['left']), 'top': b64f(r['top']),
+            'prof': b64f(r['prof']), 'nt': int(len(r['t'])), 'nz': int(r['prof'].shape[1]), 'dz': float(g.hz), 'kTop': int(ks - top),
+            'snaps': snaps, 'T0mean': float((T0 * T0).sum() / (T0.sum() or 1.0)), 'T0max': float(T0.max()),
+            'tEnd': t_end, 'rInt': R_int * 1e9, 'fluence': flu, 'buried': bool(F.buried(g))}
+
+
+def worker_heat(req, q):
+    """Heat after the pump: the structure (vox) and, with vox2, the defect structure too."""
+    try:
+        apply_materials(req.get('mats'))
+        st = req.get('settings') or {}
+        gs = [grid_from_vox(req['vox'])] + ([grid_from_vox(req['vox2'])] if req.get('vox2') else [])
+        out = {}
+        for i, (g, tag) in enumerate(zip(gs, 'AB')):
+            w0, w1 = i / len(gs), (i + 1) / len(gs)
+            out['heat' + tag] = heat_one(g, st, q, w0, w1, '' if len(gs) == 1 else (' (정상)' if tag == 'A' else ' (결함)'))
+        q.put(('done', out))
+    except Exception as e:
+        q.put(('error', f'{type(e).__name__}: {e}', traceback.format_exc()))
 
 
 def worker_super(req, q):
