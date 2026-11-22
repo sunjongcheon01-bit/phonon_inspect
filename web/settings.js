@@ -7,11 +7,14 @@ import { hashOf } from '/optic/web/core/util.js';
 
 export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1, heatEnd: 12.5, rInt: 5, repMHz: 80, heatSpot: 2000,
   optMode: 'rcwa', spot: 0, spotX: 0, spotY: 0 };   // optics: 'rcwa' | 'local' (thin film per column); spot: 1/e^2 diameter nm (0 = uniform), centre offset
+const NL = String.fromCharCode(10);
 export const DEFAULT_DEF = { varName: 'U', varVal: '2', noiseR: 0.1, noiseA: 1, sweepItem: 'K', sweepVals: '1-29',
   // verdict time window: 'auto' (the 40 ps with the largest difference), 'manual' [winT0, winT1], 'echo' (an expected
   // echo arrival, echoKey 'ref:i' / 'def:i', +- echoHalf); normalisation: 'all' (reference peak over the whole record)
   // or 'skip' (reference peak after the first normSkip ps, i.e. leaving out the surface spike)
-  winMode: 'auto', winT0: 150, winT1: 300, echoKey: 'ref:0', echoHalf: 20, norm: 'all', normSkip: 30 };
+  winMode: 'auto', winT0: 150, winT1: 300, echoKey: 'ref:0', echoHalf: 20, norm: 'all', normSkip: 30,
+  // P6 condition comparison (condViews.js): one condition per line 'pump probe fluence spot', measuring-time inputs
+  conds: '400 400 1 0' + NL + '800 800 1 0' + NL + '400 800 1 0' + NL + '1064 1064 1 0', condDims: '1d', scanNoise: 1, dwellMs: 10, asopsKHz: 10 };
 const fill = (o, d) => { for (const [k, v] of Object.entries(d)) if (o[k] === undefined) o[k] = v; return o; };
 const hasCase = P => (P.defects?.cases || []).some(c => c.items.some(d => d.on !== false));
 

@@ -96,6 +96,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json({'jobs': JOBS.list()})
         if self.path == '/api/storage':
             return self._json(JOBS.storage())
+        if self.path.startswith('/api/cscan?') or self.path.startswith('/api/surface?'):
+            from phonon.jobs import cscan, read_surface
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            g = lambda k, d=None: qs.get(k, [d])[0]
+            try:
+                if self.path.startswith('/api/surface?'):
+                    return self._json(read_surface(STORE, g('store')))
+                f = lambda k: float(g(k)) if g(k) not in (None, '') else None
+                return self._json(cscan(STORE, g('a'), g('b'), f('spot') or 0.0, f('t0'), f('t1')))
+            except Exception as e:
+                return self._json({'error': f'{type(e).__name__}: {e}'}, 404)
         if self.path.startswith('/api/slice?'):
             from phonon.jobs import read_slice
             qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)

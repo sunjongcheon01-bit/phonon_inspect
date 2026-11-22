@@ -59,6 +59,17 @@ def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=Tru
                 qmax=float(q.max()), smax=float(aW.max()), ncols=len(uniq))
 
 
+def local_R_map(ids_pad, n_air, mats, hx, hy, hz, lam, ambient=None):
+    """Reflectance of every surface position as its own film stack (ny, nx) - the static reflectance image a wide
+    probe spot would see where the features are much wider than the wavelength."""
+    nz, ny, nx = ids_pad.shape
+    cols = ids_pad.transpose(1, 2, 0).reshape(ny * nx, nz)
+    uniq, inv = np.unique(cols, axis=0, return_inverse=True)
+    Rs = np.array([optical_maps(c.reshape(nz, 1, 1), n_air, mats, hx, hy, hz, lam, nharm=1, verbose=False, mode='1d',
+                                ambient=ambient)['R'] for c in uniq])
+    return Rs[inv.ravel()].reshape(ny, nx).astype(np.float32)
+
+
 def summarize(maps, ids_pad, nmats):
     """Row summaries (as optical_maps mode '1d') from full maps: qm per material, Spe, Sif."""
     nz = ids_pad.shape[0]

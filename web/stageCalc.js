@@ -13,6 +13,7 @@ import { runJob, pollJob, decodeRun, decodeOptics, checkOrphans } from './jobs.j
 import { calcOf, defOf, setCalc, setDef, defectDef, hasDefect, resultKey, speed } from './settings.js';
 import { pairOf, metrics, verdict, judgeOpts, echoChoices } from './compareViews.js';
 import { heatKey, decodeHeat } from './heatViews.js';
+import { parseConds, condRow, condKey } from './condViews.js';
 
 export function matsCfg(app) {
   const c = app.cell, out = {};
@@ -180,6 +181,35 @@ export function parseVals(s) {
   }
   return out.filter(Number.isFinite);
 }
+// P6: the defect under several measuring conditions (condViews.js), one pair job each
+async function runConds(app) {
+  if (!hasDefect(app)) { app.tray.error('조건 비교는 결함을 정한 뒤에 씁니다'); return; }
+  if (!await precheck(app, true)) return;
+  const I = defOf(app.P), C = calcOf(app.P), conds = parseConds(I.conds), dims = I.condDims || '1d';
+  if (!conds.length) { app.tray.error('조건을 한 줄에 하나씩 넣으세요 (예: 400 400 1 0)'); return; }
+  await checkOrphans();
+  const job = app.job = { cancelled: false };
+  app.busy = 'cond'; app.renderStage();
+  app.tray.start(`측정 조건 비교 (${conds.length}개, ${dims.toUpperCase()})`);
+  const rows = [];
+  app.res3cond = { key: condKey(app), rows };
+  try {
+    const g = await grids(app);
+    for (let i = 0; i < conds.length && !job.cancelled; i++) {
+      const c = conds[i], msg = `${c.pump} / ${c.probe} nm, ${c.fluence} mJ/cm²${c.spot ? `, 점 ${c.spot} nm` : ''} (${i + 1}/${conds.length})`;
+      app.tray.progress(i / conds.length, msg);
+      const settings = { ...C, dims, pump: c.pump, probe: c.probe, fluence: c.fluence, spot: c.spot, spotX: 0, spotY: 0 };
+      const res = await runJob({ kind: 'pair', vox: voxFile(g.ref, 'ref'), vox2: voxFile(g.def, 'def'), mats: matsCfg(app), settings, meta: { stage: 'cond', slot: 'cond', label: `조건 비교 ${msg}` } },
+        { job, onProgress: f => app.tray.progress((i + f) / conds.length, msg) });
+      if (!res) break;
+      rows.push(condRow(app, c, { optA: decodeOptics(res.optA), optB: decodeOptics(res.optB), r1A: decodeRun(res.r1A), r1B: decodeRun(res.r1B), r3A: decodeRun(res.r3A), r3B: decodeRun(res.r3B) }, g));
+      app.renderStage();
+    }
+    app.tray.done(job.cancelled ? `조건 비교 중지 · ${rows.length}개 완료` : `조건 비교 완료 · ${rows.length}개`);
+  } catch (e) { app.tray.error('조건 비교 오류: ' + e.message); console.error(e); }
+  app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
+}
+
 async function runSweep(app) {
   if (!hasDefect(app)) { app.tray.error('스윕은 결함을 정한 뒤에 씁니다'); return; }
   if (!await precheck(app, true)) return;
@@ -318,6 +348,7 @@ export function render(app, root) {
   }
   if (!app.cellFresh() && !app.cellBusy && !app.cellFailed()) app.ensureCell();
   app.selectWhich = k => selectWhich(app, k);
+  app.runConds = () => runConds(app);
   if (!hasDefect(app) && !app.res3s?.def && whichOf(app) === 'def') app.ui.which3 = 'ref';
   app.res3 = app.res3s?.[whichOf(app)] || null;
   calcOf(app.P); defOf(app.P);

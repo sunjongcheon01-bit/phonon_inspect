@@ -393,6 +393,17 @@ class Sim:
             inv = np.where(M > 0, 1.0 / (2 * np.where(M > 0, M, 1)), 0.0)
         return (sig - Z * vc) * inv, (sig + Z * vc) * inv
 
+    def column_signal(self):
+        """Each surface position's share of dR/R (sum over depth of Re(Dpe) eta + Re(Dif) uz), (ny, nx); None without
+        3D RCWA sensitivity maps. Summed over the surface it is the measured dR/R under uniform illumination."""
+        if not (getattr(self, '_nb', False) and getattr(self, '_rec_nb', False)):
+            if self.optics != 'rcwa' or getattr(self, 'Dpe', None) is None or self.Dpe.shape != self.uz.shape:
+                return None
+            return np.real(self.Dpe * self.strain() + self.Dif * self.uz * 1e9).sum(axis=0).astype(np.float32)
+        out = np.empty(self.uz.shape[1:], np.float64)
+        KN.colsum(self.uz, self.dpe_re, self.dif_re, 1.0 / self.dz, out)
+        return out.astype(np.float32)
+
     def strain(self):
         return self._dzm(self.uz) / self.dz                         # eta_zz at cell centres
 
@@ -413,7 +424,7 @@ class Sim:
         etaz.append(eta.mean(axis=(1, 2)).astype(np.float32))
         T.append(self.t * 1e12)
 
-    def run(self, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), snap_y=None, progress=True, cb=None, on_snap=None):
+    def run(self, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), snap_y=None, progress=True, cb=None, on_snap=None, on_rec=None):
         nsteps = int(np.ceil(t_end_ps * 1e-12 / self.dt))
         every = max(1, int(round(rec_ps * 1e-12 / self.dt)))
         snaps_at = {int(round(s * 1e-12 / self.dt)): s for s in snap_ps}
@@ -424,6 +435,8 @@ class Sim:
         for n in range(nsteps + 1):
             if n % every == 0:
                 self._record(T, dR, us, etaz)
+                if on_rec:
+                    on_rec(self.t * 1e12, self)
             if n in snaps_at:
                 snaps.append((snaps_at[n], self.strain()[:, jy, :].copy()))
                 if on_snap:
@@ -440,7 +453,7 @@ class Sim:
                     dt=self.dt, dz=self.dz, k_surf=ks, nz=self.nz, steps=nsteps, wall=time.time() - t0)
 
 
-def run_lockstep(sims, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), on_snap=None, cb=None):
+def run_lockstep(sims, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), on_snap=None, cb=None, on_rec=None):
     """Steps several sims (e.g. reference and defect) with one common time step, so fields at the same instants can
     be subtracted exactly (on_snap(t_ps, sims) at the snapshot times). Returns one result dict per sim (as Sim.run,
     without the embedded section snapshots)."""
@@ -458,6 +471,8 @@ def run_lockstep(sims, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), on_snap=None, cb=
         if n % every == 0:
             for s, rc in zip(sims, recs):
                 s._record(*rc)
+            if on_rec:
+                on_rec(sims[0].t * 1e12, sims)
         if n in snaps_at and on_snap:
             on_snap(snaps_at[n], sims)
         if n < nsteps:

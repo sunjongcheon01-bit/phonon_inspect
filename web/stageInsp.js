@@ -17,6 +17,7 @@ import { voxFile } from './voxel.js';
 import { runJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
 import { download, csvColumns, dlButton, fileBase } from './export.js';
 import { decodeHeat } from './heatViews.js';
+import { topView, cscanSpot } from './topViews.js';
 
 const singleOf = P => {
   const s = (P.phonon.single ??= {});
@@ -194,13 +195,13 @@ function renderLeft(app) {
   refresh();
 }
 
-const TABS = [['verdict', '판정'], ['signal', '신호 비교'], ['anim', '결함 산란파 애니메이션'], ['about', '계산 방식']];
+const TABS = [['verdict', '판정'], ['signal', '신호 비교'], ['anim', '결함 산란파 애니메이션'], ['top', '윗면 영상'], ['about', '계산 방식']];
 function renderCenter(app) {
   const el = document.getElementById('iCenter'); if (!el) return;
   const u = (app.ui.insp4 ??= {});
   u.tab ??= 'verdict';
   const tabs = h('div', { class: 'seg', style: 'margin-bottom:10px' }, ...TABS.map(([k, l]) => h('button', { class: u.tab === k ? 'on' : '', onclick: () => { u.tab = k; renderCenter(app); } }, l)));
-  const body = u.tab === 'verdict' ? verdictView(app) : u.tab === 'signal' ? signalView(app) : u.tab === 'anim' ? animTab(app) : aboutView();
+  const body = u.tab === 'verdict' ? verdictView(app) : u.tab === 'signal' ? signalView(app) : u.tab === 'anim' ? animTab(app) : u.tab === 'top' ? topTab(app) : aboutView();
   el.replaceChildren(h('div', { class: 'panel' }, tabs, body));
 }
 
@@ -266,6 +267,16 @@ function animTab(app) {
   r.scatter ??= { r3: { store: r.store, kSurf: r.r3B.kSurf, dz: r.r3B.dz }, grid: r.gridB, optics: r.optB };
   return animView(app, r.scatter, { ui: st, fileTag: `슈퍼셀${r.N}x${r.N}_결함산란파`, redraw: () => { if (app.stage === 'insp' && app.ui.insp4?.tab === 'anim') renderCenter(app); },
     compNames: { all: '결함 − 정상 (가운데 콘택에서 생긴 산란파)', down: '결함 − 정상, 내려가는 파', up: '결함 − 정상, 올라오는 파 (측정 쪽으로 돌아오는 결함 정보)' } });
+}
+
+function topTab(app) {
+  const r = app.res4, S = singleOf(app.P);
+  if (!r?.r3A) return h('div', { class: 'muted' }, '왼쪽 "슈퍼셀 3D 계산"을 하면 윗면 지도와 훑기 영상(가운데 콘택 하나만 결함)이 나옵니다.');
+  const a = analysis(app);
+  const src = { optics: r.optB, r3: r.r3B, grid: r.gridB, heat: app.res4heat?.B };
+  const cs = { a: r.r3A.cols, b: r.r3B.cols, spot: cscanSpot(app, S.spot), gate: a.mSuper?.tWin || null, tileable: false,
+    why: !r.r3A.cols ? '이 결과에는 위치별 신호 기록이 없습니다 — 슈퍼셀 3D를 다시 계산하세요.' : null, label: `슈퍼셀 ${r.N} × ${r.N}, 가운데 콘택 하나만 결함${r.direct ? ' (점 직접 넣기로 계산한 결과라 다시 고른 조명으로 계산하면 더 정확)' : ''}` };
+  return topView(app, src, cs, () => { if (app.stage === 'insp' && app.ui.insp4?.tab === 'top') renderCenter(app); });
 }
 
 function aboutView() {

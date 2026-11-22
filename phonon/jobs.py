@@ -78,6 +78,7 @@ def pack_optics(optmaps, k_surf):
         'dTsec': b64f(pump['qsec'] / qn), 'dTprof': b64f(pump['qprof'] / qn),
         'sensSec': b64f(probe['ssec'] / sn), 'sensProf': b64f(probe['sprof'] / (probe['sprof'].max() or 1.0)),
         'R': pump['R'], 'A': pump['A'], 'absGrid': pump['qsum'], 'Rprobe': probe['R'],
+        'top': _top_maps(pump, probe),
         'buried': {k: (v if not isinstance(v, complex) else [v.real, v.imag]) for k, v in pump['buried'].items()} if pump.get('buried') else None,
         'buriedProbe': {k: (v if not isinstance(v, complex) else [v.real, v.imag]) for k, v in probe['buried'].items()} if probe.get('buried') else None,
     }
@@ -90,6 +91,16 @@ def _optx(s):
             'off': (float(s.get('spotX') or 0), float(s.get('spotY') or 0))}
 
 
+def _top_maps(pump, probe):
+    """Seen from the top (3D maps only): absorbed energy per area (depth-integrated q), probe sensitivity per area
+    (depth sum of |Wpe|), each normalised to its maximum; shape (ny, nx)."""
+    if pump.get('q') is None or probe.get('Wpe') is None:
+        return None
+    qa = np.asarray(pump['q'], float).sum(axis=0)
+    sa = np.abs(np.asarray(probe['Wpe'])).sum(axis=0)
+    return {'shape': list(qa.shape), 'q': b64f(qa / (qa.max() or 1)), 's': b64f(sa / (sa.max() or 1))}
+
+
 def _cond(s):
     flu = s.get('fluence')
     return (float(s.get('pump', 400)), float(s.get('probe') or s.get('pump', 400)), float(s.get('tEnd', 800)),
@@ -97,18 +108,20 @@ def _cond(s):
             None if flu in (None, '') else float(flu))
 
 
-def _structure(F, g, cond, q, w0, w1, label, ox=None):
+def _structure(F, g, cond, q, w0, w1, label, ox=None, maps3d=False):
     """Optics and the 1D run of one structure. 1D only: light optics (row summaries, no 3D arrays) and no 3D model;
     with 3D: full optical maps and the 3D model (returned for the 3D run). Returns (optics, r1, sim3 or None)."""
     pump, probe, tEnd, atten, nharm, dims, _, flu = cond
     ox = ox or {'local': False, 'spot': 0.0, 'off': (0.0, 0.0)}
     prog = lambda f: q.put(('progress', w0 + (w1 - w0) * f, f'{"국소 박막 광학" if ox["local"] else "RCWA 광학 맵"}{label}'))
     sim3 = None
-    if ox['spot']:
-        # Gaussian pump / probe on the cell (periodic: the spot repeats every cell): 3D maps, weighted
+    if ox['spot'] or maps3d:
+        # 3D maps (Gaussian pump / probe on the cell when a spot is set: periodic, the spot repeats every cell)
         from . import supercell as S
         from .optics_local import summarize
-        maps = S.super_maps(S.unit_maps(g, pump, probe, nharm, prog, ox['local']), None, 1, g, ox['spot'], ox['off'])
+        maps = S.unit_maps(g, pump, probe, nharm, prog, ox['local'])
+        if ox['spot']:
+            maps = S.super_maps(maps, None, 1, g, ox['spot'], ox['off'])
         if dims == '3d':
             sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', optmaps=maps, atten=atten, fluence=flu)
         ip = S.padded(g)
@@ -116,6 +129,7 @@ def _structure(F, g, cond, q, w0, w1, label, ox=None):
         s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', effective_1d=True, optmaps=sm, atten=atten, fluence=flu)
         opt = pack_optics(maps, s1.k_surf)
         opt.update(fluence=flu, dTpeak=(sim3 or s1).dTpeak, dTmean=(sim3 or s1).dTmean, local=ox['local'], spot=ox['spot'])
+        _add_rmap(F, g, opt, probe)
         return opt, s1, sim3
     if dims == '3d':
         sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, atten=atten, progress=prog, fluence=flu, optlocal=ox['local'])
@@ -124,7 +138,24 @@ def _structure(F, g, cond, q, w0, w1, label, ox=None):
         s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, effective_1d=True, atten=atten, progress=prog, fluence=flu, optlocal=ox['local'])
     opt = pack_optics(s1.optmaps, s1.k_surf)
     opt['fluence'], opt['dTpeak'], opt['dTmean'], opt['local'] = flu, (sim3 or s1).dTpeak, (sim3 or s1).dTmean, ox['local']
+    if sim3 is not None:
+        _add_rmap(F, g, opt, probe)
     return opt, s1, sim3
+
+
+def _add_rmap(F, g, opt, probe_wl):
+    """Local (column-wise) static reflectance image at the probe wavelength, for the top view."""
+    try:
+        from .optics_local import local_R_map
+        from .optics_rcwa import eps_of
+        ids, n_air = F.pad_ids(g)
+        amb = complex(eps_of(F.over_material(g), probe_wl).real) if F.buried(g) else None
+        rm = local_R_map(ids, n_air, g.mats, g.hx, g.hy, g.hz, probe_wl, amb)
+        if opt.get('top') is not None:
+            opt['top']['R'] = b64f(rm)
+            opt['top']['Rrange'] = [float(rm.min()), float(rm.max())]
+    except Exception:
+        pass
 
 
 def worker(req, q):
@@ -143,7 +174,7 @@ def worker(req, q):
         if req['kind'] == 'optics':
             cond = cond[:5] + ('1d',) + cond[6:]
         w_opt = 0.15 if dims == '3d' else 0.9
-        opt, s1, sim3 = _structure(F, g, cond, q, 0.0, w_opt, '', _optx(req.get('settings') or {}))
+        opt, s1, sim3 = _structure(F, g, cond, q, 0.0, w_opt, '', _optx(req.get('settings') or {}), maps3d=req['kind'] == 'optics')
         if req['kind'] == 'optics':
             q.put(('done', {'optics': opt}))
             return
@@ -155,11 +186,13 @@ def worker(req, q):
         q.put(('partial', {'optics': opt, 'r1': r1}))
         snaps = tuple(np.arange(0, tEnd + 1e-9, fps))
         store = FrameStore(req.get('_store'), sim3) if req.get('_store') else None
+        cr = ColRec(req.get('_store'), sim3) if req.get('_store') else None
         r3 = pack_run(sim3.run(tEnd, snap_ps=snaps, progress=False, cb=lambda f: q.put(('progress', w_opt + (1 - w_opt) * f, '3D 계산')),
-                               on_snap=store.add if store else None), sim3, '3d', fps)
+                               on_snap=store.add if store else None, on_rec=cr.add if cr else None), sim3, '3d', fps)
         if store:
             q.put(('progress', 0.99, '3D 프레임 저장'))
             r3['store'] = store.save()
+            r3['cols'] = cr.save()
         q.put(('done', {'optics': opt, 'r1': r1, 'r3': r3}))
     except Exception as e:
         q.put(('error', f'{type(e).__name__}: {e}', traceback.format_exc()))
@@ -202,13 +235,16 @@ def worker_pair(req, q):
         stores[0].add(t, ss[0])
         stores[1].add(t, ss[1])
         stores[2].add(t, ss)
+    crs = [ColRec(base + '_A', sims[0]), ColRec(base + '_B', sims[1])] if base else None
     rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
-                        cb=lambda f: q.put(('progress', w + (1 - w) * f, '3D 계산 (정상 · 결함 함께)')))
+                        cb=lambda f: q.put(('progress', w + (1 - w) * f, '3D 계산 (정상 · 결함 함께)')),
+                        on_rec=(lambda t, ss: (crs[0].add(t, ss[0]), crs[1].add(t, ss[1]))) if crs else None)
     out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
     out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
     if stores:
         q.put(('progress', 0.99, '3D 프레임 저장 (정상 · 결함 · 결함 산란파)'))
         out['r3A']['store'], out['r3B']['store'], out['store'] = (st.save() for st in stores)
+        out['r3A']['cols'], out['r3B']['cols'] = crs[0].save(), crs[1].save()
     q.put(('done', out))
 
 
@@ -252,7 +288,8 @@ def heat_one(g, st, q, w0, w1, label, maps=None):
             'prof': b64f(r['prof']), 'nt': int(len(r['t'])), 'nz': int(r['prof'].shape[1]), 'dz': float(g.hz), 'kTop': int(ks - top),
             'snaps': snaps, 'T0mean': float((T0 * T0).sum() / (T0.sum() or 1.0)), 'T0max': float(T0.max()),
             'tEnd': t_end, 'rInt': R_int * 1e9, 'fluence': flu, 'buried': bool(F.buried(g)),
-            'absFrac': float(pm['qsum']), 'Rfilm': Rfilm, 'kSub': kSub, 'kPar': kPar, 'tFilm': tFilm}
+            'absFrac': float(pm['qsum']), 'Rfilm': Rfilm, 'kSub': kSub, 'kPar': kPar, 'tFilm': tFilm,
+            'surf': ({'t': [float(x) for x in r['surf_t']], 'shape': list(r['surf'].shape), 'T': b64f(r['surf'])} if r.get('surf') is not None else None)}
 
 
 def worker_heat(req, q):
@@ -321,16 +358,128 @@ def worker_super(req, q):
         def snap(t, ss):
             for st_, x in zip(stores, (ss[0], ss[1], ss)):
                 st_.add(t, x)
+        crs = [ColRec(base + '_A', sims[0]), ColRec(base + '_B', sims[1])] if base else None
         rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
-                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}, 정상 · 결함 함께)')))
+                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}, 정상 · 결함 함께)')),
+                            on_rec=(lambda t, ss: (crs[0].add(t, ss[0]), crs[1].add(t, ss[1]))) if crs else None)
         out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
         out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
         if stores:
             q.put(('progress', 0.99, '3D 프레임 저장'))
             out['r3A']['store'], out['r3B']['store'], out['store'] = (s.save() for s in stores)
+            out['r3A']['cols'], out['r3B']['cols'] = crs[0].save(), crs[1].save()
         q.put(('done', out))
     except Exception as e:
         q.put(('error', f'{type(e).__name__}: {e}', traceback.format_exc()))
+
+
+class ColRec:
+    """Each surface position's share of dR/R (fdtd.Sim.column_signal) every ~2 ps, block-summed to <= 64 x 64 - the raw
+    material of the scanned-spot (C-scan) images. Saved as <path>.cols.npy (nt, ny', nx'), .colt.npy, .cols.json."""
+
+    def __init__(self, path, sim, every_ps=2.0):
+        self.path, self.sim = path, sim
+        self.s = max(1, int(np.ceil(np.sqrt(sim.nx * sim.ny / 4096))))
+        self.every, self.next, self.t, self.c = every_ps, 0.0, [], []
+
+    def add(self, t, sim):
+        if t + 1e-6 < self.next:
+            return
+        a = sim.column_signal()
+        if a is None:
+            return
+        s = self.s
+        ny, nx = a.shape
+        a = a[:ny // s * s, :nx // s * s].reshape(ny // s, s, nx // s, s).sum(axis=(1, 3)) if s > 1 else a
+        self.c.append(a.astype(np.float32))
+        self.t.append(float(t))
+        self.next = t + self.every
+
+    def save(self):
+        if not self.c:
+            return None
+        np.save(self.path + '.cols.npy', np.stack(self.c))
+        np.save(self.path + '.colt.npy', np.array(self.t, np.float32))
+        with open(self.path + '.cols.json', 'w') as f:
+            json.dump({'hx': float(self.sim.dx * 1e9 * self.s), 'hy': float(self.sim.dy * 1e9 * self.s), 'stride': self.s}, f)
+        return os.path.basename(self.path)
+
+
+def _find(root, name):
+    base = os.path.join(root, os.path.basename(name))
+    if not os.path.exists(base + '.json') and not os.path.exists(base + '.cols.json'):
+        base = os.path.join(root, 'keep', os.path.basename(name))
+    return base
+
+
+def read_surface(root, sid):
+    """Surface displacement u_z (pm) at every animation frame of a single-structure store: (nf, ny', nx')."""
+    base = _find(root, sid)
+    a = np.load(base + '.surf.npy')
+    with open(base + '.json') as f:
+        meta = json.load(f)
+    m = float(np.percentile(np.abs(a), 99.7)) or 1.0
+    return {'t': meta['t'], 'shape': list(a.shape), 'scale': m, 'hx': meta['hx'], 'hy': meta['hy'], 'u': b64f(a)}
+
+
+def _hp(C, dt, ps=20.0):
+    """C (nt, ...) minus its moving average over `ps` along time (like highpass / dRac)."""
+    n = max(3, int(round(ps / dt)))
+    cs = np.cumsum(np.concatenate([np.zeros((1,) + C.shape[1:]), C], axis=0), axis=0)
+    out = np.empty_like(C)
+    nt = C.shape[0]
+    for i in range(nt):
+        a, b = max(0, i - n // 2), min(nt, i + n // 2 + 1)
+        out[i] = C[i] - (cs[b] - cs[a]) / (b - a)
+    return out
+
+
+def cscan(root, a, b=None, spot=2000.0, t0=None, t1=None):
+    """Scanned-spot images from the recorded column signals: at every spot position p, the measured acoustic signal
+    S(p, t) = sum_r K(r - p) d(r, t), K = Ip Iq / <Iq> (Gaussian pump and probe of 1/e^2 diameter `spot`, peak fluence
+    at the spot centre, probe normalised), periodic cell; then max |S| over the time gate [t0, t1] (normal 'A', defect
+    'B') and max |S_B - S_A| ('D'), in % of the uniform-illumination reference peak (acoustic part, whole record).
+    Valid to first order (the pump at r excites the response at r), i.e. for spots wider than the features."""
+    def load(n):
+        base = _find(root, n)
+        C = np.load(base + '.cols.npy').astype(np.float64)
+        T = np.load(base + '.colt.npy').astype(np.float64)
+        with open(base + '.cols.json') as f:
+            return C, T, json.load(f)
+    CA, T, m = load(a)
+    CB = load(b)[0] if b else None
+    dt = float(T[1] - T[0]) if len(T) > 1 else 1.0
+    hA = _hp(CA, dt)
+    hB = _hp(CB[:len(T)], dt) if CB is not None else None
+    pk = float(np.abs(hA.sum(axis=(1, 2))).max()) or 1.0
+    nt, ny, nx = CA.shape
+    x = np.arange(nx) * m['hx']
+    y = np.arange(ny) * m['hy']
+    x = np.minimum(x, nx * m['hx'] - x)
+    y = np.minimum(y, ny * m['hy'] - y)
+    r2 = y[:, None] ** 2 + x[None, :] ** 2
+    if spot and spot > 0:
+        w = spot / 2.0
+        Iq = np.exp(-2 * r2 / w ** 2)
+        K = np.exp(-4 * r2 / w ** 2) / Iq.mean()
+    else:
+        K = np.ones((ny, nx))
+    FK = np.conj(np.fft.fft2(K))
+    t0 = T[0] if t0 is None else t0
+    t1 = T[-1] if t1 is None else t1
+    sel = (T >= t0) & (T <= t1)
+    if not sel.any():
+        sel = np.ones(len(T), bool)
+    scan = lambda C: np.real(np.fft.ifft2(np.fft.fft2(C[sel], axes=(1, 2)) * FK[None], axes=(1, 2)))
+    SA = scan(hA)
+    out = {'shape': [ny, nx], 'hx': m['hx'], 'hy': m['hy'], 'gate': [float(T[sel][0]), float(T[sel][-1])], 'pk': pk,
+           'A': b64f(np.abs(SA).max(axis=0) / pk * 100)}
+    if hB is not None:
+        SB = scan(hB)
+        D = np.abs(SB - SA).max(axis=0) / pk * 100
+        out.update(B=b64f(np.abs(SB).max(axis=0) / pk * 100), D=b64f(D), Dmax=float(D.max()),
+                   Dat=[int(v) for v in np.unravel_index(int(np.argmax(D)), D.shape)])
+    return out
 
 
 class FrameStore:
@@ -344,9 +493,10 @@ class FrameStore:
     def __init__(self, path, sim, comps=None):
         """comps(sims) -> three 3D arrays (default: eta_zz, down part, up part of one sim)."""
         self.path, self.sim = path, sim
+        self.single = comps is None
         self.comps = comps or (lambda s: (s.strain(), *s.split_strain()))
         self.s = max(1, int(np.ceil(np.sqrt(sim.nx * sim.ny / 4096))))
-        self.q, self.sc, self.t = [], [], []
+        self.q, self.sc, self.t, self.surf = [], [], [], []
 
     def add(self, t, sims):
         fr, sc = [], []
@@ -362,11 +512,15 @@ class FrameStore:
         self.q.append(np.stack(fr))
         self.sc.append(sc)
         self.t.append(float(t))
+        if self.single:                                       # surface displacement u_z (pm), for the top view
+            self.surf.append((sims.uz[sims.k_surf, ::self.s, ::self.s] * 1e12).astype(np.float32))
 
     def save(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         arr = np.stack(self.q)
         np.save(self.path + '.npy', arr)
+        if self.surf:
+            np.save(self.path + '.surf.npy', np.stack(self.surf))
         sim = self.sim
         meta = {'t': self.t, 'scale': self.sc, 'enc': 'sqrt', 'shape': list(arr.shape), 'stride': self.s, 'kSurf': int(sim.k_surf),
                 'hx': float(sim.dx * 1e9 * self.s), 'hy': float(sim.dy * 1e9 * self.s), 'hz': float(sim.dz * 1e9)}

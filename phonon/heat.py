@@ -106,7 +106,7 @@ class Heat:
         temperature of the top row(s), row-mean T(z) of the grid rows at each output time; snapshots of T (3D: the
         y-middle x-z section) at snap_ps."""
         outs = np.geomspace(1.0, t_end_ps, n_out)
-        t_ps, sig, left, top, prof, snaps = [], [], [], [], [], []
+        t_ps, sig, left, top, prof, snaps, surf, surf_t = [], [], [], [], [], [], [], []
         dt, j, sj = DT0, 0, 0
         snap_ps = sorted(snap_ps)
         record = lambda: (t_ps.append(self.t * 1e12), sig.append(self.signal()), left.append(self.energy() / (self.E0 or 1)),
@@ -122,11 +122,15 @@ class Heat:
                 snaps.append((self.t * 1e12, self.section()))
                 sj += 1
             record()
+            if self.dims == '3d' and (j % 4 == 0 or j == n_out - 1):
+                surf.append(self.surface())
+                surf_t.append(self.t * 1e12)
             j += 1
             if cb:
                 cb(j / n_out)
         return dict(t=np.array(t_ps), dR=np.array(sig), left=np.array(left), top=np.array(top),
-                    prof=np.array(prof, np.float32), snaps=snaps, E0=self.E0)
+                    prof=np.array(prof, np.float32), snaps=snaps, E0=self.E0,
+                    surf=np.array(surf, np.float32) if surf else None, surf_t=np.array(surf_t))
 
     def profile(self):
         T = self.T[:self.nz0]
@@ -143,6 +147,13 @@ class Heat:
         jj, ii = np.indices(kk.shape)
         v = T[kk, jj, ii][filled[kk, jj, ii]]
         return float(v.mean()) if v.size else 0.0
+
+    def surface(self):
+        """Temperature of the first material cell of every column (the top surface seen from above), (ny, nx)."""
+        T, c = self.T[:self.nz0], self.C[:self.nz0]
+        kk = np.argmax(c > 0, axis=0)
+        jj, ii = np.indices(kk.shape)
+        return T[kk, jj, ii].astype(np.float32)
 
     def section(self):
         T = self.T[:self.nz0]

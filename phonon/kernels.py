@@ -243,3 +243,17 @@ if AVAILABLE:
 else:                                                    # pragma: no cover
     _prange = range
     heat_adi = heat_adi_py
+
+
+if AVAILABLE:
+    @njit(parallel=True, fastmath=True, cache=True)
+    def colsum(uz, dpe_re, dif_re, idz, out):
+        """Per surface position (column): Re(Dpe) eta + Re(Dif) uz summed over depth (its share of dR/R)."""
+        nz, ny, nx = uz.shape
+        for j in prange(ny):
+            for i in range(nx):
+                a = 0.0
+                for k in range(nz):
+                    e = (uz[k, j, i] - (uz[k - 1, j, i] if k > 0 else 0.0)) * idz
+                    a += dpe_re[k, j, i] * e + dif_re[k, j, i] * uz[k, j, i]
+                out[j, i] = a

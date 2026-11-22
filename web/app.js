@@ -310,7 +310,7 @@ function sampleDialog() {
 }
 app.loadProject = p => {
   app.P = preparePhonon(p);
-  app.cell = null; app.cellKey = null; app.cellErr = null; app.res3 = null; app.res3s = null; app.res3sweep = null; app.res3conv = null; app.res4 = null; app.res3heat = null; app.res4heat = null;
+  app.cell = null; app.cellKey = null; app.cellErr = null; app.res3 = null; app.res3s = null; app.res3sweep = null; app.res3conv = null; app.res4 = null; app.res3heat = null; app.res4heat = null; app.res3cond = null;
   app.ui = { view3d: app.ui.view3d, vpEl: app.ui.vpEl };
   $('#stage').dataset.stage = '';
   app.changed('geom', { delay: 10 });

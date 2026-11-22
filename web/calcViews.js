@@ -8,10 +8,12 @@ import { depthModel } from './depthmodel.js';
 import { download, csvColumns, csvMatrix, dlButton, fileBase, mapGIF } from './export.js';
 import { hasDefect, resultKey } from './settings.js';
 import { heatView, heatOn } from './heatViews.js';
+import { topView, cscanSpot } from './topViews.js';
+import { condView } from './condViews.js';
 import { verdictView, scatterEta, scatterAnim, sweepView, metrics, judgeOpts } from './compareViews.js';
 
-const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)'], ['heat', '열 (온도 · 열반사)']];
-const CMP_TABS = [['verdict', '판정'], ['scat', '결함 산란파 (깊이 × 시간)'], ['scatAnim', '결함 산란파 애니메이션'], ['sweep', '스윕']];
+const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)'], ['heat', '열 (온도 · 열반사)'], ['top', '윗면 영상']];
+const CMP_TABS = [['verdict', '판정'], ['scat', '결함 산란파 (깊이 × 시간)'], ['scatAnim', '결함 산란파 애니메이션'], ['sweep', '스윕'], ['cond', '측정 조건 비교']];
 const BOUND_C = '#e8a33a', ECHO_C = '#1baf7a';
 
 export function renderCenter(app) {
@@ -26,11 +28,23 @@ export function renderCenter(app) {
     cmpOn ? h('div', { class: 'seg', title: '정상과 결함 비교 (배열 결함)' }, ...CMP_TABS.map(tb)) : null);
   const redraw = () => { if (app.stage === 'calc') renderCenter(app); };
   if (CMP_TABS.some(([k]) => k === u.calcTab)) {
-    const body = u.calcTab === 'verdict' ? verdictView(app) : u.calcTab === 'scat' ? scatterEta(app, redraw) : u.calcTab === 'scatAnim' ? scatterAnim(app, redraw) : sweepView(app);
+    const body = u.calcTab === 'verdict' ? verdictView(app) : u.calcTab === 'scat' ? scatterEta(app, redraw) : u.calcTab === 'scatAnim' ? scatterAnim(app, redraw) : u.calcTab === 'cond' ? condView(app, () => app.runConds?.()) : sweepView(app);
     el.replaceChildren(h('div', { class: 'panel' }, tabs, body));
     return;
   }
   if (u.calcTab === 'heat') { el.replaceChildren(h('div', { class: 'panel' }, tabs, heatView(app))); return; }
+  if (u.calcTab === 'top') {
+    const w = app.ui.which3 || 'ref', r0 = R[w];
+    const src = { optics: r0?.optics, r3: r0?.r3, grid: r0?.grid || app.cell?.ref, heat: app.res3heat?.[w] };
+    let gate = null;
+    if (R.ref?.r3 && R.def?.r3) { const m = metrics(null, null, R.ref.r3, R.def.r3, judgeOpts(app, R.ref, R.def)); gate = m.tWin; }
+    const cs = { a: R.ref?.r3?.cols, b: R.def?.r3?.cols, spot: cscanSpot(app), gate, tileable: true, tile: app.ui.top?.ctile ?? 3,
+      why: R.ref?.r3 && !R.ref.r3.cols ? '이 3D 결과에는 위치별 신호 기록이 없습니다 — 3D를 다시 계산하세요.' : null, label: '배열 결함 (모든 셀이 같은 결함)' };
+    const which = cmpOn ? h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px' }, h('span', { class: 'small' }, '윗면 지도 구조'),
+      h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함']].map(([k, l]) => h('button', { class: w === k ? 'on' : '', onclick: () => app.selectWhich?.(k) }, l)))) : null;
+    el.replaceChildren(h('div', { class: 'panel' }, tabs, which, topView(app, src, cs, () => { if (app.stage === 'calc' && app.ui.calcTab === 'top') renderCenter(app); })));
+    return;
+  }
   // reference / defect: each keeps its own results; the single-structure views show one of them
   const which = app.ui.which3 || 'ref';
   const whichBar = cmpOn && app.selectWhich ? h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px' },
