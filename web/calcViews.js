@@ -13,7 +13,8 @@ import { condView } from './condViews.js';
 import { verdictView, scatterEta, scatterAnim, sweepView, metrics, judgeOpts } from './compareViews.js';
 
 const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)'], ['heat', '열 (온도 · 열반사)'], ['top', '윗면 영상']];
-const CMP_TABS = [['verdict', '판정'], ['scat', '결함 산란파 (깊이 × 시간)'], ['scatAnim', '결함 산란파 애니메이션'], ['sweep', '스윕'], ['cond', '측정 조건 비교']];
+// the defect's scattered wave (defect - normal) is shown inside the wave tabs ("결함 − 정상" next to 정상 / 결함)
+const CMP_TABS = [['verdict', '판정'], ['sweep', '스윕'], ['cond', '측정 조건 비교']];
 const BOUND_C = '#e8a33a', ECHO_C = '#1baf7a';
 
 export function renderCenter(app) {
@@ -21,6 +22,7 @@ export function renderCenter(app) {
   const r = app.res3, u = app.ui, R = app.res3s || {};
   const cmpOn = hasDefect(app) || !!(R.ref?.r1 && R.def?.r1) || !!app.res3sweep?.rows.length;
   u.calcTab ??= 'dr';
+  if (u.calcTab === 'scat' || u.calcTab === 'scatAnim') { u.waveDiff = true; u.calcTab = u.calcTab === 'scat' ? 'eta' : 'anim'; }   // old tab names
   if (!cmpOn && CMP_TABS.some(([k]) => k === u.calcTab)) u.calcTab = 'dr';
   const tb = ([k, l]) => h('button', { class: u.calcTab === k ? 'on' : '', onclick: () => { u.calcTab = k; renderCenter(app); } }, l);
   const tabs = h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px' },
@@ -28,7 +30,7 @@ export function renderCenter(app) {
     cmpOn ? h('div', { class: 'seg', title: '정상과 결함 비교 (배열 결함)' }, ...CMP_TABS.map(tb)) : null);
   const redraw = () => { if (app.stage === 'calc') renderCenter(app); };
   if (CMP_TABS.some(([k]) => k === u.calcTab)) {
-    const body = u.calcTab === 'verdict' ? verdictView(app) : u.calcTab === 'scat' ? scatterEta(app, redraw) : u.calcTab === 'scatAnim' ? scatterAnim(app, redraw) : u.calcTab === 'cond' ? condView(app, () => app.runConds?.()) : sweepView(app);
+    const body = u.calcTab === 'verdict' ? verdictView(app) : u.calcTab === 'cond' ? condView(app, () => app.runConds?.()) : sweepView(app);
     el.replaceChildren(h('div', { class: 'panel' }, tabs, body));
     return;
   }
@@ -45,13 +47,21 @@ export function renderCenter(app) {
     el.replaceChildren(h('div', { class: 'panel' }, tabs, which, topView(app, src, cs, () => { if (app.stage === 'calc' && app.ui.calcTab === 'top') renderCenter(app); })));
     return;
   }
-  // reference / defect: each keeps its own results; the single-structure views show one of them
-  const which = app.ui.which3 || 'ref';
-  const whichBar = cmpOn && app.selectWhich ? h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px' },
-    h('span', { class: 'small' }, '보는 구조'),
+  // reference / defect: each keeps its own results; the single-structure views show one of them. The wave tabs
+  // (depth x time, animation) also offer the defect's scattered wave: defect - normal, exact (computed in lockstep)
+  const which = app.ui.which3 || 'ref', wave = u.calcTab === 'eta' || u.calcTab === 'anim';
+  const diffOk = wave && !!(R.ref?.r1 && R.def?.r1), diff = diffOk && !!u.waveDiff;
+  const whichBar = cmpOn && app.selectWhich ? h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px;flex-wrap:wrap' },
+    h('span', { class: 'small' }, wave ? '보는 것' : '보는 구조'),
     h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함']].map(([k, l]) =>
-      h('button', { class: which === k ? 'on' : '', onclick: () => app.selectWhich(k) }, l + (R[k] ? ' ✓' : ' (계산 안 함)')))),
-    h('span', { class: 'small muted' }, '✓ = 계산한 결과가 있음')) : null;
+      h('button', { class: !diff && which === k ? 'on' : '', onclick: () => { u.waveDiff = false; app.selectWhich(k); } }, l + (R[k] ? ' ✓' : ' (계산 안 함)'))),
+      ...(wave ? [h('button', { class: diff ? 'on' : '', disabled: !diffOk, title: diffOk ? '결함 구조의 음파에서 정상 구조의 음파를 뺀 것 — 결함 때문에 새로 생긴 파동(결함 산란파)만 남습니다' : '정상 · 결함을 함께 계산하면 볼 수 있습니다',
+        onclick: () => { u.waveDiff = true; renderCenter(app); } }, '결함 − 정상 (결함 산란파)')] : [])),
+    h('span', { class: 'small muted' }, wave ? '정상 / 결함 = 그 구조의 음파 전체, 결함 − 정상 = 결함이 바꾼 부분만' : '✓ = 계산한 결과가 있음')) : null;
+  if (diff) {
+    el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, u.calcTab === 'eta' ? scatterEta(app, redraw) : scatterAnim(app, redraw)));
+    return;
+  }
   if (!r) { el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, h('div', { class: 'muted' }, which === 'def' ? '결함 구조는 아직 계산하지 않았습니다 — 왼쪽 1D 계산을 누르면 정상과 함께 계산합니다.' : '왼쪽에서 계산을 시작하세요. 1D 계산은 RCWA 광학 맵을 포함해 몇 초–수십 초입니다.'))); return; }
   const body = u.calcTab === 'optics' ? opticsView(app, r) : u.calcTab === 'eta' ? etaView(app, r) : u.calcTab === 'anim' ? animView(app, r) : drView(app, r);
   el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, body));
