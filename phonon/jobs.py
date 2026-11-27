@@ -289,7 +289,20 @@ def heat_one(g, st, q, w0, w1, label, maps=None):
             'snaps': snaps, 'T0mean': float((T0 * T0).sum() / (T0.sum() or 1.0)), 'T0max': float(T0.max()),
             'tEnd': t_end, 'rInt': R_int * 1e9, 'fluence': flu, 'buried': bool(F.buried(g)),
             'absFrac': float(pm['qsum']), 'Rfilm': Rfilm, 'kSub': kSub, 'kPar': kPar, 'tFilm': tFilm,
-            'surf': ({'t': [float(x) for x in r['surf_t']], 'shape': list(r['surf'].shape), 'T': b64f(r['surf'])} if r.get('surf') is not None else None)}
+            'surf': ({'t': [float(x) for x in r['surf_t']], 'shape': list(r['surf'].shape), 'T': b64f(r['surf'])} if r.get('surf') is not None else None),
+            'cap': b64f((h.C if h.dims == '1d' else h.C.mean(axis=(1, 2)))[:h.nz0]),          # row heat capacity J/(m^3 K)
+            'Dtop': _dtop(ids, g.mats, ks - top)}
+
+
+def _dtop(ids, mats, k0):
+    """Thermal diffusivity k / (rho c) [m^2/s] of the most common material in the top row (for a sqrt(D t) guide)."""
+    from . import materials as Mt
+    row = ids[k0].ravel()
+    row = row[row > 0]
+    if not row.size:
+        return None
+    m = Mt.get(mats[int(np.bincount(row).argmax()) - 1])
+    return float(m.kth / m.cv)
 
 
 def worker_heat(req, q):

@@ -11,7 +11,7 @@ import { download, csvColumns, dlButton, fileBase } from './export.js';
 export const heatKey = (app, w) => { const C = calcOf(app.P); return hashOf([resultKey(app, w), C.heatEnd, C.rInt]); };
 export function decodeHeat(x, grid, key) {
   if (!x) return null;
-  const d = { ...x, key, grid, t: f32(x.t), dR: f32(x.dR), left: f32(x.left), top: f32(x.top), prof: f32(x.prof) };
+  const d = { ...x, key, grid, t: f32(x.t), dR: f32(x.dR), left: f32(x.left), top: f32(x.top), prof: f32(x.prof), cap: x.cap ? f32(x.cap) : null };
   d.snaps = (x.snaps || []).map(s => ({ t: s.t, shape: s.shape, T: f32(s.T) }));
   return d;
 }
@@ -19,6 +19,7 @@ const fmtK = v => (v == null || !isFinite(v) ? '—' : (v < 1 ? v.toPrecision(2)
 const at = (H, tp) => { let i = 0; while (i < H.t.length - 1 && H.t[i] < tp) i++; return i; };
 
 export function heatView(app) {
+  mapView.redraw = () => app.renderStage();
   const R = app.res3heat || {}, A = R.ref, B = R.def;
   if (!A) return h('div', { class: 'muted' }, '왼쪽 "열 (확산 · 열반사)"에서 열 계산을 실행하세요 (1D 몇 초, 3D 수십 초). 흡수된 발생 레이저 에너지가 퍼지고 구조 밖(기판)으로 빠져나가는 과정과 열반사 신호를 계산합니다.');
   const stale = [A, B].filter(Boolean).some(x => x.key !== heatKey(app, x === A ? 'ref' : 'def'));
@@ -60,7 +61,7 @@ export function heatView(app) {
     h('div', { class: 'small', style: 'margin-top:16px;font-weight:600;display:flex;gap:10px;align-items:center' }, '온도 분포 (가로 평균, 깊이 × 시간)',
       B ? h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함']].map(([k, l]) => h('button', { class: (u.which || 'ref') === k ? 'on' : '', onclick: () => { u.which = k; app.renderStage(); } }, l))) : null),
     mapView(H),
-    H.snaps.length ? snapsView(H) : null,
+    snapsView(H),
     h('div', { class: 'small muted', style: 'margin-top:10px' }, '열반사 계수(dn/dT)는 재료표의 대략값이라 신호의 절대 크기는 참고용입니다. 열전도율 · 열용량은 셀 · 복셀 단계 재료표에서 바꿀 수 있습니다(박막 값은 벌크보다 작은 경우가 많음). 남은 열 = 계산 영역(구조 + 기판 300 nm) 안의 열 ÷ 처음 흡수된 열.'));
 }
 
@@ -95,33 +96,76 @@ function pileView(app, A, B) {
       h('span', { class: 'small' }, '점 지름 (nm)'), h('input', { type: 'number', step: 100, min: 100, value: C.heatSpot || 2000, disabled: C.spot > 0, style: 'width:90px', onchange: e => { calcOf(app.P).heatSpot = Math.max(100, +e.target.value || 2000); app.changed('calc'); } })));
 }
 
-function mapView(H) {
-  const nt = H.nt, nz = H.nz, k0 = H.kTop || 0;
-  // show the depth the heat reaches (rows where T ever exceeds 1 % of the maximum, plus a margin)
-  let mx = 0, deep = 0;
+// depth (rows from the top) that holds the heat: the deepest row where T ever exceeds 1 % of the maximum, x1.3
+function reach(H) {
+  const { nt, nz } = H, k0 = H.kTop || 0;
+  let mx = 0, deep = k0;
   for (let k = k0; k < nz; k++) for (let t = 0; t < nt; t++) mx = Math.max(mx, H.prof[t * nz + k]);
   for (let k = k0; k < nz; k++) for (let t = 0; t < nt; t++) if (H.prof[t * nz + k] > 0.01 * mx) { deep = k; break; }
-  const rows = Math.min(nz - k0, Math.max(Math.round(200 / H.dz), Math.ceil((deep - k0 + 1) * 1.3))), img = new Float32Array(rows * nt);
-  for (let k = 0; k < rows; k++) for (let t = 0; t < nt; t++) img[k * nt + t] = H.prof[t * nz + k + k0];
-  const cv = drawImage(h('canvas'), img, nt, rows, 'heat', [0, mx || 1], { hover: (t, k, v) => `${H.t[t].toFixed(H.t[t] < 10 ? 1 : 0)} ps · 깊이 ${((k + 0.5) * H.dz).toFixed(0)} nm · ${v.toPrecision(3)} K` });
+  return Math.min(nz - k0, Math.max(Math.round(100 / H.dz), Math.ceil((deep - k0 + 1) * 1.3)));
+}
+const tLabel = t => (t < 1000 ? `${t.toFixed(t < 10 ? 1 : 0)} ps` : `${(t / 1000).toFixed(t < 1e4 ? 2 : 1)} ns`);
+
+// (1) T(z) at a few times, (2) depth holding 50 % / 90 % of the heat vs time with the sqrt(D t) guide, (3) the map
+function mapView(H) {
+  const { nt, nz } = H, k0 = H.kTop || 0, rows = reach(H), u = (mapView.u ??= { norm: true });
+  const zs = Array.from({ length: rows }, (_, k) => (k + 0.5) * H.dz);
+  const pick = [10, 100, 1000, H.tEnd].map(tp => at(H, tp)).filter((v, i, a) => a.indexOf(v) === i);
+  const cols = ['#3b6fd8', '#22a06b', '#e0952a', '#d03b3b'];
+  const prof = pick.map((ti, i) => ({ name: tLabel(H.t[ti]), color: cols[i % 4], xs: zs, ys: zs.map((_, k) => H.prof[ti * nz + k + k0]) }));
+  const out = [
+    h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '깊이별 온도 (가로 평균) — 시간이 지나며 열이 아래로 퍼지는 모습'),
+    lineChart(prof, { height: 240, xlabel: '깊이 (nm)', ylabel: '온도 상승 (K)', legend: true })];
+  if (H.cap) {
+    const cap = H.cap, d50 = [], d90 = [], ts = [];
+    for (let ti = 1; ti < nt; ti++) {
+      let tot = 0; for (let k = 0; k < nz - k0; k++) tot += cap[k + k0] * H.prof[ti * nz + k + k0];
+      if (!(tot > 0)) continue;
+      let acc = 0, a50 = null, a90 = null;
+      for (let k = 0; k < nz - k0; k++) { acc += cap[k + k0] * H.prof[ti * nz + k + k0]; if (a50 == null && acc >= 0.5 * tot) a50 = (k + 1) * H.dz; if (acc >= 0.9 * tot) { a90 = (k + 1) * H.dz; break; } }
+      ts.push(H.t[ti]); d50.push(a50); d90.push(a90 ?? (nz - k0) * H.dz);
+    }
+    const ser = [{ name: '열의 50%가 들어 있는 깊이', color: '#e0952a', xs: ts, ys: d50 }, { name: '열의 90%가 들어 있는 깊이', color: '#d03b3b', xs: ts, ys: d90 }];
+    if (H.Dtop) ser.push({ name: '확산 길이 √(D t) (맨 윗막 재료)', color: '#888', dash: true, xs: ts, ys: ts.map(t => Math.sqrt(H.Dtop * t * 1e-12) * 1e9) });
+    out.push(h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '열이 퍼진 깊이 (구조 안 열 기준)'),
+      lineChart(ser, { height: 220, xlabel: '시간 (ps, 로그 눈금)', ylabel: '깊이 (nm)', logX: true, legend: true }),
+      h('div', { class: 'small muted' }, '점선(확산 길이)보다 곡선이 낮으면 아래 막(예: 산화막)이 열을 막고 있다는 뜻입니다. 90% 깊이가 구조 바닥에 닿으면 열이 기판으로 빠져나가기 시작합니다.'));
+  }
+  // map: depth (cropped) x log time; optionally each time scaled to its own maximum (shows how deep the heat goes)
+  const img = new Float32Array(rows * nt);
+  let mx = 0;
+  for (let t = 0; t < nt; t++) {
+    let m = 0; for (let k = 0; k < rows; k++) m = Math.max(m, H.prof[t * nz + k + k0]);
+    for (let k = 0; k < rows; k++) { const v = H.prof[t * nz + k + k0]; img[k * nt + t] = u.norm ? (m > 0 ? v / m : 0) : v; mx = Math.max(mx, v); }
+  }
+  const rg = u.norm ? [0, 1] : [0, mx || 1];
+  const cv = drawImage(h('canvas'), img, nt, rows, 'inferno', rg, { hover: (t, k, v) => `${tLabel(H.t[t])} · 깊이 ${((k + 0.5) * H.dz).toFixed(0)} nm · ${u.norm ? (100 * v).toFixed(0) + '% (그 시각 최대 대비)' : v.toPrecision(3) + ' K'}` });
   const l0 = Math.log10(Math.max(H.t[1], 1e-3)), l1 = Math.log10(H.t[nt - 1]);
-  return h('div', {}, framed(cv, { cssW: 640, cssH: 300, x: { lo: l0, hi: l1, label: 'log₁₀ 시간 (ps) — 0 = 1 ps, 3 = 1 ns, 4 = 10 ns' }, y: { lo: 0, hi: rows * H.dz, label: '깊이 (nm)' } }),
-    colorbar('heat', 0, mx || 1, '온도 상승 (K, 가로 평균)'));
+  out.push(h('div', { class: 'small', style: 'margin-top:16px;font-weight:600;display:flex;gap:10px;align-items:center' }, '온도 지도 (가로 평균, 깊이 × 시간)',
+    h('label', { class: 'small', style: 'font-weight:normal;display:inline-flex;gap:4px;align-items:center' },
+      h('input', { type: 'checkbox', checked: u.norm, onchange: e => { u.norm = e.target.checked; mapView.redraw?.(); } }), '시각마다 그 시각 최대로 맞춤 (열이 닿은 깊이가 잘 보임)')),
+    framed(cv, { cssW: 640, cssH: 260, x: { lo: l0, hi: l1, label: 'log₁₀ 시간 (ps) — 0 = 1 ps, 3 = 1 ns, 4 = 10 ns' }, y: { lo: 0, hi: rows * H.dz, label: '깊이 (nm)' } }),
+    colorbar('inferno', rg[0], rg[1], u.norm ? '그 시각 최대 대비' : '온도 상승 (K)'));
+  return h('div', {}, ...out);
 }
 
+// 3D sections (y-middle x-z), cropped to the heated depth, depth stretched, each with its own colour range
 function snapsView(H) {
-  let mx = 0;
-  for (const s of H.snaps) for (const v of s.T) mx = Math.max(mx, v);
+  if (!H.snaps.length) return h('div', { class: 'small muted', style: 'margin-top:14px' }, '3D 온도 단면은 "열 계산 3D"에서 나옵니다 (1D는 가로 평균만).');
+  const k0 = H.kTop || 0, rows = reach(H);
   return h('div', {},
-    h('div', { class: 'small', style: 'margin-top:14px;font-weight:600' }, '3D 온도 단면 (가운데 x–z, 같은 색 범위)'),
-    h('div', { style: 'display:flex;gap:12px;flex-wrap:wrap' }, ...H.snaps.map(s => {
-      const [nz, nx] = s.shape, k0 = H.kTop || 0, rows = Math.min(nz - k0, Math.round(1500 / H.dz)), img = new Float32Array(rows * nx);
-      for (let k = 0; k < rows; k++) for (let i = 0; i < nx; i++) img[k * nx + i] = s.T[(k + k0) * nx + i];
-      const cv = drawImage(h('canvas'), img, nx, rows, 'heat', [0, mx || 1], { hover: (i, k, v) => `깊이 ${((k + 0.5) * H.dz).toFixed(0)} nm · ${v.toPrecision(3)} K` });
-      cv.style.cssText = `width:${Math.max(120, Math.min(220, nx * 4))}px;height:${Math.min(320, rows * 1.2)}px;image-rendering:pixelated;border:1px solid var(--line)`;
-      return h('div', { class: 'small', style: 'text-align:center' }, cv, h('div', {}, s.t < 1000 ? `${s.t.toFixed(0)} ps` : `${(s.t / 1000).toFixed(1)} ns`));
+    h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, `3D 온도 단면 (가운데 x–z, 열이 닿은 깊이 ${(rows * H.dz).toFixed(0)} nm까지, 깊이를 늘려 그림, 단면마다 자기 최고값에 색을 맞춤)`),
+    h('div', { style: 'display:flex;gap:14px;flex-wrap:wrap' }, ...H.snaps.map(s => {
+      const [nzS, nx] = s.shape, R = Math.min(rows, nzS - k0), img = new Float32Array(R * nx);
+      let mx = 0;
+      for (let k = 0; k < R; k++) for (let i = 0; i < nx; i++) mx = Math.max(mx, s.T[(k + k0) * nx + i]);
+      // square-root colour scale: the heat sits in a few hot cells early on; sqrt keeps the warm surroundings visible
+      for (let k = 0; k < R; k++) for (let i = 0; i < nx; i++) img[k * nx + i] = Math.sqrt(Math.max(0, s.T[(k + k0) * nx + i]) / (mx || 1));
+      const cv = drawImage(h('canvas'), img, nx, R, 'inferno', [0, 1], { hover: (i, k, v) => `깊이 ${((k + 0.5) * H.dz).toFixed(0)} nm · ${(v * v * mx).toPrecision(3)} K` });
+      cv.style.cssText = 'width:200px;height:200px;image-rendering:pixelated;border:1px solid var(--line)';
+      return h('div', { class: 'small', style: 'text-align:center' }, cv, h('div', {}, `${tLabel(s.t)} · 최고 ${fmtK(mx)}`));
     })),
-    colorbar('heat', 0, mx || 1, '온도 상승 (K)'));
+    h('div', { class: 'small muted' }, '밝을수록 뜨거움: 색 = √(온도 ÷ 그 단면 최고) — 작은 온도도 보이게 제곱근 눈금 (마우스를 올리면 실제 K). 세로는 깊이 0 ~ 위 표시 깊이, 가로는 셀 폭.'));
 }
 
 // thermoreflectance of structure w interpolated onto acoustic times (ps), or null
