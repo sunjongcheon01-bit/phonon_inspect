@@ -21,7 +21,7 @@ import { topView, cscanSpot } from './topViews.js';
 
 const singleOf = P => {
   const s = (P.phonon.single ??= {});
-  for (const [k, v] of Object.entries({ spot: 2000, tiles: 5, offX: 0, offY: 0, direct: false })) if (s[k] === undefined) s[k] = v;
+  for (const [k, v] of Object.entries({ spot: 2000, tiles: 5, offX: 0, offY: 0, direct: false, superEnd: 0, cut: false, cutMargin: 300 })) if (s[k] === undefined) s[k] = v;
   if (s.tiles % 2 === 0) s.tiles += 1;           // odd: the defect sits in the middle
   return s;
 };
@@ -32,13 +32,15 @@ const bytes = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixe
 const cellArea = app => { const g = app.cell?.ref; return g ? g.nx * g.hx * g.ny * g.hy : null; };
 // the defective cell's share of the reference signal under a Gaussian spot (pump x probe at the defect, offset r)
 const share = (d, A, r = 0) => Math.min(1, 16 * A / (Math.PI * d * d)) * Math.exp(-16 * r * r / (d * d));
-const superKey = (app, S) => hashOf([resultKey(app, 'def'), S.tiles, S.direct ? [S.spot, S.offX, S.offY] : null]);
+const superKey = (app, S) => hashOf([resultKey(app, 'def'), S.tiles, S.direct ? [S.spot, S.offX, S.offY] : null, S.superEnd || 0, !!S.cut]);
 
 function cost(app, S) {
   const e = estimates(app);
   if (!e) return null;
-  const n2 = S.tiles * S.tiles, sp = speed(app);
-  return { t: e.cells * n2 * e.steps * sp.cs * sp.pair + 10, mem: e.cells * n2 * 2 * 170, cells: e.cells * n2 };
+  // uniform illumination: the reference is the unit cell (1 + N^2 cells instead of 2 N^2); a shorter time scales the steps
+  const n2 = S.tiles * S.tiles, sp = speed(app), C = calcOf(app.P), fT = S.superEnd > 0 ? S.superEnd / C.tEnd : 1;
+  const k = S.direct ? 2 * n2 : n2 + 1;
+  return { t: e.cells * k * e.steps * fT * sp.cs * (sp.pair / 2) + 10, mem: e.cells * k * 170, cells: e.cells * n2 };
 }
 
 // tiled voxel grid (for the structure overlay of the animation): centre cell from `def`
@@ -72,7 +74,7 @@ async function runSuper(app) {
       app.renderStage(); app.renderFlow();
     };
     const res = await runJob({ kind: 'super', vox: voxFile(g.ref, 'ref'), vox2: voxFile(g.def, 'def'), mats: matsCfg(app),
-      settings: { ...C, N, spot: S.direct ? S.spot : 0, offX: S.offX, offY: S.offY }, meta: { stage: 4, label: `슈퍼셀 ${N} × ${N}` } },
+      settings: { ...C, N, spot: S.direct ? S.spot : 0, offX: S.offX, offY: S.offY, superEnd: S.superEnd, cut: S.cut }, meta: { stage: 4, label: `슈퍼셀 ${N} × ${N}` } },
     { job, onProgress: (f, m) => app.tray.progress(f, m), onPartial: p => { if (p.r3A) put(p); } });
     if (res) { put(res); app.tray.done(`슈퍼셀 ${N} × ${N} 완료 · ${dur((performance.now() - t0) / 1000)}`); }
     else app.tray.done('계산을 중지했습니다');
@@ -188,7 +190,13 @@ function renderLeft(app) {
     h('div', { class: 'seg', style: 'margin:6px 0' }, ...[[false, '균일 조명 (권장)'], [true, '점을 직접 넣기']].map(([k, l]) =>
       h('button', { class: S.direct === k ? 'on' : '', disabled: busy, title: k ? '가우시안 발생 · 측정 레이저를 슈퍼셀에 직접 넣습니다. 슈퍼셀이 점보다 충분히 넓을 때만 (L ≥ 1.5 d) 단일 결함입니다' : '슈퍼셀을 고르게 비춰 결함 셀 하나의 강도를 구하고, 점 안 몫을 곱합니다 (점이 셀보다 훨씬 클 때 정확)',
         onclick: () => { singleOf(app.P).direct = k; app.changed('single'); } }, l))),
+    h('div', { class: 'pair' },
+      num('superEnd', '계산 시간 (ps, 0 = 3단계 값)', 50, '슈퍼셀만 이 시간까지 계산합니다. 첫 메아리만 보면 짧게(예: 300 ps) 잡아 빠르게 — 깊이 자르기와 함께 쓰면 더 많이 자를 수 있음', 0),
+      h('div', { class: 'field' }, h('label', { title: '결함보다 "가장 빠른 음속 × 계산 시간 ÷ 2"만큼 아래까지만 계산합니다. 그보다 아래에서 반사된 파는 계산 시간 안에 돌아올 수 없으므로 결과가 그대로입니다 (자른 면은 흡수층). 계산 시간이 짧고 구조가 깊을수록 많이 줄어듭니다' }, '깊이 자르기 (자동, 결과 그대로)'),
+        h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center' },
+          h('input', { type: 'checkbox', checked: !!S.cut, disabled: busy, onchange: e => { singleOf(app.P).cut = e.target.checked; app.changed('single'); } }), '켜기'))),
     btn, costEl,
+    !S.direct ? h('div', { class: 'small muted', style: 'margin-top:4px' }, '빠른 계산: 고른 조명에서는 정상 슈퍼셀이 단위셀을 이어 붙인 것과 똑같으므로, 정상은 단위셀로 계산하고 이어 붙입니다 (결과 동일).') : null,
     h('button', { disabled: busy || !hasDefect(app), style: 'width:100%;margin-top:6px', title: '같은 슈퍼셀(정상, 가운데 결함)에서 열 확산과 열반사를 3D로 계산합니다. 열 설정(계산 시간, 계면 열저항)은 3단계 것을 씁니다',
       onclick: () => runSuperHeat(app) }, `슈퍼셀 ${S.tiles} × ${S.tiles} 열 계산 (3D)`),
     busy ? h('button', { class: 'danger', style: 'width:100%;margin-top:6px', onclick: () => { if (app.job) app.job.cancelled = true; } }, '■ 계산 중지') : null);

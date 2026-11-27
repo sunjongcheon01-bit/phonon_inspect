@@ -457,7 +457,7 @@ def run_lockstep(sims, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), on_snap=None, cb=
     """Steps several sims (e.g. reference and defect) with one common time step, so fields at the same instants can
     be subtracted exactly (on_snap(t_ps, sims) at the snapshot times). Returns one result dict per sim (as Sim.run,
     without the embedded section snapshots)."""
-    if len({s.ids.shape for s in sims}) != 1:
+    if len({s.ids.shape[0] for s in sims}) != 1:          # same depth (the lateral size may differ: unit cell + supercell)
         raise ValueError('정상 / 결함 구조의 복셀 격자 크기가 다릅니다 (영역이나 깊이가 바뀌는 결함은 아직 지원하지 않음)')
     dt = min(s.dt for s in sims)
     for s in sims:

@@ -308,7 +308,9 @@ def worker_heat(req, q):
             mA = S.unit_maps(gs[0], pump, probe, nharm, None, loc)
             mB = S.unit_maps(gs[1], pump, probe, nharm, None, loc)
             sgA, sgB = S.grids(gs[0], gs[1], N)
-            for i, (sg, m, tag, lab) in enumerate(((sgA, S.super_maps(mA, None, N, gs[0], spot, off), 'A', ' (정상 슈퍼셀)'),
+            # uniform illumination: the reference supercell is the unit cell repeated -> heat of the unit cell (exact)
+            refA = (gs[0], mA) if not spot else (sgA, S.super_maps(mA, None, N, gs[0], spot, off))
+            for i, (sg, m, tag, lab) in enumerate(((refA[0], refA[1], 'A', ' (정상)'),
                                                    (sgB, S.super_maps(mA, mB, N, gs[0], spot, off), 'B', ' (가운데 결함)'))):
                 out['heat' + tag] = heat_one(sg, st, q, i / 2, (i + 1) / 2, lab, maps=m)
             out['N'] = N
@@ -337,31 +339,52 @@ def worker_super(req, q):
         spot, off = float(st.get('spot') or 0), (float(st.get('offX') or 0), float(st.get('offY') or 0))
         prog = lambda a, b, msg: (lambda f: q.put(('progress', a + (b - a) * f, msg)))
         loc = st.get('optMode') == 'local'
+        # faster: (1) with uniform illumination the reference supercell is the unit cell repeated -> computed as the
+        # unit cell and tiled where needed (exact); (2) optionally only down to where no echo from below can come back
+        # within the computed time (margin below the defect = fastest sound speed x time / 2: exact in the window)
+        if float(st.get('superEnd') or 0) > 0:
+            tEnd = float(st['superEnd'])
+        cut, vmax_full = None, None
+        if st.get('cut'):
+            from . import materials as Mt
+            vmax_full = max(Mt.get(m).vL for m in set(gA.mats) | set(gB.mats))      # m/s = nm/ns
+            gA, gB, cut = S.cut_depth(gA, gB, vmax_full * 1e-3 * tEnd / 2)
         mA = S.unit_maps(gA, pump, probe, nharm, prog(0.0, 0.05, '광학 맵 (정상 단위셀)'), loc)
         mB = S.unit_maps(gB, pump, probe, nharm, prog(0.05, 0.10, '광학 맵 (결함 단위셀)'), loc)
         q.put(('progress', 0.10, f'슈퍼셀 {N} × {N} 만드는 중'))
+        unitRef = not spot and not st.get('refFull')
         sgA, sgB = S.grids(gA, gB, N)
-        oA, oB = S.super_maps(mA, None, N, gA, spot, off), S.super_maps(mA, mB, N, gA, spot, off)
-        sims = [F.Sim(sgA, wl=pump, probe_wl=probe, optics='rcwa', optmaps=oA, atten=atten, fluence=flu),
-                F.Sim(sgB, wl=pump, probe_wl=probe, optics='rcwa', optmaps=oB, atten=atten, fluence=flu)]
+        oB = S.super_maps(mA, mB, N, gA, spot, off)
+        if unitRef:
+            simA = F.Sim(gA, wl=pump, probe_wl=probe, optics='rcwa', optmaps=mA, atten=atten, fluence=flu)
+            oA = mA
+        else:
+            oA = S.super_maps(mA, None, N, gA, spot, off)
+            simA = F.Sim(sgA, wl=pump, probe_wl=probe, optics='rcwa', optmaps=oA, atten=atten, fluence=flu)
+        simB = F.Sim(sgB, wl=pump, probe_wl=probe, optics='rcwa', optmaps=oB, atten=atten, fluence=flu)
+        sims = [simA, simB]
+        if cut and vmax_full:            # keep the uncut grid's time step (the cut may remove the fastest material)
+            for s_ in sims:
+                s_.dt = min(s_.dt, s_.dt * s_.vmax / vmax_full)
+        viewA = S.Tiled(simA, N) if unitRef else simA                # what the stores / records of the reference see
         out = {}
         for s, tag, o in zip(sims, 'AB', (oA, oB)):
             p = pack_optics(o, s.k_surf)
             p.update(fluence=flu, dTpeak=s.dTpeak, dTmean=s.dTmean)
             out['opt' + tag] = p
         out['info'] = {'N': N, 'spot': spot, 'off': list(off), 'L': [N * gA.ids.shape[2] * gA.hx, N * gA.ids.shape[1] * gA.hy],
-                       'cells': int(sims[0].nx * sims[0].ny * sims[0].nz)}
+                       'cells': int(simB.nx * simB.ny * simB.nz), 'unitRef': unitRef, 'cut': cut, 'tEnd': tEnd}
         q.put(('partial', dict(out)))
         base = req.get('_store')
-        stores = [FrameStore(base + '_A', sims[0]), FrameStore(base + '_B', sims[1]), FrameStore(base, sims[0], pair_comps)] if base else None
+        stores = [FrameStore(base + '_A', viewA), FrameStore(base + '_B', simB), FrameStore(base, viewA, pair_comps)] if base else None
 
         def snap(t, ss):
-            for st_, x in zip(stores, (ss[0], ss[1], ss)):
+            for st_, x in zip(stores, (viewA, simB, (viewA, simB))):
                 st_.add(t, x)
-        crs = [ColRec(base + '_A', sims[0]), ColRec(base + '_B', sims[1])] if base else None
+        crs = [ColRec(base + '_A', viewA), ColRec(base + '_B', simB)] if base else None
         rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
-                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}, 정상 · 결함 함께)')),
-                            on_rec=(lambda t, ss: (crs[0].add(t, ss[0]), crs[1].add(t, ss[1]))) if crs else None)
+                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}{", 정상은 단위셀로" if unitRef else ", 정상 · 결함 함께"})')),
+                            on_rec=(lambda t, ss: (crs[0].add(t, viewA), crs[1].add(t, simB))) if crs else None)
         out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
         out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
         if stores:

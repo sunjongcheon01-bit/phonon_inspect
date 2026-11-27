@@ -87,6 +87,52 @@ def super_maps(mA, mB, N, g, spot, offset=(0.0, 0.0)):
     return pump, pump if sA is pA else dict(pump, R=sA['R'])
 
 
+class Tiled:
+    """A unit-cell simulation seen as its N x N tiling (the reference supercell under uniform illumination IS the
+    unit cell repeated, exactly): the fields the frame stores, the column record and the scattered-wave difference
+    read, tiled on demand. The column signal is divided by N^2 (each copy carries 1 / N^2 of the measured dR/R)."""
+
+    def __init__(self, sim, N):
+        self.sim, self.N = sim, N
+        self.nx, self.ny, self.nz = sim.nx * N, sim.ny * N, sim.nz
+        self.dx, self.dy, self.dz, self.k_surf = sim.dx, sim.dy, sim.dz, sim.k_surf
+
+    def _t(self, a):
+        return np.tile(a, (1, self.N, self.N)) if a.ndim == 3 else np.tile(a, (self.N, self.N))
+
+    @property
+    def uz(self):
+        return self._t(self.sim.uz)
+
+    def strain(self):
+        return self._t(self.sim.strain())
+
+    def split_strain(self):
+        return tuple(self._t(a) for a in self.sim.split_strain())
+
+    def column_signal(self):
+        c = self.sim.column_signal()
+        return None if c is None else self._t(c) / (self.N * self.N)
+
+
+def cut_depth(gA, gB, margin_nm=300.0):
+    """Both grids down to `margin_nm` below the deepest row where they differ (the defect); deeper layers only add
+    echoes from below the defect. The FDTD pads the cut with the last row's material and an absorbing layer, so
+    nothing reflects from the cut. Returns (gA, gB, cut depth in nm or None when nothing was cut)."""
+    nz = min(gA.ids.shape[0], gB.ids.shape[0])
+    a, b = gA.ids[:nz], gB.ids[:nz]
+    if a.shape != b.shape:
+        return gA, gB, None
+    diff = np.where(np.any(a != b, axis=(1, 2)))[0]
+    if not len(diff):
+        return gA, gB, None
+    kc = min(nz, int(diff[-1]) + 1 + int(round(margin_nm / gA.hz)))
+    if kc >= nz:
+        return gA, gB, None
+    mk = lambda g: Grid(g.ids[:kc].copy(), g.mats, g.hx, g.hy, g.hz, name=g.name, info=dict(g.info or {}))
+    return mk(gA), mk(gB), kc * gA.hz
+
+
 def grids(gA, gB, N):
     """Reference supercell (all reference cells) and defect supercell (centre cell from gB), on one material list."""
     mats, a, b = merge_mats(gA, gB)
