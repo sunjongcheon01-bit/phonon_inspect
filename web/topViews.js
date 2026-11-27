@@ -41,9 +41,10 @@ function mapsView(app, src, redraw) {
     body = h('div', {}, panel(lab, d, ny, nx, g.hx, g.hy, 'heat', rg, tile), colorbar('heat', rg[0], rg[1], lab),
       dlButton('CSV: 이 지도', lab, () => download(`${fileBase(app)}_윗면_${u.map}.csv`, csvMatrix('y (nm) \\ x (nm)', Array.from({ length: nx }, (_, i) => (i + 0.5) * g.hx), Array.from({ length: ny }, (_, j) => (j + 0.5) * g.hy), (j, i) => d[j * nx + i]))));
   } else if (u.map === 'u') {
-    src._surf ??= {};
-    const S = src._surf[store];
-    if (!S) { src._surf[store] = { loading: true }; getJSON(`/api/surface?store=${store}`).then(d => { src._surf[store] = { ...d, u: f32(d.u) }; redraw(); }).catch(e => { src._surf[store] = { error: e.message }; redraw(); }); }
+    // cached on the result object (src itself is rebuilt on every redraw: caching on it refetched forever)
+    const cache = (app._surf ??= {});
+    const S = cache[store];
+    if (!S) { cache[store] = { loading: true }; getJSON(`/api/surface?store=${store}`).then(d => { cache[store] = { ...d, u: f32(d.u) }; redraw(); }).catch(e => { cache[store] = { error: e.message }; redraw(); }); }
     if (!S || S.loading) body = h('div', { class: 'muted' }, '표면 움직임 불러오는 중…');
     else if (S.error) body = h('div', { class: 'note err' }, '표면 움직임을 읽지 못했습니다 (보관하지 않은 이전 결과는 지워졌을 수 있음): ' + S.error);
     else body = timeMaps(app, '표면 움직임 u_z (pm)', S.u, S.shape, S.t, S.hx, S.hy, 'div', S.scale, tile, u, redraw);
