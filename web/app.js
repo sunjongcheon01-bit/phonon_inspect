@@ -47,16 +47,26 @@ function preparePhonon(p) {
 export const cellKeyOf = P => hashOf([geomKey(P), P.phonon.cell]);
 
 /* ---------------- tray ---------------- */
+const fmtDur = s => (s < 90 ? `${Math.max(1, s).toFixed(0)}초` : s < 5400 ? `${(s / 60).toFixed(0)}분` : `${(s / 3600).toFixed(1)}시간`);
 const tray = {
   start(label, cancellable = true) {
     $('#trayState').textContent = label; $('#trayState').className = 'tray-state';
     $('#trayBar').style.width = '0%'; $('#trayCancel').hidden = !cancellable; $('#trayEta').textContent = '';
-    this.t0 = performance.now();
+    this.t0 = Date.now(); this.smp = [];
   },
+  // Remaining time from the speed of the last ~2 min within the current step (the message): the steps of a run
+  // (optics, 1D, 3D) take very different shares of the time, a re-attached job's page has not seen its start, and
+  // a pause (PC asleep) must not count. Wall clock, so a sleep shows up as a gap between polls.
   progress(f, msg) {
     $('#trayBar').style.width = (100 * f).toFixed(1) + '%';
-    const el = (performance.now() - this.t0) / 1000;
-    $('#trayEta').textContent = (msg ? msg + ' · ' : '') + (f > 0.05 && f < 1 ? `남은 시간 약 ${Math.max(1, Math.round(el / f - el))}초` : `${el.toFixed(0)}초`);
+    const now = Date.now(), s = this.smp ??= [], last = s[s.length - 1];
+    if (last && (last.m !== msg || now - last.t > 20000 || f < last.f)) s.length = 0;
+    s.push({ t: now, f, m: msg });
+    while (s.length > 2 && now - s[0].t > 120000) s.shift();
+    const dt = (now - s[0].t) / 1000, df = f - s[0].f;
+    const el = (now - (this.t0 ?? now)) / 1000;
+    const eta = f < 1 && dt >= 8 && df > 0 ? `남은 시간 약 ${fmtDur((1 - f) * dt / df)} (지금 속도로)` : f < 1 ? '남은 시간 재는 중' : '';
+    $('#trayEta').textContent = [msg, eta, `${fmtDur(el)} 지남`].filter(Boolean).join(' · ');
   },
   done(label) { $('#trayState').textContent = label; $('#trayBar').style.width = '100%'; $('#trayCancel').hidden = true; $('#trayEta').textContent = ''; },
   error(label) { $('#trayState').textContent = label; $('#trayState').className = 'tray-state err'; $('#trayCancel').hidden = true; $('#trayEta').textContent = ''; },

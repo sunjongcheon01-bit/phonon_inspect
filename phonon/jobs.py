@@ -20,6 +20,20 @@ from dataclasses import replace
 
 import numpy as np
 
+
+def _awake(on):
+    """Windows: keep the PC (and the screen) from going to sleep while a job runs. On Modern Standby laptops the
+    system sleeps when the screen turns off and every process stops, so a long run otherwise just pauses for hours.
+    Closing the lid or pressing the power button still puts it to sleep. Per thread (each job's pump thread)."""
+    if os.name != 'nt':
+        return
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED if on else 0))
+    except Exception:
+        pass
+
 EDITABLE = ('rho', 'vL', 'vT', 'alpha100', 'gamma', 'kth', 'cv')
 
 
@@ -703,6 +717,13 @@ class Jobs:
 
     def _pump(self, jid):
         job, p, q = self.jobs[jid]
+        _awake(True)                    # per thread: held while this job runs, released when its pump thread ends
+        try:
+            self._pump_loop(job, p, q)
+        finally:
+            _awake(False)
+
+    def _pump_loop(self, job, p, q):
         while job['status'] == 'running':
             try:
                 m = q.get(timeout=0.5)

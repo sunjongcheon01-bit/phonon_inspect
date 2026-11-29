@@ -34,19 +34,34 @@ const bytes = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixe
 
 // Rough cost of a run on this PC class (measured 2026-11): 1D = light optics per voxel row + a tiny FDTD; 3D = full
 // optical maps + the 3D FDTD (settings.speed: compiled kernels or numpy per cell-step, ~140 B per cell). A pair
-// doubles memory and takes ~2.2-2.6x the time.
+// doubles memory and takes ~2.2-2.6x the time. RCWA (1D and 3D alike): one eigen-solve per distinct patterned voxel
+// row, ~0.7 s at 121 orders (measured 2026-11-28, ∝ orders^3) - a tapered contact makes every row distinct, so a
+// DRAM cell with 400+ rows spends minutes here; uniform rows are free.
+function patternedRows(g) {
+  if (g._rows != null) return g._rows;
+  const n = g.nx * g.ny, seen = new Set();
+  for (let k = 0; k < g.nz; k++) {
+    const r = g.ids.subarray(k * n, (k + 1) * n);
+    let uni = true, hsh = 2166136261;
+    for (let i = 0; i < n; i++) { if (r[i] !== r[0]) uni = false; hsh = Math.imul(hsh ^ r[i], 16777619); }
+    if (!uni) seen.add(hsh);
+  }
+  return (g._rows = seen.size);
+}
 export function estimates(app) {
   const g = app.cell?.ref;
   if (!g) return null;
   const C = calcOf(app.P), pair = hasDefect(app), k = pair ? 2 : 1;
   const rows = g.nz + 3, nxy = g.nx * g.ny;
-  const t1 = k * rows * (0.004 + nxy * 0.6e-6) + 0.5 * k;
+  const layers = C.optMode === 'local' ? 0 : patternedRows(g);
+  const tOpt = k * layers * 0.7 * (C.nharm / 121) ** 3 * (C.pump === C.probe ? 1 : 2);
+  const t1 = tOpt + k * rows * (0.004 + nxy * 0.6e-6) + 0.5 * k;
   const cells = nxy * (g.nz + Math.round(300 / g.hz) + 3);
   const vmax = Math.max(1000, ...Object.values(matsCfg(app)).map(m => (m.key && app.server?.materials[m.key]?.vL) || 0));
   const dt = 0.8 / (vmax * Math.sqrt(2 / (g.hx * 1e-9) ** 2 + 1 / (g.hz * 1e-9) ** 2));
   const steps = C.tEnd * 1e-12 / dt;
-  const sp = speed(app), t3 = cells * steps * sp.cs * (pair ? sp.pair : 1) + 3 * t1;
-  return { pair, t1, t3, mem3: cells * 140 * k, cells, steps, vox: g.nx * g.ny * g.nz };
+  const tFd = cells * steps * speed(app).cs * (pair ? speed(app).pair : 1), t3 = tFd + tOpt + 3 * (t1 - tOpt);
+  return { pair, t1, t3, tOpt, tFd, layers, mem3: cells * 140 * k, cells, steps, vox: g.nx * g.ny * g.nz };
 }
 const WARN_T = 1800, WARN_M = 6e9;
 
@@ -141,6 +156,7 @@ export async function reattach(app, j) {
   try {
     await app.ensureCell();
     app.tray.start(`이어서 받는 중: ${m.label || j.kind}`);
+    if (j.elapsed > 0) app.tray.t0 = Date.now() - 1000 * j.elapsed;   // time since the job started, not this page
     const match = !!app.cell && m.keyA === resultKey(app, 'ref') && (!(m.pair || m.which === 'def') || m.keyB === resultKey(app, 'def'));
     const g = match ? (m.pair || m.which === 'def' ? await grids(app) : { ref: app.cell.ref, def: null }) : {};
     await follow(app, { ...m, gA: g.ref, gB: g.def }, opts => pollJob(j.id, opts), job, match);
@@ -396,6 +412,7 @@ function renderLeft(app) {
     if (est) {
       const big = est.t3 > WARN_T || est.mem3 > WARN_M;
       estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}칸 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 칸 × ${Math.round(est.steps).toLocaleString()} 걸음 · 3D 메모리 약 ${bytes(est.mem3)}`,
+        est.layers ? h('div', {}, `시간 내역: 광학(RCWA) 약 ${dur(est.tOpt)} — 모양이 다른 층 ${est.layers}개 × 차수 ${calcOf(app.P).nharm} (1D · 3D 공통) · 3D 음파 약 ${dur(est.tFd)}. 전원을 연결하지 않으면 2~3배 걸립니다.`) : '',
         big ? h('div', { class: 'note', style: 'margin-top:4px' }, '3D가 큽니다 — 셀 · 복셀 단계에서 복셀을 키우거나(가로 dx, 깊이 dz) 계산 시간을 줄이세요. 1D는 빠릅니다.') : '',
         app.server && !app.server.caps?.includes('numba') ? h('div', { class: 'note', style: 'margin-top:4px' }, '빠른 계산 엔진(numba)이 없어 3D가 약 60배 느립니다. PHONON.bat을 다시 실행해 설치를 고르거나, 명령 창에서 "python -m pip install numba" 후 서버를 다시 켜세요.') : '');
     }
