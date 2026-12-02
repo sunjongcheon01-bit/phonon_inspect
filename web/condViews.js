@@ -1,5 +1,5 @@
 // P6 — measuring-condition comparison: the same defect (stage-3 definition, array) under several conditions (pump /
-// probe wavelength, pulse fluence, spot), each computed as a normal + defect pair (1D by default), with the verdict
+// probe wavelength, pulse fluence), each computed as a normal + defect pair (1D by default), with the verdict
 // numbers and an estimate of the measuring time per site.
 //   averages      N = (3 sigma1 / signal)^2      (signal and sigma1 = noise of ONE delay scan, both in % of the
 //                                                  reference peak; 3 = the "보임" threshold)
@@ -11,11 +11,11 @@ import { metrics, judgeOpts, grade, chip } from './compareViews.js';
 import { spectrum } from './calcViews.js';
 import { download, dlButton, fileBase } from './export.js';
 
-export const DEFAULT_CONDS = '400 400 1 0\n800 800 1 0\n400 800 1 0\n1064 1064 1 0';
+export const DEFAULT_CONDS = '400 400 1\n800 800 1\n400 800 1\n1064 1064 1';
 export function parseConds(s) {
   return String(s || '').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')).map(l => {
-    const [pump, probe, fluence, spot] = l.split(/[\s,]+/).map(Number);
-    return { pump, probe: probe || pump, fluence: fluence > 0 ? fluence : 1, spot: spot > 0 ? spot : 0 };
+    const [pump, probe, fluence] = l.split(/[\s,]+/).map(Number);       // a 4th number (old spot column) is ignored
+    return { pump, probe: probe || pump, fluence: fluence > 0 ? fluence : 1 };
   }).filter(c => c.pump > 0);
 }
 export const condKey = app => hashOf([resultKey(app, 'def'), defOf(app.P).condDims]);
@@ -48,7 +48,7 @@ export function condView(app, run) {
   const conds = parseConds(I.conds);
   const best = S?.rows.length ? S.rows.reduce((b, r) => (r.ac > b.ac ? r : b), S.rows[0]) : null;
   return h('div', {},
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '같은 결함(3단계에서 정한 것, 배열)을 여러 측정 조건으로 정상 · 결함 비교합니다. 한 줄에 한 조건: "발생 측정 펄스 점" — 파장 nm, 펄스 에너지 밀도 mJ/cm², 레이저 점 지름 nm (0 = 고른 조명). 판정 구간과 % 기준은 3단계 판정 기준을 따릅니다.'),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '같은 불량(1단계 결함 케이스, 배열)을 여러 측정 조건으로 정상 · 불량 비교합니다. 한 줄에 한 조건: "발생 측정 펄스" — 파장 nm, 펄스 에너지 밀도 mJ/cm² (3단계는 고른 조명, 평면파). 판정 구간과 % 기준은 왼쪽 판정 기준을 따릅니다.'),
     h('div', { style: 'display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap' },
       h('textarea', { spellcheck: 'false', style: 'width:230px;height:110px;font-family:ui-monospace,Consolas,monospace;font-size:12px', value: I.conds,
         onchange: e => setDef(app, 'conds', e.target.value) }),
@@ -60,26 +60,26 @@ export function condView(app, run) {
         num('scanNoise', '지연 스캔 1회 잡음 (%)', 0.5, '측정 신호 잡음: 지연 스캔 한 번(평균 없이)의 잡음, 정상 신호 최대 대비 %'),
         num('dwellMs', '기계식 지연: 점당 시간 (ms)', 1, '기계식 지연선에서 지연 한 점에 머무는 시간 (적분 시간 + 이동)'),
         num('asopsKHz', 'ASOPS 스캔 속도 (kHz)', 1, '두 레이저 반복률 차이로 지연을 훑는 방식: 초당 스캔 횟수')),
-      h('div', { class: 'small muted', style: 'max-width:340px' }, '필요한 평균 횟수 N = (3 × 1회 잡음 ÷ 결함 신호)², 지연 점 수 = 판정 구간 ÷ 간격 (간격 = 1 / (2.5 × 차이 신호의 최고 주파수)), 기계식 = N × 점 수 × 점당 시간, ASOPS = N ÷ 스캔 속도. 결함 신호가 3단계 판정과 같은 기준(판정 구간 · % 기준)이므로, 잡음도 같은 기준으로 넣으세요.')),
+      h('div', { class: 'small muted', style: 'max-width:340px' }, '필요한 평균 횟수 N = (3 × 1회 잡음 ÷ 불량 신호)², 지연 점 수 = 판정 구간 ÷ 간격 (간격 = 1 / (2.5 × 차이 신호의 최고 주파수)), 기계식 = N × 점 수 × 점당 시간, ASOPS = N ÷ 스캔 속도. 불량 신호가 판정과 같은 기준(판정 구간 · % 기준)이므로, 잡음도 같은 기준으로 넣으세요.')),
     !S?.rows.length ? h('div', { class: 'muted', style: 'margin-top:10px' }, '조건을 정하고 "비교 실행"을 누르세요.') : h('div', { style: 'margin-top:10px' },
-      S.key !== condKey(app) ? h('div', { class: 'note', style: 'margin-bottom:6px' }, '이전 설정(구조 · 결함 · 측정 조건)의 결과입니다 — 다시 실행하세요.') : null,
+      S.key !== condKey(app) ? h('div', { class: 'note', style: 'margin-bottom:6px' }, '이전 설정(구조 · 불량 · 측정 조건)의 결과입니다 — 다시 실행하세요.') : null,
       h('table', { class: 'kvt small', style: 'border-collapse:collapse' },
-        h('tr', {}, ...['발생 / 측정 (nm)', '펄스 (mJ/cm²)', '점 (nm)', '반사율', '광학 (%)', '음향 (%)', '판정', '판정 구간 (ps)', '최고 주파수', '평균 횟수', '지연 점', '기계식', 'ASOPS'].map(t =>
+        h('tr', {}, ...['발생 / 측정 (nm)', '펄스 (mJ/cm²)', '반사율', '광학 (%)', '음향 (%)', '판정', '판정 구간 (ps)', '최고 주파수', '평균 횟수', '지연 점', '기계식', 'ASOPS'].map(t =>
           h('th', { style: 'text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)' }, t))),
         ...S.rows.map(r => {
           const tm = timing(r, I), g = grade(r.ac, I.noiseA);
           return h('tr', { style: r === best ? 'background:var(--ok-bg,#e8f6ee)' : '' },
-            ...[`${r.pump} / ${r.probe}`, r.fluence, r.spot || '고름', `${(100 * r.R).toFixed(1)}%`, r.dR == null ? '—' : r.dR.toExponential(1),
+            ...[`${r.pump} / ${r.probe}`, r.fluence, `${(100 * r.R).toFixed(1)}%`, r.dR == null ? '—' : r.dR.toExponential(1),
               r.ac.toPrecision(3)].map(x => h('td', { class: 'mono', style: 'padding:3px 8px' }, String(x))),
             h('td', { style: 'padding:3px 8px' }, g ? chip(g) : '—'),
             ...[`${r.tWin[0].toFixed(0)}–${r.tWin[1].toFixed(0)}${r.tWin[0] < 40 ? ' ★' : ''}`, `${r.fmax} GHz`, isFinite(tm.N) ? tm.N.toLocaleString() : '—', `${tm.pts} (${tm.step.toFixed(1)} ps)`, dur(tm.mech), dur(tm.asops)]
               .map(x => h('td', { class: 'mono', style: 'padding:3px 8px' }, x)));
         })),
-      S.rows.some(r => r.tWin[0] < 40) ? h('div', { class: 'small', style: 'margin-top:4px' }, '★ 판정 구간이 처음 40 ps 안: 메아리가 아니라 처음 신호부터 다릅니다 — 빛이 결함 깊이까지 들어가 흡수 위치(음원) 자체가 바뀐 경우(광학적 차이가 음향 신호로 나타남). 실제로 재는 신호 차이는 맞지만, 메아리로 보려면 판정 기준에서 "예상 메아리에 맞추기"를 고르세요.') : null,
-      h('div', { class: 'small muted', style: 'margin-top:4px' }, `초록 줄 = 음향 결함 신호가 가장 큰 조건. ${S.rows[0]?.dims || ''} 계산. 음향 판정은 3단계 잡음(${I.noiseA}%) 기준, 시간 추정은 1회 잡음 ${I.scanNoise}% 기준.`),
+      S.rows.some(r => r.tWin[0] < 40) ? h('div', { class: 'small', style: 'margin-top:4px' }, '★ 판정 구간이 처음 40 ps 안: 메아리가 아니라 처음 신호부터 다릅니다 — 빛이 불량 깊이까지 들어가 흡수 위치(음원) 자체가 바뀐 경우(광학적 차이가 음향 신호로 나타남). 실제로 재는 신호 차이는 맞지만, 메아리로 보려면 판정 기준에서 "예상 메아리에 맞추기"를 고르세요.') : null,
+      h('div', { class: 'small muted', style: 'margin-top:4px' }, `초록 줄 = 음향 불량 신호가 가장 큰 조건. ${S.rows[0]?.dims || ''} 계산. 음향 판정은 3단계 잡음(${I.noiseA}%) 기준, 시간 추정은 1회 잡음 ${I.scanNoise}% 기준.`),
       dlButton('CSV: 조건 비교', '조건별 결과와 측정 시간 추정', () => {
-        const lines = ['발생 nm,측정 nm,펄스 mJ/cm2,점 nm,반사율,광학 %,음향 %,판정 구간 시작 ps,끝 ps,최고 주파수 GHz,평균 횟수,지연 점,기계식 s,ASOPS s',
-          ...S.rows.map(r => { const tm = timing(r, I); return [r.pump, r.probe, r.fluence, r.spot, r.R, r.dR ?? '', r.ac, r.tWin[0], r.tWin[1], r.fmax, tm.N, tm.pts, tm.mech, tm.asops].join(','); })];
+        const lines = ['발생 nm,측정 nm,펄스 mJ/cm2,반사율,광학 %,음향 %,판정 구간 시작 ps,끝 ps,최고 주파수 GHz,평균 횟수,지연 점,기계식 s,ASOPS s',
+          ...S.rows.map(r => { const tm = timing(r, I); return [r.pump, r.probe, r.fluence, r.R, r.dR ?? '', r.ac, r.tWin[0], r.tWin[1], r.fmax, tm.N, tm.pts, tm.mech, tm.asops].join(','); })];
         download(`${fileBase(app)}_측정조건비교.csv`, '﻿' + lines.join('\r\n'));
       })));
 }

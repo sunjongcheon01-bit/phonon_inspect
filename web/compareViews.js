@@ -51,7 +51,7 @@ export function metrics(optA, optB, A, B, opt = {}) {
 // echoes offered for the 'echo' window: expected arrivals in the reference and the defect structure
 export function echoChoices(app, ref, def) {
   const out = [];
-  for (const [tag, r, nm] of [['ref', ref, '정상'], ['def', def, '결함']]) {
+  for (const [tag, r, nm] of [['ref', ref, '정상'], ['def', def, '불량']]) {
     if (!r?.grid) continue;
     model(app, r).echoes.forEach((e, i) => out.push({ key: `${tag}:${i}`, t: e.t, label: `${nm}: ${e.label.startsWith('홀 바닥') ? '홀 바닥' : e.label} 메아리 (${e.t.toFixed(0)} ps)` }));
   }
@@ -75,7 +75,7 @@ export function verdict(app, p) {
   const jo = judgeOpts(app, p.A, p.B);
   const m1 = metrics(p.A.optics, p.B.optics, p.A.r1, p.B.r1, jo), m3 = p.A.r3 && p.B.r3 ? metrics(p.A.optics, p.B.optics, p.A.r3, p.B.r3, jo) : null;
   const mk = (kind, name, val, noise, note) => { const g = grade(val, noise); rows.push({ kind, name, val, noise, note, g, ok: g?.[1] === 'ok' }); };
-  mk('opt', '광학: 정적 반사율 변화 |R결함/R정상 − 1|', m1.dR, I.noiseR, `측정 레이저 ${calcOf(app.P).probe} nm, RCWA`);
+  mk('opt', '광학: 정적 반사율 변화 |R불량/R정상 − 1|', m1.dR, I.noiseR, `측정 레이저 ${calcOf(app.P).probe} nm, RCWA`);
   mk('1d', '음향 1D 층별 평균: 차이 신호 최대 ÷ 정상 신호 최대', m1.ac, I.noiseA, m1.tWin ? `판정 구간 ${m1.tWin[0].toFixed(0)}–${m1.tWin[1].toFixed(0)} ps (최대 ${m1.tMax.toFixed(0)} ps)${m1.inRange ? '' : ' — 계산 시간 밖'}` : '');
   const HA = app.res3heat?.ref, HB = app.res3heat?.def;
   if (HA && HB) {
@@ -92,20 +92,20 @@ const staleNote = p => (p.fresh ? null : h('div', { class: 'note', style: 'margi
 
 export function verdictView(app) {
   const p = pairOf(app);
-  if (!p) return need('정상과 결함을 함께 계산하면 판정이 나옵니다 — 왼쪽에서 결함을 정하고 1D 계산.');
+  if (!p) return need('정상과 불량을 함께 계산하면 판정이 나옵니다 — 왼쪽 "배열 1D" (또는 3단계 계산).');
   const v = verdict(app, p), desc = p.pair?.desc || '';
   const jtxt = `판정 구간: ${v.jo.txt} · % 기준: ${v.jo.normTxt} (왼쪽 "판정 기준"에서 바꿈)`;
   return h('div', {}, staleNote(p),
     h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px' },
-      h('span', { class: 'small muted' }, `배열 결함 (모든 홀이 같은 결함) · ${desc} · 정상 R ${(100 * p.A.optics.R).toFixed(2)}% · 결함 R ${(100 * p.B.optics.R).toFixed(2)}%`),
+      h('span', { class: 'small muted' }, `배열 불량 (모든 홀이 같은 불량) · ${desc} · 정상 R ${(100 * p.A.optics.R).toFixed(2)}% · 불량 R ${(100 * p.B.optics.R).toFixed(2)}%`),
       dlButton('CSV: 판정', '판정 표', () => {
         const q = x => `"${String(x).replace(/"/g, '""')}"`;
-        const lines = ['검사 방식,결함 신호 (%),가정한 잡음 (%),신호 ÷ 잡음,판정,비고',
+        const lines = ['검사 방식,불량 신호 (%),가정한 잡음 (%),신호 ÷ 잡음,판정,비고',
           ...v.rows.map(x => [q(x.name), x.val ?? '', x.noise, x.val == null ? '' : x.val / x.noise, q(x.g?.[0] || ''), q(x.note)].join(','))];
-        download(`${fileBase(app)}_배열결함_판정.csv`, '﻿' + [q(desc), ...lines].join('\r\n'));
+        download(`${fileBase(app)}_배열불량_판정.csv`, '﻿' + [q(desc), ...lines].join('\r\n'));
       })),
     h('table', { class: 'kvt', style: 'width:100%;border-collapse:collapse' },
-      h('tr', {}, ...['검사 방식', '결함 신호', '가정한 잡음', '신호 ÷ 잡음', '판정', '비고'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
+      h('tr', {}, ...['검사 방식', '불량 신호', '가정한 잡음', '신호 ÷ 잡음', '판정', '비고'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
       ...v.rows.map(x => h('tr', {},
         h('td', { style: 'padding:6px' }, x.name),
         h('td', { class: 'mono', style: 'padding:6px' }, x.val == null ? '—' : x.val < 0.01 ? x.val.toExponential(1) + ' %' : x.val.toPrecision(3) + ' %'),
@@ -114,19 +114,19 @@ export function verdictView(app) {
         h('td', { style: 'padding:6px' }, x.g ? chip(x.g) : '—'),
         h('td', { class: 'small muted', style: 'padding:6px' }, x.note)))),
     h('div', { class: 'small muted', style: 'margin-top:10px' },
-      jtxt + '. 판정: 신호가 잡음의 3배 이상이면 "보임", 1–3배면 "경계", 그보다 작으면 "안 보임". 잡음 수준은 왼쪽 판정 기준의 가정값입니다. 음향 신호의 절대 크기는 재료 계수(대략값)에 따르므로 정상 신호 대비 비율로 판정합니다. 1D는 홀 산란이 없어 3D보다 차이를 크게 보는 경향이 있습니다 — 최종 판단은 3D로 하세요. 이 판정은 모든 홀이 같은 결함인 경우(상한)이고, 콘택 하나만 결함인 경우는 4단계에서 봅니다.'));
+      jtxt + '. 판정: 신호가 잡음의 3배 이상이면 "보임", 1–3배면 "경계", 그보다 작으면 "안 보임". 잡음 수준은 왼쪽 판정 기준의 가정값입니다. 음향 신호의 절대 크기는 재료 계수(대략값)에 따르므로 정상 신호 대비 비율로 판정합니다. 1D는 홀 산란이 없어 3D보다 차이를 크게 보는 경향이 있습니다 — 최종 판단은 3D로 하세요. 이 판정은 모든 홀이 같은 불량인 경우(상한)이고, 콘택 하나만 불량인 경우는 아래 "단일 콘택"에서 봅니다.'));
 }
 
 export function scatterEta(app, redraw) {
   const p = pairOf(app);
-  if (!p) return need('정상과 결함을 함께 계산하면 결함 산란파가 나옵니다.');
+  if (!p) return need('정상과 불량을 함께 계산하면 불량 산란파가 나옵니다.');
   const u = (app.ui.cmp ??= {}), use3 = u.dim !== '1d' && p.A.r3 && p.B.r3, A = use3 ? p.A.r3 : p.A.r1, B = use3 ? p.B.r3 : p.B.r1;
   const { etaNt: nt, etaNz: nzp, kSurf: ks, dz } = A, nz = nzp - ks;
   const ntB = Math.min(nt, B.etaNt);
   const img = new Float32Array(nz * nt);
   for (let k = 0; k < nz; k++) for (let t = 0; t < ntB; t++) img[k * nt + t] = B.eta[t * nzp + k + ks] - A.eta[t * nzp + k + ks];
   const sorted = Float32Array.from(img, Math.abs).sort(), m = sorted[Math.floor(sorted.length * 0.997)] || 1;
-  const cv = drawImage(h('canvas'), img, nt, nz, 'div', [-m, m], { hover: (t, k, v) => `시간 ${(A.etaT0 + t * A.etaDt).toFixed(0)} ps · 깊이 ${((k + 0.5) * dz).toFixed(0)} nm · 결함 − 정상 ${v.toExponential(2)}` });
+  const cv = drawImage(h('canvas'), img, nt, nz, 'div', [-m, m], { hover: (t, k, v) => `시간 ${(A.etaT0 + t * A.etaDt).toFixed(0)} ps · 깊이 ${((k + 0.5) * dz).toFixed(0)} nm · 불량 − 정상 ${v.toExponential(2)}` });
   const T1 = A.etaT0 + (nt - 1) * A.etaDt, D = nz * dz, rr = { grid: p.B.grid, optics: p.B.optics }, dmB = depthModel(app, p.B.grid, 0);
   const W = Math.max(420, Math.min(1100, (document.getElementById('kCenter')?.clientWidth || 900) - 100));
   const fr = framed(cv, { cssW: W, cssH: 420, x: { lo: A.etaT0, hi: T1, label: '시간 (ps)' }, y: { lo: 0, hi: D, label: '깊이 (nm)' },
@@ -140,28 +140,28 @@ export function scatterEta(app, redraw) {
       p.A.r3 && p.B.r3 ? h('div', { class: 'seg' }, ...[['3d', '3D 실제 형상'], ['1d', '1D 층별 평균']].map(([k, l]) =>
         h('button', { class: (use3 ? '3d' : '1d') === k ? 'on' : '', onclick: () => { u.dim = k; redraw(); } }, l))) : h('span', { class: 'small muted' }, '1D 결과 (3D로 계산하면 3D도 볼 수 있음)'),
       marksBar(app, true, redraw),
-      dlButton('CSV: 결함 산란파', '결함 − 정상 가로 평균 변형 (행 = 깊이, 열 = 시간)', () => {
+      dlButton('CSV: 불량 산란파', '불량 − 정상 가로 평균 변형 (행 = 깊이, 열 = 시간)', () => {
         const ts = Array.from({ length: nt }, (_, i) => A.etaT0 + i * A.etaDt), zs = Array.from({ length: nz }, (_, k) => (k + 0.5) * dz);
-        download(`${fileBase(app)}_결함산란파_${use3 ? '3D' : '1D'}.csv`, csvMatrix('깊이 (nm) \\ 시간 (ps)', ts, zs, (k, t) => img[k * nt + t]));
+        download(`${fileBase(app)}_불량산란파_${use3 ? '3D' : '1D'}.csv`, csvMatrix('깊이 (nm) \\ 시간 (ps)', ts, zs, (k, t) => img[k * nt + t]));
       })),
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '결함 구조의 변형에서 정상 구조의 변형을 뺀 것 (가로 평균). 결함이 없으면 0이고, 결함에서 새로 생긴 파동(산란파)만 남습니다. 점선 경계는 결함 구조 기준, 빨간 점선은 결함 구조의 예상 메아리 경로.'),
-    fr, colorbar('div', -m, m, '결함 − 정상 변형 η_zz'));
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '불량 구조의 변형에서 정상 구조의 변형을 뺀 것 (가로 평균). 불량이 없으면 0이고, 불량에서 새로 생긴 파동(산란파)만 남습니다. 점선 경계는 불량 구조 기준, 빨간 점선은 불량 구조의 예상 메아리 경로.'),
+    fr, colorbar('div', -m, m, '불량 − 정상 변형 η_zz'));
 }
 
 export function scatterAnim(app, redraw) {
   const p = pairOf(app);
-  if (!p?.pair?.store || !p.B.r3) return need('결함 산란파 애니메이션은 정상과 결함을 함께 3D로 계산하면 나옵니다.');
+  if (!p?.pair?.store || !p.B.r3) return need('불량 산란파 애니메이션은 정상과 불량을 함께 3D로 계산하면 나옵니다.');
   const st = (app.ui.cmp ??= {}).anim ??= {};
   // one object per result: fetched slices are cached on it
   p.pair.scatter ??= { r3: { store: p.pair.store, kSurf: p.B.r3.kSurf, dz: p.B.r3.dz }, grid: p.B.grid, optics: p.B.optics };
   return h('div', {}, staleNote(p), animView(app, p.pair.scatter, {
-    ui: st, fileTag: '결함산란파', redraw,
-    compNames: { all: '결함 − 정상 변형 (결함 산란파)', down: '결함 − 정상, 내려가는 파', up: '결함 − 정상, 올라오는 파 (측정 쪽으로 돌아오는 결함 정보)' } }));
+    ui: st, fileTag: '불량산란파', redraw,
+    compNames: { all: '불량 − 정상 변형 (불량 산란파)', down: '불량 − 정상, 내려가는 파', up: '불량 − 정상, 올라오는 파 (측정 쪽으로 돌아오는 불량 정보)' } }));
 }
 
 export function sweepView(app) {
   const S = app.res3sweep, I = defOf(app.P);
-  if (!S?.rows.length) return need('왼쪽 "스윕 (1D)"에서 바꿀 항목과 값을 정하고 실행하세요. 값마다 정상 · 결함을 1D로 비교합니다 (값마다 1D 계산 시간).');
+  if (!S?.rows.length) return need('왼쪽 "불량 스윕"에서 바꿀 항목과 값을 정하고 실행하세요. 값마다 정상 · 불량을 1D로 비교합니다 (값마다 1D 계산 시간).');
   const xs = S.rows.map(x => x.v), name = S.item === '__atten' ? '감쇠 배율' : S.item;
   const ser = [
     { name: '광학: 정적 반사율 변화 (%)', color: SERIES[3], xs, ys: S.rows.map(x => Math.max(x.dR, 1e-8)), markers: true, r: 3 },
@@ -171,8 +171,8 @@ export function sweepView(app) {
   return h('div', {},
     dlButton('CSV: 스윕', '스윕 결과 표', () => download(`${fileBase(app)}_스윕_${name}.csv`, csvColumns([[name, xs], ['광학 정적 반사율 변화 (%)', S.rows.map(x => x.dR)],
       ['음향 1D 차이 최대 ÷ 정상 최대 (%)', S.rows.map(x => x.ac)], ['가장 큰 차이 시각 (ps)', S.rows.map(x => x.tMax)]]))),
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `${name}을(를) 바꿔 가며 정상 · 결함 비교 (1D 층별 평균, 배열 결함). 점선 위면 "보임". 1D는 3D보다 음향 차이를 크게 보는 경향이 있습니다.`),
-    lineChart(ser, { height: 320, xlabel: name, ylabel: '결함 신호 (%)', logY: true }),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `${name}을(를) 바꿔 가며 정상 · 불량 비교 (1D 층별 평균, 배열 불량). 점선 위면 "보임". 1D는 3D보다 음향 차이를 크게 보는 경향이 있습니다.`),
+    lineChart(ser, { height: 320, xlabel: name, ylabel: '불량 신호 (%)', logY: true }),
     lineChart([{ name: '가장 큰 차이가 나는 시각 (ps)', color: SERIES[2], xs, ys: S.rows.map(x => x.tMax), markers: true, r: 3 }], { height: 200, xlabel: name, ylabel: '시각 (ps)', legend: true }),
     h('table', { class: 'kvt small', style: 'margin-top:8px' },
       h('tr', {}, ...[name, '광학 (%)', '음향 1D (%)', '최대 차이 시각 (ps)'].map(t => h('th', { style: 'text-align:left;padding:3px 8px' }, t))),

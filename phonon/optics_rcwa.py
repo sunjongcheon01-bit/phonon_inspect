@@ -34,7 +34,7 @@ from aos import rcwa as _rcwa, materials as _omat, lattice as _lat  # noqa: E402
 # Studio material id -> optical DB id (same as optic_RCWA_inspect web/model/materials.js DEFAULT_MAP)
 OPT_MAP = {'si': 'si', 'ox': 'sio2', 'sin': 'sin', 'gox': 'sio2', 'tin': 'tin', 'w': 'w', 'poly': 'psi', 'mold': 'sio2',
            'hk': 'hfo2', 'be': 'tin', 'te': 'tin', 'sige': 'sige', 'sacn': 'sin', 'ctn': 'sin', 'cu': 'cu',
-           'sio2': 'sio2', 'polysi': 'psi', 'zro2': 'zro2', 'hfo2': 'hfo2'}
+           'sio2': 'sio2', 'polysi': 'psi', 'zro2': 'zro2', 'hfo2': 'hfo2', 'asi': 'asi', 'a-si': 'asi', 'asih': 'asi'}
 
 
 def eps_of(mat, lam):

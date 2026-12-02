@@ -1,8 +1,9 @@
-// Stage 3 — acoustic transmission and ARRAY defects (every hole carries the same defect: the unit cell repeats).
-// Measuring condition (pump / probe), the defect definition (none, the stage-1 defect case, or one variable changed),
-// RCWA optical maps, the 1D effective-medium and 3D voxel FDTD. With a defect, the reference and the defect structure
-// are computed together on the server (3D in lockstep, so the defect-minus-reference field is exact) and the
-// comparison views (verdict, scattered wave, sweep) open next to the single-structure views.
+// Stage 3 — acoustic transmission: measuring condition (pump / probe), RCWA optical maps, the 1D effective-medium
+// and 3D voxel FDTD, and what they show (optics, waves, signal, surface motion). With a defective structure (불량 구조,
+// the stage-1 defect case) the normal and the defective structure are computed together on the server (3D in lockstep,
+// so defect - normal is exact); stage 3 only SHOWS both, the inspection verdict is stage 4 (stageInsp.js), heat stage 5
+// (stageHeat.js). The job runners of those stages live here too (sweep, condition comparison, heat), as they share
+// the structure grids and the pair results.
 // Settings go through settings.js (filled in place, written at the moment of the edit); jobs through jobs.js (stop
 // button, re-attach after a page reload, orphan check).
 import { h, hashOf } from '/optic/web/core/util.js';
@@ -29,8 +30,8 @@ export function selectWhich(app, k) {
   app.renderStage(); app.renderFlow();
 }
 
-const dur = s => (s < 90 ? `${Math.max(1, s).toFixed(0)}초` : s < 5400 ? `${(s / 60).toFixed(0)}분` : `${(s / 3600).toFixed(1)}시간`);
-const bytes = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixed(1)} GB`);
+export const dur = s => (s < 90 ? `${Math.max(1, s).toFixed(0)}초` : s < 5400 ? `${(s / 60).toFixed(0)}분` : `${(s / 3600).toFixed(1)}시간`);
+export const bytes = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixed(1)} GB`);
 
 // Rough cost of a run on this PC class (measured 2026-11): 1D = light optics per voxel row + a tiny FDTD; 3D = full
 // optical maps + the 3D FDTD (settings.speed: compiled kernels or numpy per cell-step, ~140 B per cell). A pair
@@ -65,17 +66,13 @@ export function estimates(app) {
 }
 const WARN_T = 1800, WARN_M = 6e9;
 
-// Voxel grids of the reference and the defect structure (overrides: structure variables changed, e.g. for a sweep).
+// Voxel grids of the normal and the defective structure (overrides: structure variables changed, e.g. for a sweep).
 export async function grids(app, overrides = {}) {
-  const I = defOf(app.P), any = Object.keys(overrides).length;
-  if (I.src === 'case') {
-    const v = any ? await app.buildVariant(overrides, true) : { ref: app.cell.ref, def: app.cell.def };
-    if (!v.def) throw new Error('결함 케이스로 결함 구조를 만들지 못했습니다');
-    return v;
-  }
-  const A = any ? (await app.buildVariant(overrides)).ref : app.cell.ref;
-  if (I.src === 'none') return { ref: A, def: null };
-  return { ref: A, def: (await app.buildVariant({ ...overrides, [I.varName]: I.varVal })).ref };
+  const any = Object.keys(overrides).length;
+  if (!hasDefect(app)) return { ref: any ? (await app.buildVariant(overrides)).ref : app.cell.ref, def: null };
+  const v = any ? await app.buildVariant(overrides, true) : { ref: app.cell.ref, def: app.cell.def };
+  if (!v.def) throw new Error('1단계 결함 케이스로 불량 구조를 만들지 못했습니다');
+  return v;
 }
 
 export async function precheck(app, needDefect) {
@@ -115,9 +112,9 @@ export async function runCalc(app, kind, dims = '1d') {
   const which = pair ? null : kind === 'optics' && hasDefect(app) ? whichOf(app) : 'ref';
   const C = calcOf(app.P), est = estimates(app);
   if (kind === 'run' && dims === '3d' && est && (est.t3 > WARN_T || est.mem3 > WARN_M)
-    && !confirm(`3D 계산이 큽니다: 약 ${dur(est.t3)}, 메모리 약 ${bytes(est.mem3)} (${(est.cells / 1e6).toFixed(1)}백만 칸 × ${Math.round(est.steps)} 걸음${pair ? ', 정상 · 결함 두 구조' : ''}).\n복셀을 키우거나(셀 · 복셀 단계) 계산 시간을 줄이면 빨라집니다.\n그래도 시작할까요?`)) return;
+    && !confirm(`3D 계산이 큽니다: 약 ${dur(est.t3)}, 메모리 약 ${bytes(est.mem3)} (${(est.cells / 1e6).toFixed(1)}백만 칸 × ${Math.round(est.steps)} 걸음${pair ? ', 정상 · 불량 두 구조' : ''}).\n복셀을 키우거나(셀 · 복셀 단계) 계산 시간을 줄이면 빨라집니다.\n그래도 시작할까요?`)) return;
   await checkOrphans();
-  const label = kind === 'optics' ? `빛 흡수 · 측정 감도 (${which === 'def' ? '결함' : '정상'})` : `${dims.toUpperCase()} 계산${pair ? ' (정상 · 결함)' : ''}`;
+  const label = kind === 'optics' ? `빛 흡수 · 측정 감도 (${which === 'def' ? '불량' : '정상'})` : `${dims.toUpperCase()} 계산${pair ? ' (정상 · 불량)' : ''}`;
   const job = app.job = { cancelled: false };
   app.busy = kind; app.renderStage();
   app.tray.start(label);
@@ -177,11 +174,11 @@ export async function reattach(app, j) {
 }
 
 // Heat after the pump (server job 'heat'): the normal structure and, with a defect, the defect structure too.
-async function runHeat(app, dims) {
+export async function runHeat(app, dims) {
   const pair = hasDefect(app);
   if (!await precheck(app, pair)) return;
   await checkOrphans();
-  const C = calcOf(app.P), job = app.job = { cancelled: false }, label = `열 계산 ${dims.toUpperCase()}${pair ? ' (정상 · 결함)' : ''}`;
+  const C = calcOf(app.P), job = app.job = { cancelled: false }, label = `열 계산 ${dims.toUpperCase()}${pair ? ' (정상 · 불량)' : ''}`;
   app.busy = 'heat'; app.renderStage();
   app.tray.start(label);
   const t0 = performance.now();
@@ -192,7 +189,6 @@ async function runHeat(app, dims) {
       settings: { ...C, heatDims: dims }, meta: { stage: 'heat', label } }, { job, onProgress: (f, m) => app.tray.progress(f, m) });
     if (res) {
       app.res3heat = { ref: decodeHeat(res.heatA, g.ref, keys.ref), def: pair ? decodeHeat(res.heatB, g.def, keys.def) : null };
-      app.ui.calcTab = 'heat';
       app.tray.done(`${label} 완료 · ${dur((performance.now() - t0) / 1000)}`);
     } else app.tray.done('계산을 중지했습니다');
   } catch (e) { app.tray.error('열 계산 오류: ' + e.message); console.error(e); }
@@ -209,8 +205,8 @@ export function parseVals(s) {
   return out.filter(Number.isFinite);
 }
 // P6: the defect under several measuring conditions (condViews.js), one pair job each
-async function runConds(app) {
-  if (!hasDefect(app)) { app.tray.error('조건 비교는 결함을 정한 뒤에 씁니다'); return; }
+export async function runConds(app) {
+  if (!hasDefect(app)) { app.tray.error('조건 비교는 불량을 정한 뒤에 씁니다'); return; }
   if (!await precheck(app, true)) return;
   const I = defOf(app.P), C = calcOf(app.P), conds = parseConds(I.conds), dims = I.condDims || '1d';
   if (!conds.length) { app.tray.error('조건을 한 줄에 하나씩 넣으세요 (예: 400 400 1 0)'); return; }
@@ -223,9 +219,9 @@ async function runConds(app) {
   try {
     const g = await grids(app);
     for (let i = 0; i < conds.length && !job.cancelled; i++) {
-      const c = conds[i], msg = `${c.pump} / ${c.probe} nm, ${c.fluence} mJ/cm²${c.spot ? `, 점 ${c.spot} nm` : ''} (${i + 1}/${conds.length})`;
+      const c = conds[i], msg = `${c.pump} / ${c.probe} nm, ${c.fluence} mJ/cm² (${i + 1}/${conds.length})`;
       app.tray.progress(i / conds.length, msg);
-      const settings = { ...C, dims, pump: c.pump, probe: c.probe, fluence: c.fluence, spot: c.spot, spotX: 0, spotY: 0 };
+      const settings = { ...C, dims, pump: c.pump, probe: c.probe, fluence: c.fluence, spot: 0, spotX: 0, spotY: 0 };
       const res = await runJob({ kind: 'pair', vox: voxFile(g.ref, 'ref'), vox2: voxFile(g.def, 'def'), mats: matsCfg(app), settings, meta: { stage: 'cond', slot: 'cond', label: `조건 비교 ${msg}` } },
         { job, onProgress: f => app.tray.progress((i + f) / conds.length, msg) });
       if (!res) break;
@@ -237,8 +233,8 @@ async function runConds(app) {
   app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
 }
 
-async function runSweep(app) {
-  if (!hasDefect(app)) { app.tray.error('스윕은 결함을 정한 뒤에 씁니다'); return; }
+export async function runSweep(app) {
+  if (!hasDefect(app)) { app.tray.error('스윕은 불량을 정한 뒤에 씁니다'); return; }
   if (!await precheck(app, true)) return;
   const I = defOf(app.P), C = calcOf(app.P), vals = parseVals(I.sweepVals), name = I.sweepItem === '__atten' ? '감쇠' : I.sweepItem;
   if (!vals.length) { app.tray.error('스윕 값을 넣으세요 (예: 1-29, 또는 0.3, 1, 3)'); return; }
@@ -329,11 +325,11 @@ function convView(app) {
       h('tr', {}, ...['차수', '반사율', '흡수 (격자 안)', '평균 ΔT', `최대 차수 대비`].map(t => h('th', { style: 'text-align:left;padding:2px 6px' }, t))),
       ...V.rows.map(x => h('tr', {}, td(x.n), td(`${(100 * x.R).toFixed(2)}%`), td(`${(100 * x.A).toFixed(2)}%`), td(x.dT == null ? '—' : x.dT.toPrecision(3) + ' K'),
         td(x === last ? '기준' : `R ${pct(x.R, last.R)}, ΔT ${x.dT && last.dT ? pct(x.dT, last.dT) : '—'}`)))),
-    h('div', { class: 'small muted' }, `${V.which === 'def' ? '결함' : '정상'} 구조. 차수를 늘려도 값이 1% 안쪽으로 변하면 충분합니다.${V.key !== hashOf([resultKey(app, V.which), V.which]) ? ' (이전 설정의 결과)' : ''}`));
+    h('div', { class: 'small muted' }, `${V.which === 'def' ? '불량' : '정상'} 구조. 차수를 늘려도 값이 1% 안쪽으로 변하면 충분합니다.${V.key !== hashOf([resultKey(app, V.which), V.which]) ? ' (이전 설정의 결과)' : ''}`));
 }
 
 // verdict time window and normalisation (stage 3 settings, used by stages 3 and 4)
-function judgeControls(app, dnum, busy) {
+export function judgeControls(app, dnum, busy) {
   const I = defOf(app.P), R = app.res3s || {};
   const ch = echoChoices(app, R.ref || (app.cell?.ref && { grid: app.cell.ref }), R.def || (app.cell?.def && { grid: app.cell.def }));
   const set = (k, v) => { setDef(app, k, v); };
@@ -343,27 +339,30 @@ function judgeControls(app, dnum, busy) {
         ...[['auto', '자동: 차이가 가장 큰 40 ps'], ['echo', '예상 메아리에 맞추기'], ['manual', '직접 정하기']].map(([k, l]) => h('option', { value: k, selected: I.winMode === k }, l)))),
     I.winMode === 'manual' ? h('div', { class: 'pair' }, dnum('winT0', '시작 (ps)', 10, '판정 구간 시작', 0), dnum('winT1', '끝 (ps)', 10, '판정 구간 끝', 0)) : null,
     I.winMode === 'echo' ? h('div', { class: 'pair' },
-      h('div', { class: 'field' }, h('label', { title: '층별 평균 음속으로 계산한 예상 메아리 도착 (측정 신호의 점선과 같음). 결함 쪽 메아리는 결함 구조를 계산해야 나옵니다' }, '메아리'),
+      h('div', { class: 'field' }, h('label', { title: '층별 평균 음속으로 계산한 예상 메아리 도착 (측정 신호의 점선과 같음). 불량 쪽 메아리는 불량 구조를 계산해야 나옵니다' }, '메아리'),
         h('select', { disabled: busy, onchange: e => set('echoKey', e.target.value) },
           ...(ch.length ? ch.map(x => h('option', { value: x.key, selected: I.echoKey === x.key }, x.label)) : [h('option', {}, '계산 후 고를 수 있음')]))),
       dnum('echoHalf', '± 폭 (ps)', 5, '메아리 도착 시각 앞뒤로 이만큼', 1)) : null,
-    h('div', { class: 'field' }, h('label', { title: '결함 신호를 무엇으로 나눠 %로 만들지. 처음 표면 신호는 구조에 따라 크기가 크게 달라, 메아리끼리 비교하려면 "처음 N ps 빼고"가 공정합니다' }, '% 기준 (정상 신호 최대)'),
+    h('div', { class: 'field' }, h('label', { title: '불량 신호를 무엇으로 나눠 %로 만들지. 처음 표면 신호는 구조에 따라 크기가 크게 달라, 메아리끼리 비교하려면 "처음 N ps 빼고"가 공정합니다' }, '% 기준 (정상 신호 최대)'),
       h('select', { disabled: busy, onchange: e => set('norm', e.target.value) },
         ...[['all', '전체 (처음 표면 신호 포함)'], ['skip', '처음 N ps 빼고 (메아리 크기 기준)']].map(([k, l]) => h('option', { value: k, selected: I.norm === k }, l)))),
     I.norm === 'skip' ? dnum('normSkip', 'N (ps)', 10, '이 시간 이후의 정상 신호 최대로 나눕니다', 0) : null);
 }
 
 export function status(app) {
-  const p = pairOf(app);
-  if (p && hasDefect(app)) {
-    const v = verdict(app, p);
-    const best = v.rows.find(x => (x.kind === '1d' || x.kind === '3d') && x.ok) ? '음향으로 보임' : v.rows.find(x => x.kind === 'heat' && x.ok) ? '열반사로 보임' : v.rows.find(x => x.kind === 'opt' && x.ok) ? '광학으로 보임' : '안 보임';
-    return [p.fresh ? 'ok' : 'stale', `${p.fresh ? '' : '(이전 설정) '}배열 결함 ${best} · ${p.B.r3 ? '3D' : '1D'}`];
-  }
-  const r = app.res3s?.ref;
+  const R = app.res3s || {}, r = R.ref;
   if (!r) return ['stale', app.busy === 'reattach' ? '이어서 받는 중…' : '아직 계산 안 함'];
-  const fresh = r.key === resultKey(app, 'ref');
-  return [fresh ? 'ok' : 'stale', `${fresh ? '' : '(이전 설정) '}정상 · ${r.r3 ? '3D' : r.r1 ? '1D' : '광학 맵'}${r.optics ? ` · R ${(100 * r.optics.R).toFixed(1)}%` : ''}`];
+  const fresh = r.key === resultKey(app, 'ref') && (!hasDefect(app) || R.def?.key === resultKey(app, 'def'));
+  const dim = r.r3 ? '3D' : r.r1 ? '1D' : '광학 맵';
+  return [fresh ? 'ok' : 'stale', `${fresh ? '' : '(이전 설정) '}${hasDefect(app) && R.def ? '정상 + 불량' : '정상'} · ${dim}${r.optics ? ` · R ${(100 * r.optics.R).toFixed(1)}%` : ''}`];
+}
+
+// The stop button of this page's job, on the stage it was started from; elsewhere a note where it runs.
+const STAGE_NAME = { calc: '3단계 음향 투과', insp: '4단계 불량 검사', heat: '5단계 열', cell: '2단계', structure: '1단계' };
+export function stopOrNote(app) {
+  if (!app.busy) return null;
+  if (app.busyFrom === app.stage) return h('button', { class: 'danger', style: 'width:100%;margin-top:6px', onclick: () => { if (app.job) { app.job.cancelled = true; app.tray.progress(0, '중지하는 중…'); } } }, '■ 계산 중지');
+  return h('div', { class: 'small muted', style: 'margin-top:6px' }, `${STAGE_NAME[app.busyFrom] || '다른 단계'}에서 계산이 진행 중입니다 (중지는 그 단계에서).`);
 }
 
 export function render(app, root) {
@@ -375,7 +374,6 @@ export function render(app, root) {
   }
   if (!app.cellFresh() && !app.cellBusy && !app.cellFailed()) app.ensureCell();
   app.selectWhich = k => selectWhich(app, k);
-  app.runConds = () => runConds(app);
   if (!hasDefect(app) && !app.res3s?.def && whichOf(app) === 'def') app.ui.which3 = 'ref';
   app.res3 = app.res3s?.[whichOf(app)] || null;
   calcOf(app.P); defOf(app.P);
@@ -383,7 +381,7 @@ export function render(app, root) {
 }
 
 function renderLeft(app) {
-  const P = app.P, C = calcOf(P), I = defOf(P), el = document.getElementById('kLeft'), busy = !!app.busy;
+  const P = app.P, C = calcOf(P), el = document.getElementById('kLeft'), busy = !!app.busy;
   // Number fields write on every keystroke WITHOUT re-rendering this panel (a re-render on blur replaced the button
   // under the mouse, so "edit, then click" lost the click); labels and notes that depend on them refresh in place.
   const num = (get, set, k, label, step, hint, min = 0, round = false) => h('div', { class: 'field' }, h('label', { title: hint }, label),
@@ -391,22 +389,15 @@ function renderLeft(app) {
       oninput: e => { if (e.target.value === '') return; const v = Math.max(min, round ? Math.round(+e.target.value) : +e.target.value); if (Number.isFinite(v)) { set(k, v); refresh(); } },
       onchange: e => { const v = Math.max(min, round ? Math.round(+e.target.value) : +e.target.value); if (Number.isFinite(v)) { e.target.value = v; set(k, v); refresh(); } } }));
   const cnum = (...a) => num(() => calcOf(app.P), (k, v) => setCalc(app, k, v, { rerender: false }), ...a);
-  const dnum = (...a) => num(() => defOf(app.P), (k, v) => { setDef(app, k, v, { rerender: false }); renderCenter(app); }, ...a);
 
   const descEl = h('div', { style: 'margin-bottom:8px' });
   const btn1 = h('button', { class: 'pri', disabled: busy, onclick: () => runCalc(app, 'run', '1d') });
   const btn3 = h('button', { disabled: busy, onclick: () => runCalc(app, 'run', '3d') });
   const estEl = h('div', { class: 'small muted', style: 'margin-top:6px' });
-  const sweepBtn = h('button', { disabled: busy, style: 'width:100%', onclick: () => runSweep(app) });
   const stale = h('div', { class: 'note', style: 'margin-top:8px' }, '보이는 결과는 이전 설정의 결과입니다 — 다시 계산하세요');
-  const advEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' }), spotEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' });
+  const advEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' });
   const refresh = () => {
-    const adv = rcwaAdvice(app), Cs = calcOf(app.P), gc = app.cell?.ref;
-    if (gc && Cs.spot > 0) {
-      const L = Math.min(gc.nx * gc.hx, gc.ny * gc.hy);
-      spotEl.replaceChildren(L < 1.5 * Cs.spot ? h('div', { class: 'note' }, `셀(${L.toFixed(0)} nm)이 점 지름의 1.5배보다 좁아, 점이 이웃 셀의 점과 겹칩니다 — 결과는 "점이 ${L.toFixed(0)} nm마다 반복"인 경우입니다.`)
-        : h('div', { class: 'muted' }, `점 지름 ${Cs.spot} nm, 중심 (${Cs.spotX}, ${Cs.spotY}) nm — 발생 레이저 세기는 점 중심 값이 펄스 에너지 밀도, 측정은 점 안 가중 평균.`));
-    } else spotEl.replaceChildren();
+    const adv = rcwaAdvice(app);
     if (adv?.local) advEl.replaceChildren(h('div', { class: 'muted' }, `국소 박막 근사: 가로 위치마다 아래 막들을 평평한 박막으로 계산합니다 (셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 파장 ${adv.lam} nm${adv.wide ? ' — 적합' : ' — 셀이 파장에 비해 좁아 홀 가장자리 회절이 빠집니다. RCWA를 권합니다'}). RCWA 차수는 쓰지 않습니다.`));
     else if (adv) advEl.replaceChildren(
       h('div', { class: 'muted' }, `셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 짧은 파장 ${adv.lam} nm: 셀 밖으로 나가는 차수 ${adv.prop}개 · 추천 약 ${adv.rec}개 `,
@@ -415,9 +406,9 @@ function renderLeft(app) {
       h('button', { class: 'ghost small', disabled: busy, style: 'margin-top:4px', title: '보고 있는 구조의 광학만 차수 3개(지금의 ½, 지금, 2배)로 계산해 반사율 · 흡수 · 평균 온도 상승이 얼마나 변하는지 봅니다', onclick: () => runConv(app) },
         `수렴 확인 (차수 ${[...new Set([Math.max(9, Math.round(calcOf(app.P).nharm / 2)), calcOf(app.P).nharm, calcOf(app.P).nharm * 2])].join(' · ')})`),
       convView(app));
-    const d = defectDef(app), est = estimates(app), pair = !!d && !d.error, tag = pair ? ' — 정상 + 결함' : '';
+    const d = defectDef(app), est = estimates(app), pair = !!d && !d.error, tag = pair ? ' — 정상 + 불량' : '';
     descEl.className = d?.error ? 'note err' : 'small muted';
-    descEl.textContent = d ? d.error || d.desc : '결함 없음: 정상 구조만 계산합니다';
+    descEl.textContent = d ? d.error || `${d.desc} — 계산 버튼이 정상 구조와 불량 구조를 함께 계산합니다 (판정은 4단계 불량 검사).` : '불량 구조 없음: 정상 구조만 계산합니다 (불량은 1단계 결함 케이스에서 그립니다).';
     btn1.textContent = `1D 계산 — 층별 평균${tag}${est ? ` (약 ${dur(est.t1)})` : ''}`;
     btn3.textContent = `3D 계산 — 실제 형상${tag}${est ? ` (약 ${dur(est.t3)})` : ''}`;
     if (est) {
@@ -427,25 +418,17 @@ function renderLeft(app) {
         big ? h('div', { class: 'note', style: 'margin-top:4px' }, '3D가 큽니다 — 셀 · 복셀 단계에서 복셀을 키우거나(가로 dx, 깊이 dz) 계산 시간을 줄이세요. 1D는 빠릅니다.') : '',
         app.server && !app.server.caps?.includes('numba') ? h('div', { class: 'note', style: 'margin-top:4px' }, '빠른 계산 엔진(numba)이 없어 3D가 약 60배 느립니다. PHONON.bat을 다시 실행해 설치를 고르거나, 명령 창에서 "python -m pip install numba" 후 서버를 다시 켜세요.') : '');
     }
-    sweepBtn.textContent = `스윕 실행 (${parseVals(defOf(app.P).sweepVals).length}개 × 약 ${dur(est?.t1 || 5)})`;
     const shown = app.res3s?.[whichOf(app)];
     stale.hidden = !(shown && shown.key !== resultKey(app, whichOf(app)));
     app.renderFlow();
   };
 
-  const d = defectDef(app), varOpts = P.vars.map(v => h('option', { value: v.n, selected: I.varName === v.n }, `${v.n} (지금 ${v.v})`));
-  const stop = busy && app.busy !== 'super' && app.busy !== 'heat4' ? h('button', { class: 'danger', style: 'width:100%;margin-top:6px', onclick: () => { if (app.job) { app.job.cancelled = true; app.tray.progress(0, '중지하는 중…'); } } }, '■ 계산 중지') : null;
+  const stop = stopOrNote(app);
   el.replaceChildren(
-    h('h2', {}, '결함 (배열)'),
-    h('div', { class: 'seg', style: 'margin-bottom:6px;flex-wrap:wrap' }, ...[['none', '없음'], ['case', '결함 케이스'], ['var', '변수 바꾸기']].map(([k, l]) =>
-      h('button', { class: I.src === k ? 'on' : '', disabled: busy, title: { none: '정상 구조만 계산', case: '구조 단계에서 그린 결함 케이스 (예: 홀 미식각)', var: '구조 변수 하나를 바꾼 구조를 결함으로 (예: U = 2 → 1쌍 미식각)' }[k],
-        onclick: () => setDef(app, 'src', k) }, l))),
-    I.src === 'var' ? h('div', { class: 'pair' },
-      h('div', { class: 'field' }, h('label', {}, '변수'), h('select', { disabled: busy, onchange: e => setDef(app, 'varName', e.target.value) }, ...varOpts)),
-      h('div', { class: 'field' }, h('label', { title: '결함 구조에서 쓸 값 (정상 구조는 지금 값)' }, '결함일 때 값'),
-        h('input', { value: I.varVal, oninput: e => { setDef(app, 'varVal', e.target.value, { rerender: false }); refresh(); } }))) : null,
+    h('h2', {}, '음향 투과'),
     descEl,
-    d ? h('div', { class: 'small muted', style: 'margin:-4px 0 8px' }, '계산 셀이 반복되므로 모든 홀이 같은 결함인 경우(배열 결함)입니다. 콘택 하나만 결함인 경우는 4단계에서 봅니다.') : null,
+    defOf(P).varDropped ? h('div', { class: 'note', style: 'margin-bottom:8px' }, '이 프로젝트는 예전 "변수 바꾸기" 불량을 썼습니다. 이 기능은 없어졌습니다 — 1단계 결함 케이스로 불량을 그리세요. ',
+      h('button', { class: 'ghost small', onclick: () => { delete defOf(app.P).varDropped; app.changed('insp'); } }, '확인')) : null,
     app.cell?.ref?.over > 0 ? h('div', { class: 'note', style: 'margin-bottom:8px' }, `깊이 창 계산: 윗면 아래 ${app.cell.ref.over} nm부터 (셀 · 복셀 단계). 그 위는 두꺼운 덮개층으로 처리하고, 그래프의 깊이 · 시간은 창 윗면 기준입니다. 덮개층이 투명한 파장(예: Si는 약 1.1 µm 이상)을 쓰세요.`) : null,
     h('h2', {}, '측정 조건'),
     h('div', { class: 'pair' }, cnum('pump', '발생 레이저 λ (nm)', 10, '음파를 만드는 레이저 펄스 (펌프, pump). 흡수된 곳이 순간적으로 데워져 팽창하면서 음파가 생깁니다', 150),
@@ -459,40 +442,13 @@ function renderLeft(app) {
       h('div', { class: 'seg' }, ...[['rcwa', 'RCWA (회절 포함)'], ['local', '국소 박막 근사']].map(([k, l]) =>
         h('button', { class: C.optMode === k ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'optMode', k) }, l)))),
     advEl,
-    h('h3', {}, '레이저 점 (장비)'),
-    h('div', { class: 'pair' }, cnum('spotD', '점 지름 (nm, 1/e²)', 100, '장비의 발생 · 측정 레이저 점 지름 (가우시안 1/e², 둘이 같다고 봄). 장비는 보통 1–3 µm. 열 쌓임 추정, 윗면 스캔 영상, 4단계 단일 콘택이 모두 이 값을 씁니다', 100),
-      h('div', { class: 'field' }, h('label', { title: '켜면 이 계산(1D · 3D)에 점을 넣습니다. 끄면 셀 전체를 고르게 비춥니다(배열 결함 판정의 기본). 계산 셀이 반복되므로 셀이 점보다 충분히 넓을 때(1.5배 이상)만 "점 하나"입니다 — 피치가 수 µm인 구조에서 Cu 위 / Si 위처럼 쏘는 자리를 고를 때 씁니다' }, '이 계산에서'),
-        h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center' },
-          h('input', { type: 'checkbox', checked: !!C.spotOn, disabled: busy, onchange: e => setCalc(app, 'spotOn', e.target.checked) }), '점을 넣어 계산 (끄면 고른 조명)'))),
-    C.spotOn ? h('div', { class: 'pair' }, cnum('spotX', '점 중심 X (nm, 셀 중심 기준)', 50, '셀 중심에서 점 중심까지', -1e6), cnum('spotY', '점 중심 Y (nm)', 50, '셀 중심에서 점 중심까지', -1e6)) : null,
-    spotEl,
-    d && !d.error ? h('h3', {}, '판정 기준 (가정)') : null,
-    d && !d.error ? h('div', { class: 'pair' },
-      dnum('noiseR', '반사율 반복성 (%)', 0.05, '정적 반사율 측정의 반복 정밀도. 이보다 3배 이상 크면 "보임"'),
-      dnum('noiseA', '음향 잡음 (%)', 0.5, '측정 신호 잡음을 정상 신호 최대값에 대한 %로. 이보다 3배 이상 크면 "보임"')) : null,
-    d && !d.error ? judgeControls(app, dnum, busy) : null,
     h('h3', {}, '계산'),
     h('div', { style: 'display:grid;gap:6px' },
-      h('button', { disabled: busy, onclick: () => runCalc(app, 'optics') }, `빛 흡수 · 측정 감도만 (RCWA)${hasDefect(app) ? ` — ${whichOf(app) === 'def' ? '결함' : '정상'} 구조` : ''}`),
+      h('button', { disabled: busy, onclick: () => runCalc(app, 'optics') }, `빛 흡수 · 측정 감도만 (RCWA)${hasDefect(app) ? ` — ${whichOf(app) === 'def' ? '불량' : '정상'} 구조` : ''}`),
       btn1, btn3),
     stop, estEl,
-    h('h3', {}, '열 (확산 · 열반사)'),
-    h('div', { class: 'pair' },
-      cnum('heatEnd', '계산 시간 (ns)', 0.5, '열을 몇 ns까지 계산할지. 레이저 반복 주기(80 MHz면 12.5 ns) 동안 열이 얼마나 빠지는지 봅니다', 0.01),
-      cnum('rInt', '계면 열저항 (m²K/GW)', 1, '서로 다른 재료 사이 계면의 열저항 (Kapitza). 0이면 없음. 보통 1–20 (금속/유전체 ~5, 결함 · 박리 계면은 더 큼)', 0)),
-    h('div', { class: 'pair' },
-      h('button', { disabled: busy, onclick: () => runHeat(app, '1d') }, '열 계산 1D (빠름)'),
-      h('button', { disabled: busy, onclick: () => runHeat(app, '3d') }, '열 계산 3D')),
-    h('div', { class: 'small muted', style: 'margin-top:4px' }, '흡수된 발생 레이저 에너지가 퍼지고 기판으로 빠져나가는 과정, 열반사 신호(온도로 바뀌는 반사율)를 계산합니다. 결함이 있으면 정상 · 결함을 함께 계산합니다. 결과는 가운데 "열" 탭.'),
     h('div', { class: 'small muted', style: 'margin-top:8px' },
-      '1D 층별 평균: 각 깊이를 가로로 평균한 막으로 계산 (홀 산란 없음, 빠름). 3D 실제 형상: 복셀 구조 그대로 (홀 산란 포함). 3D는 1D 결과를 먼저 보여 주고 이어서 계산합니다. 결함이 있으면 정상과 결함을 같은 조건으로 함께 계산해, 결함 − 정상(결함 산란파)을 정확히 구합니다.'),
-    d && !d.error ? h('h3', {}, '스윕 (1D)') : null,
-    d && !d.error ? h('div', { class: 'pair' },
-      h('div', { class: 'field' }, h('label', {}, '바꿀 항목'), h('select', { disabled: busy, onchange: e => setDef(app, 'sweepItem', e.target.value) },
-        ...P.vars.map(v => h('option', { value: v.n, selected: I.sweepItem === v.n }, v.n)), h('option', { value: '__atten', selected: I.sweepItem === '__atten' }, '감쇠 배율'))),
-      h('div', { class: 'field' }, h('label', { title: '예: 1-29 (1부터 29까지), 2-20:2 (2 간격), 0.3, 1, 3' }, '값'),
-        h('input', { value: I.sweepVals, oninput: e => { setDef(app, 'sweepVals', e.target.value, { rerender: false }); refresh(); } }))) : null,
-    d && !d.error ? sweepBtn : null,
+      '1D 층별 평균: 각 깊이를 가로로 평균한 막으로 계산 (홀 산란 없음, 빠름). 3D 실제 형상: 복셀 구조 그대로 (홀 산란 포함). 3D는 1D 결과를 먼저 보여 주고 이어서 계산합니다. 불량 구조가 있으면 정상과 불량을 같은 조건으로 함께 계산해, 불량 − 정상(불량 산란파)을 정확히 구합니다.'),
     stale);
   refresh();
 }

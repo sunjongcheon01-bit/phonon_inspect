@@ -68,11 +68,11 @@ function renderLeft(app) {
   el.replaceChildren(
     h('h2', {}, '계산 셀'),
     h('div', { class: 'seg', style: 'margin-bottom:6px' }, ...[['area', '그린 영역 전체'], ['unit', '단위셀 (자동)']].map(([k, l]) =>
-      h('button', { class: C.mode === k ? 'on' : '', title: k === 'area' ? '구조 단계의 W × D 영역 전체를 주기 경계로 계산합니다. 결함 케이스(예: 홀 하나 미식각)는 이 영역마다 하나씩 있는 것이 됩니다 — 영역에 홀을 N × N개 넣으면 N²개 중 1개 결함' : '그린 영역에서 찾은 격자의 가장 작은 직사각 반복 단위만 계산합니다 (빠름). 모든 홀이 같으므로 결함은 "모든 홀이 결함"인 경우가 됩니다',
+      h('button', { class: C.mode === k ? 'on' : '', title: k === 'area' ? '구조 단계의 W × D 영역 전체를 주기 경계로 계산합니다. 결함 케이스(예: 홀 하나 미식각)는 이 영역마다 하나씩 있는 것이 됩니다 — 영역에 홀을 N × N개 넣으면 N²개 중 1개 불량' : '그린 영역에서 찾은 격자의 가장 작은 직사각 반복 단위만 계산합니다 (빠름). 모든 홀이 같으므로 불량은 "모든 홀이 불량"인 경우가 됩니다',
         onclick: () => set('mode', k) }, l))),
     h('div', { class: 'small muted', style: 'margin-bottom:8px' }, C.mode === 'area'
-      ? '홀 하나만 결함인 경우를 보려면 구조 단계에서 영역에 홀을 여러 개(NX × NY) 넣고 결함 케이스에 홀 하나의 결함을 그리세요.'
-      : '단위셀 계산은 모든 홀이 같은 구조입니다 (배열 전체 결함).'),
+      ? '콘택 하나만 불량인 경우는 4단계 불량 검사의 "단일 콘택"(N × N 슈퍼셀)에서 봅니다.'
+      : '단위셀 계산은 모든 홀이 같은 구조입니다 (배열 전체 불량).'),
     h('h3', {}, '복셀 크기'),
     h('div', { class: 'pair' }, num('dx', '가로 dx (nm)', 0.5, '가로 복셀 크기. 파장의 1/10 이하 권장'), num('dz', '깊이 dz (nm)', 0.5, '깊이 복셀 크기. 가장 얇은 막이 3칸 이상이 되게')),
     h('h3', {}, '깊이 범위 (두꺼운 기판)'),
@@ -91,7 +91,7 @@ function renderLeft(app) {
           h('tr', {}, h('td', {}, '간격'), h('td', { class: 'mono' }, `${c.ref.hx.toFixed(2)}, ${c.ref.hy.toFixed(2)}, ${c.ref.hz.toFixed(2)} nm`)),
           h('tr', {}, h('td', {}, '깊이'), h('td', { class: 'mono' }, `${(c.ref.zTop - c.ref.zBot).toFixed(0)} nm (+ 기판 연장 300 nm)`)),
           h('tr', {}, h('td', {}, '격자'), h('td', {}, c.info || '—')),
-          h('tr', {}, h('td', {}, '결함 구조'), h('td', {}, c.def ? '있음 (구조 단계의 결함 케이스)' : '없음'))),
+          h('tr', {}, h('td', {}, '불량 구조'), h('td', {}, c.def ? '있음 (1단계 결함 케이스) — 3 · 5단계가 정상과 함께 계산, 4단계에서 판정' : '없음'))),
         est ? h('div', {},
           h('h3', {}, '해상도 · 계산량'),
           h('table', { class: 'kvt small' },
@@ -99,7 +99,7 @@ function renderLeft(app) {
             h('tr', {}, h('td', { title: '3D: 가장 느린 횡파 속도 / (10 × 가장 큰 복셀 변)' }, '정확한 주파수 (3D)'), h('td', { class: 'mono' }, `≤ ${est.f3.toFixed(0)} GHz`)),
             ...(() => {     // the same estimate as the stage-3 buttons (optics + FDTD, the stage-3 time and orders)
               const e = estimates(app), C = calcOf(app.P);
-              return e ? [h('tr', {}, h('td', {}, `3D 계산 (${C.tEnd} ps)`), h('td', { class: 'mono' }, `${Math.round(e.steps).toLocaleString()} 걸음 · 약 ${dur(e.t3)}${e.pair ? ' (정상 + 결함)' : ''}`)),
+              return e ? [h('tr', {}, h('td', {}, `3D 계산 (${C.tEnd} ps)`), h('td', { class: 'mono' }, `${Math.round(e.steps).toLocaleString()} 걸음 · 약 ${dur(e.t3)}${e.pair ? ' (정상 + 불량)' : ''}`)),
                 h('tr', {}, h('td', {}, `1D 계산 (${C.tEnd} ps)`), h('td', { class: 'mono' }, `약 ${dur(e.t1)}`)),
                 e.layers ? h('tr', {}, h('td', {}, '그중 광학 (RCWA)'), h('td', { class: 'mono' }, `약 ${dur(e.tOpt)} — 모양이 다른 층 ${e.layers}개 × 차수 ${C.nharm}`)) : null] : [];
             })())) : null,
@@ -150,12 +150,12 @@ function renderCenter(app) {
     ...[...new Set([...g.mats, ...(c.def?.mats || [])])].map(m => h('span', { class: 'small' },
       h('i', { style: `display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;background:${matColor(app, m)}` }), app.P.materials.find(x => x.id === m)?.name || m)),
     h('span', { class: 'small' }, h('i', { style: 'display:inline-block;width:10px;height:10px;border:1px solid var(--line);margin-right:4px;background:#fff' }), '빈 공간'),
-    c.def ? h('span', { class: 'small' }, h('i', { style: 'display:inline-block;width:10px;height:10px;margin-right:4px;background:rgb(230,30,60)' }), '결함 − 정상 차이') : null);
+    c.def ? h('span', { class: 'small' }, h('i', { style: 'display:inline-block;width:10px;height:10px;margin-right:4px;background:rgb(230,30,60)' }), '불량 − 정상 차이') : null);
   el.replaceChildren(h('div', { class: 'panel' },
     h('div', { class: 'panel-h' }, h('h2', {}, '복셀 단면'), h('span', { class: 'sp' }),
-      c.def ? h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함'], ['diff', '차이']].map(([kk, l]) =>
+      c.def ? h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '불량'], ['diff', '차이']].map(([kk, l]) =>
         h('button', { class: which === kk ? 'on' : '', onclick: () => { u.cellWhich = kk; renderCenter(app); } }, l))) : null),
-    c.def ? h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `결함 구조와 정상 구조가 다른 복셀 ${nDiff.toLocaleString()}개 (${(nDiff * g.hx * g.hy * g.hz).toExponential(2)} nm³)`) : null,
+    c.def ? h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `불량 구조와 정상 구조가 다른 복셀 ${nDiff.toLocaleString()}개 (${(nDiff * g.hx * g.hy * g.hz).toExponential(2)} nm³)`) : null,
     h('div', { style: 'display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap' },
       h('div', {}, h('div', { class: 'small muted' }, `위에서 본 단면 · 깊이 ${depth(k).toFixed(1)} nm (오른쪽 그림 클릭으로 깊이 선택)`),
         framed(top, { cssW: nx * s1, cssH: ny * s1, x: { lo: 0, hi: nx * g.hx, label: 'x (nm)' }, y: { lo: 0, hi: ny * g.hy, label: 'y (nm)' },
@@ -189,9 +189,9 @@ function renderRight(app) {
               h('input', { type: 'number', step, value: +mp[p].toPrecision(4), style: ed[p] != null ? 'border-color:var(--warn-ink)' : '',
                 onchange: e => { const v = +e.target.value; P.phonon.matEdit[id] = { ...(P.phonon.matEdit[id] || {}) }; if (v === T[k][p]) delete P.phonon.matEdit[id][p]; else P.phonon.matEdit[id][p] = v; app.changed('cell'); } })))),
           h('div', { class: 'small muted', style: 'margin-top:4px' },
-            `Z = ${(mp.rho * mp.vL / 1e6).toFixed(1)} MRayl · 광학 (RCWA): ${opt || '— 없음 (표의 n, k 사용)'}${Object.keys(ed).length ? ' · 직접 바꾼 값 있음 (노란 테두리)' : ''}`)));
+            `Z = ${(mp.rho * mp.vL / 1e6).toFixed(1)} MRayl · 광학 (RCWA): ${opt || '— 없음 (표의 n, k 사용)'} · α₁₀₀: ${ed.alpha100 != null ? '직접 입력' : mp.a100src === 'lit' ? '문헌 측정값' : '추정값 (감쇠 배율로 범위 확인)'}${Object.keys(ed).length ? ' · 직접 바꾼 값 있음 (노란 테두리)' : ''}`)));
   });
   el.replaceChildren(h('h2', {}, '재료 물성'),
-    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, '음향 계산에 쓰는 값입니다. 바꾼 값은 이 프로젝트에만 저장됩니다. α₁₀₀은 SiO₂만 문헌값이고 나머지는 추정값입니다 (README 참고). 광학 상수는 optic RCWA inspect의 재료 DB를 씁니다.'),
+    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, '음향 계산에 쓰는 값입니다. 바꾼 값은 이 프로젝트에만 저장됩니다. α₁₀₀(100 GHz 감쇠)은 Si · 비정질 Si · Poly-Si · SiO₂가 문헌 측정값, 나머지는 추정값입니다 — 각 재료 아래에 표시 (근거: phonon/materials.py, README). 광학 상수는 optic RCWA inspect의 재료 DB를 씁니다.'),
     ...rows);
 }

@@ -9,13 +9,23 @@ ELASTIC values come from handbook/thin-film literature (approximate for films).
 gamma and dn/deta are ROUGH PLACEHOLDERS: they set relative signal strengths, not absolute ΔR/R.
 Si/poly-Si electronic deformation-potential generation (often dominant in Si) is NOT included.
 
-alpha100 (amplitude attenuation at 100 GHz, f^2 law) - anchors and guesses, 2026-11-12:
-  ox   2e5 /m  from Devos et al. PRL 2008 (v-SiO2: energy attenuation 1.8 /um at 219 GHz -> amplitude 0.9 /um,
-               scaled by f^2 to 100 GHz)
-  poly 5e5 /m  GUESS: nanocrystalline Si is ~10x amorphous Si (a-Si 7.8e4 /m near 100 GHz)
-  sin  4e5 /m  GUESS: amorphous nitride taken as ~2x silica
-  si   1e4 /m  crystalline Si, small at these depths
-  metals 3e5 /m  GUESS
+alpha100 (AMPLITUDE attenuation at 100 GHz, scaled as f^2) - updated 2026-12-02 from picosecond-ultrasonics
+measurements where they exist (a100src: 'lit' = measured value, 'est' = estimate):
+  si   1.2e4 /m  lit: crystalline Si 119 /cm at 100 GHz (87 /cm at 50, 74 /cm at 20 GHz; Daly et al. PRB 80, 174112
+                 (2009), as quoted by Hondongwa et al. PRB 83, 121303 (2011)); 300 K phonon lifetime 5-7 ns gives the
+                 same 1e4 /m. NOTE: the measured frequency dependence is much weaker than f^2.
+  asi  7.8e4 /m  lit: a-Si:H 780 +- 160 /cm at 100 GHz, 340 +- 120 /cm at 50 GHz (Hondongwa et al. 2011, amplitude,
+                 interface losses removed with two thicknesses)
+  poly 5e5 /m    lit (indirect): nanocrystalline Si 2600 +- 660 /cm at 50 GHz (Hondongwa et al. 2011) -> 5.2e5 (linear
+                 in f) to 1.0e6 /m (f^2) at 100 GHz; grain size matters (several x between films)
+  ox   2e5 /m    lit: v-SiO2 1.8 /um at 219 GHz (Devos et al. PRL 2008) -> 2e5-4e5 /m at 100 GHz (energy vs amplitude
+                 reading); thin-film data were often overestimated 2-3x by interface losses
+  sin  4e5 /m    est: amorphous nitride taken as ~2x silica (no GHz measurement found)
+  metals 3e5 /m  est (no ~100 GHz measurement found; W plates at 2 GHz: 9.5 dB/mm longitudinal, IEEE IUS 2019, which
+                 scaled by f^2 would be ~3e6 /m - grain scattering can make metal films lossy)
+  sige, hk, c    est
+The model's f^2 law under-damps the components below 100 GHz where the measured dependence is weaker (c-Si at
+50 GHz: measured 87 /cm, model 30 /cm); for deep structures (low frequencies survive) bracket with atten 1-3.
 Use the `atten` scale factor of fdtd.Sim (e.g. 0.3 / 1 / 3) to bracket the uncertainty.
 
 Heat (phonon/heat.py): kth thermal conductivity [W/(m K)] - THIN-FILM values, often well below bulk (e.g. Si bulk
@@ -39,6 +49,7 @@ class Mat:
     cv: float = 1.8e6            # volumetric heat capacity rho*c_p [J/(m^3 K)] (temperature rise from absorbed energy)
     kth: float = 10.0            # thermal conductivity [W/(m K)] (thin-film value)
     dndT: complex = 1e-5         # thermo-optic d(n+ik)/dT [1/K] (rough)
+    a100src: str = 'est'         # 'lit' (measured, see the module notes) or 'est' (estimate)
 
     @property
     def lam(self):               # Lame lambda
@@ -59,22 +70,25 @@ class Mat:
 _T = {}
 
 
-def _add(key, rho, vL, vT, gamma, n400, n800, dn, aliases=(), a100=0.0, cv=1.8e6, kth=10.0, dndT=1e-5):
-    m = Mat(key, rho, vL, vT, gamma, {400: n400, 800: n800}, dn, a100, cv, kth, dndT)
+def _add(key, rho, vL, vT, gamma, n400, n800, dn, aliases=(), a100=0.0, cv=1.8e6, kth=10.0, dndT=1e-5, src='est'):
+    m = Mat(key, rho, vL, vT, gamma, {400: n400, 800: n800}, dn, a100, cv, kth, dndT, src)
     _T[key] = m
     for a in aliases:
         _T[a] = m
 
 
 #     key     rho     vL      vT     3B*beta  n(400nm)        n(800nm)        dn/deta
-_add('si',   2329, 8433, 5843, 0.76e6, 5.57 + 0.387j, 3.69 + 0.0065j, -2.0 + 1.0j, a100=1e4, cv=1.63e6, kth=148, dndT=3e-4 + 1e-4j)
-_add('poly', 2330, 8400, 5700, 0.76e6, 4.90 + 0.60j,  3.72 + 0.02j,   -2.0 + 1.0j, ('polysi',), a100=5e5, cv=1.63e6, kth=30, dndT=3e-4 + 1e-4j)
-_add('ox',   2200, 5968, 3764, 0.05e6, 1.47 + 0j,     1.45 + 0j,      0.20 + 0j, ('sio2', 'mold', 'gox', 'tox', 'box'), a100=2e5, cv=1.6e6, kth=1.4, dndT=1e-5)
+_add('si',   2329, 8433, 5843, 0.76e6, 5.57 + 0.387j, 3.69 + 0.0065j, -2.0 + 1.0j, a100=1.2e4, cv=1.63e6, kth=148, dndT=3e-4 + 1e-4j, src='lit')
+_add('poly', 2330, 8400, 5700, 0.76e6, 4.90 + 0.60j,  3.72 + 0.02j,   -2.0 + 1.0j, ('polysi',), a100=5e5, cv=1.63e6, kth=30, dndT=3e-4 + 1e-4j, src='lit')
+_add('ox',   2200, 5968, 3764, 0.05e6, 1.47 + 0j,     1.45 + 0j,      0.20 + 0j, ('sio2', 'mold', 'gox', 'tox', 'box'), a100=2e5, cv=1.6e6, kth=1.4, dndT=1e-5, src='lit')
 _add('sin',  3100, 10300, 6000, 0.6e6, 2.08 + 0j,     2.00 + 0j,      0.30 + 0j, ('ctn', 'sacn', 'si3n4'), a100=4e5, cv=2.2e6, kth=15, dndT=2.5e-5)
 _add('w',   19300, 5220, 2890, 4.2e6,  3.40 + 2.70j,  3.70 + 2.90j,   1.0 + 1.0j, a100=3e5, cv=2.55e6, kth=100, dndT=1e-4 + 1e-4j)
 _add('tin',  5200, 9500, 5800, 8.0e6,  1.60 + 1.50j,  1.30 + 3.20j,   1.0 + 1.0j, ('be', 'te'), a100=3e5, cv=3.1e6, kth=20, dndT=1e-4 + 1e-4j)
 _add('al',   2700, 6420, 3040, 5.2e6,  0.49 + 4.86j,  2.80 + 8.45j,   2.0 + 2.0j, a100=3e5, cv=2.43e6, kth=200, dndT=1e-4 + 1e-4j)
 _add('cu',   8960, 4760, 2325, 6.0e6,  1.20 + 2.20j,  0.25 + 5.00j,   1.0 + 1.0j, a100=3e5, cv=3.45e6, kth=350, dndT=1e-4 + 1e-4j)
+# asi: amorphous Si (a-Si:H films): rho 2280, vL 8000 (reported 7600-8400 m/s), vT 4600 (E ~ 120 GPa, Poisson ~0.25);
+# optics from the optical DB (asi); kth ~1.5 W/mK (amorphous Si films 1-2); attenuation measured (see notes)
+_add('asi',  2280, 8000, 4600, 0.7e6,  4.40 + 2.10j,  4.10 + 0.20j,   -2.0 + 1.0j, ('a-si', 'asih'), a100=7.8e4, cv=1.6e6, kth=1.5, dndT=3e-4 + 1e-4j, src='lit')
 _add('sige', 3200, 7600, 5200, 0.9e6,  4.80 + 1.50j,  3.80 + 0.05j,   -2.0 + 1.0j, a100=5e5, cv=1.7e6, kth=10, dndT=3e-4 + 1e-4j)
 _add('hk',   5680, 7000, 3800, 1.0e6,  2.20 + 0j,     2.15 + 0j,      0.30 + 0j, ('zro2', 'hfo2'), a100=4e5, cv=2.5e6, kth=1.5, dndT=1e-5)
 # c: amorphous carbon hard mask (ACL, high-temperature PECVD a-C:H, sp2-rich, low H), added 2026-12-01 to match the

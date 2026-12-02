@@ -231,7 +231,7 @@ def worker_pair(req, q):
     tEnd, dims, fps = cond[2], cond[5], cond[6]
     w = 0.12 if dims == '3d' else 0.9
     out, s1s, sims = {}, [], []
-    for i, (g, tag, lab) in enumerate(((gA, 'A', ' (정상)'), (gB, 'B', ' (결함)'))):
+    for i, (g, tag, lab) in enumerate(((gA, 'A', ' (정상)'), (gB, 'B', ' (불량)'))):
         opt, s1, sim3 = _structure(F, g, cond, q, w * i / 2, w * (i + 1) / 2, lab, _optx(req.get('settings') or {}))
         out['opt' + tag] = opt
         s1s.append(s1)
@@ -251,12 +251,12 @@ def worker_pair(req, q):
         stores[2].add(t, ss)
     crs = [ColRec(base + '_A', sims[0]), ColRec(base + '_B', sims[1])] if base else None
     rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
-                        cb=lambda f: q.put(('progress', w + (1 - w) * f, '3D 계산 (정상 · 결함 함께)')),
+                        cb=lambda f: q.put(('progress', w + (1 - w) * f, '3D 계산 (정상 · 불량 함께)')),
                         on_rec=(lambda t, ss: (crs[0].add(t, ss[0]), crs[1].add(t, ss[1]))) if crs else None)
     out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
     out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
     if stores:
-        q.put(('progress', 0.99, '3D 프레임 저장 (정상 · 결함 · 결함 산란파)'))
+        q.put(('progress', 0.99, '3D 프레임 저장 (정상 · 불량 · 불량 산란파)'))
         out['r3A']['store'], out['r3B']['store'], out['store'] = (st.save() for st in stores)
         out['r3A']['cols'], out['r3B']['cols'] = crs[0].save(), crs[1].save()
     q.put(('done', out))
@@ -338,14 +338,14 @@ def worker_heat(req, q):
             # uniform illumination: the reference supercell is the unit cell repeated -> heat of the unit cell (exact)
             refA = (gs[0], mA) if not spot else (sgA, S.super_maps(mA, None, N, gs[0], spot, off))
             for i, (sg, m, tag, lab) in enumerate(((refA[0], refA[1], 'A', ' (정상)'),
-                                                   (sgB, S.super_maps(mA, mB, N, gs[0], spot, off), 'B', ' (가운데 결함)'))):
+                                                   (sgB, S.super_maps(mA, mB, N, gs[0], spot, off), 'B', ' (가운데 불량)'))):
                 out['heat' + tag] = heat_one(sg, st, q, i / 2, (i + 1) / 2, lab, maps=m)
             out['N'] = N
             q.put(('done', out))
             return
         for i, (g, tag) in enumerate(zip(gs, 'AB')):
             w0, w1 = i / len(gs), (i + 1) / len(gs)
-            out['heat' + tag] = heat_one(g, st, q, w0, w1, '' if len(gs) == 1 else (' (정상)' if tag == 'A' else ' (결함)'))
+            out['heat' + tag] = heat_one(g, st, q, w0, w1, '' if len(gs) == 1 else (' (정상)' if tag == 'A' else ' (불량)'))
         q.put(('done', out))
     except Exception as e:
         q.put(('error', f'{type(e).__name__}: {e}', traceback.format_exc()))
@@ -377,7 +377,7 @@ def worker_super(req, q):
             vmax_full = max(Mt.get(m).vL for m in set(gA.mats) | set(gB.mats))      # m/s = nm/ns
             gA, gB, cut = S.cut_depth(gA, gB, vmax_full * 1e-3 * tEnd / 2)
         mA = S.unit_maps(gA, pump, probe, nharm, prog(0.0, 0.05, '광학 맵 (정상 단위셀)'), loc)
-        mB = S.unit_maps(gB, pump, probe, nharm, prog(0.05, 0.10, '광학 맵 (결함 단위셀)'), loc)
+        mB = S.unit_maps(gB, pump, probe, nharm, prog(0.05, 0.10, '광학 맵 (불량 단위셀)'), loc)
         q.put(('progress', 0.10, f'슈퍼셀 {N} × {N} 만드는 중'))
         unitRef = not spot and not st.get('refFull')
         sgA, sgB = S.grids(gA, gB, N)
@@ -410,7 +410,7 @@ def worker_super(req, q):
                 st_.add(t, x)
         crs = [ColRec(base + '_A', viewA), ColRec(base + '_B', simB)] if base else None
         rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
-                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}{", 정상은 단위셀로" if unitRef else ", 정상 · 결함 함께"})')),
+                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}{", 정상은 단위셀로" if unitRef else ", 정상 · 불량 함께"})')),
                             on_rec=(lambda t, ss: (crs[0].add(t, viewA), crs[1].add(t, simB))) if crs else None)
         out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
         out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)

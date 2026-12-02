@@ -43,7 +43,7 @@ def material_table():
         rows[m.key] = {'key': m.key, 'rho': m.rho, 'vL': m.vL, 'vT': m.vT, 'gamma': m.gamma, 'alpha100': m.alpha100,
                        'dndeta': [m.dndeta.real, m.dndeta.imag],
                        'n': {str(k): [v.real, v.imag] for k, v in m.nk.items()}, 'aliases': [],
-                       'kth': m.kth, 'cv': m.cv, 'dndT': [complex(m.dndT).real, complex(m.dndT).imag]}
+                       'kth': m.kth, 'cv': m.cv, 'dndT': [complex(m.dndT).real, complex(m.dndT).imag], 'a100src': m.a100src}
     return rows
 
 

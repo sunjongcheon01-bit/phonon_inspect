@@ -7,43 +7,30 @@ import { framed, hline, polyline, chartOverlay, fkSplit } from './axes.js';
 import { depthModel } from './depthmodel.js';
 import { download, csvColumns, csvMatrix, dlButton, fileBase, mapGIF } from './export.js';
 import { hasDefect, resultKey } from './settings.js';
-import { heatView, heatOn } from './heatViews.js';
+import { heatOn } from './heatViews.js';
 import { topView, topMaps, cscanSpot } from './topViews.js';
-import { condView } from './condViews.js';
-import { verdictView, scatterEta, scatterAnim, sweepView, metrics, judgeOpts } from './compareViews.js';
+import { scatterEta, scatterAnim, metrics, judgeOpts } from './compareViews.js';
 
-const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)'], ['heat', '열 (온도 · 열반사)'], ['top', 'Top view 영상']];
-// the defect's scattered wave (defect - normal) is shown inside the wave tabs ("결함 − 정상" next to 정상 / 결함)
-const CMP_TABS = [['verdict', '판정'], ['sweep', '스윕'], ['cond', '측정 조건 비교']];
+// the defective structure's scattered wave (불량 − 정상) is shown inside the wave tabs, next to 정상 / 불량; the
+// verdict, sweep, condition comparison and scan image are stage 4, heat stage 5
+const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)'], ['top', '표면 움직임 (탑면)']];
 const BOUND_C = '#e8a33a', ECHO_C = '#1baf7a';
 
 export function renderCenter(app) {
   const el = document.getElementById('kCenter'); if (!el) return;
   const r = app.res3, u = app.ui, R = app.res3s || {};
-  const cmpOn = hasDefect(app) || !!(R.ref?.r1 && R.def?.r1) || !!app.res3sweep?.rows.length;
+  const cmpOn = hasDefect(app) || !!(R.ref?.r1 && R.def?.r1);
   u.calcTab ??= 'dr';
   if (u.calcTab === 'scat' || u.calcTab === 'scatAnim') { u.waveDiff = true; u.calcTab = u.calcTab === 'scat' ? 'eta' : 'anim'; }   // old tab names
-  if (!cmpOn && CMP_TABS.some(([k]) => k === u.calcTab)) u.calcTab = 'dr';
+  if (!TABS.some(([k]) => k === u.calcTab)) u.calcTab = 'dr';            // tabs that moved to stages 4 / 5
   const tb = ([k, l]) => h('button', { class: u.calcTab === k ? 'on' : '', onclick: () => { u.calcTab = k; renderCenter(app); } }, l);
-  const tabs = h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px' },
-    h('div', { class: 'seg' }, ...TABS.map(tb)),
-    cmpOn ? h('div', { class: 'seg', title: '정상과 결함 비교 (배열 결함)' }, ...CMP_TABS.map(tb)) : null);
+  const tabs = h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px' }, h('div', { class: 'seg' }, ...TABS.map(tb)));
   const redraw = () => { if (app.stage === 'calc') renderCenter(app); };
-  if (CMP_TABS.some(([k]) => k === u.calcTab)) {
-    const body = u.calcTab === 'verdict' ? verdictView(app) : u.calcTab === 'cond' ? condView(app, () => app.runConds?.()) : sweepView(app);
-    el.replaceChildren(h('div', { class: 'panel' }, tabs, body));
-    return;
-  }
-  if (u.calcTab === 'heat') { el.replaceChildren(h('div', { class: 'panel' }, tabs, heatView(app))); return; }
   if (u.calcTab === 'top') {
-    // surface motion: the normal structure and, when computed, the defect next to it
+    // surface motion seen from the top: the normal structure and, when computed, the defective one next to it
     const r0 = R.ref?.r3 ? R.ref : R.def, rB = r0 === R.ref ? R.def : null;
-    const src = { r3: r0?.r3, r3B: rB?.r3, grid: r0?.grid || app.cell?.ref, defName: '결함' };
-    let gate = null;
-    if (R.ref?.r3 && R.def?.r3) { const m = metrics(null, null, R.ref.r3, R.def.r3, judgeOpts(app, R.ref, R.def)); gate = m.tWin; }
-    const cs = { a: R.ref?.r3?.cols, b: R.def?.r3?.cols, spot: cscanSpot(app), gate, tileable: true, tile: app.ui.top?.ctile ?? 3,
-      why: R.ref?.r3 && !R.ref.r3.cols ? '이 3D 결과에는 위치별 신호 기록이 없습니다 — 3D를 다시 계산하세요.' : null, label: '배열 결함 (모든 셀이 같은 결함)' };
-    el.replaceChildren(h('div', { class: 'panel' }, tabs, topView(app, src, cs, () => { if (app.stage === 'calc' && app.ui.calcTab === 'top') renderCenter(app); })));
+    const src = { r3: r0?.r3, r3B: rB?.r3, grid: r0?.grid || app.cell?.ref, defName: '불량' };
+    el.replaceChildren(h('div', { class: 'panel' }, tabs, topView(app, src, null, () => { if (app.stage === 'calc' && app.ui.calcTab === 'top') renderCenter(app); })));
     return;
   }
   // reference / defect: each keeps its own results; the single-structure views show one of them. The wave tabs
@@ -52,16 +39,16 @@ export function renderCenter(app) {
   const diffOk = wave && !!(R.ref?.r1 && R.def?.r1), diff = diffOk && !!u.waveDiff;
   const whichBar = cmpOn && app.selectWhich ? h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px;flex-wrap:wrap' },
     h('span', { class: 'small' }, wave ? '보는 것' : '보는 구조'),
-    h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함']].map(([k, l]) =>
+    h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '불량']].map(([k, l]) =>
       h('button', { class: !diff && which === k ? 'on' : '', onclick: () => { u.waveDiff = false; app.selectWhich(k); } }, l + (R[k] ? ' ✓' : ' (계산 안 함)'))),
-      ...(wave ? [h('button', { class: diff ? 'on' : '', disabled: !diffOk, title: diffOk ? '결함 구조의 음파에서 정상 구조의 음파를 뺀 것 — 결함 때문에 새로 생긴 파동(결함 산란파)만 남습니다' : '정상 · 결함을 함께 계산하면 볼 수 있습니다',
-        onclick: () => { u.waveDiff = true; renderCenter(app); } }, '결함 − 정상 (결함 산란파)')] : [])),
-    h('span', { class: 'small muted' }, wave ? '정상 / 결함 = 그 구조의 음파 전체, 결함 − 정상 = 결함이 바꾼 부분만' : '✓ = 계산한 결과가 있음')) : null;
+      ...(wave ? [h('button', { class: diff ? 'on' : '', disabled: !diffOk, title: diffOk ? '불량 구조의 음파에서 정상 구조의 음파를 뺀 것 — 불량 때문에 새로 생긴 파동(불량 산란파)만 남습니다' : '정상 · 불량을 함께 계산하면 볼 수 있습니다',
+        onclick: () => { u.waveDiff = true; renderCenter(app); } }, '불량 − 정상 (불량 산란파)')] : [])),
+    h('span', { class: 'small muted' }, wave ? '정상 / 불량 = 그 구조의 음파 전체, 불량 − 정상 = 불량이 바꾼 부분만' : '✓ = 계산한 결과가 있음')) : null;
   if (diff) {
     el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, u.calcTab === 'eta' ? scatterEta(app, redraw) : scatterAnim(app, redraw)));
     return;
   }
-  if (!r) { el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, h('div', { class: 'muted' }, which === 'def' ? '결함 구조는 아직 계산하지 않았습니다 — 왼쪽 1D 또는 3D 계산을 누르면 정상과 함께 계산합니다.' : '왼쪽에서 계산을 시작하세요. 걸리는 시간은 계산 버튼에 나옵니다 (광학 RCWA 포함).'))); return; }
+  if (!r) { el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, h('div', { class: 'muted' }, which === 'def' ? '불량 구조는 아직 계산하지 않았습니다 — 왼쪽 1D 또는 3D 계산을 누르면 정상과 함께 계산합니다.' : '왼쪽에서 계산을 시작하세요. 걸리는 시간은 계산 버튼에 나옵니다 (광학 RCWA 포함).'))); return; }
   const body = u.calcTab === 'optics' ? opticsView(app, r) : u.calcTab === 'eta' ? etaView(app, r) : u.calcTab === 'anim' ? animView(app, r) : drView(app, r);
   el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, body));
 }
@@ -203,7 +190,7 @@ function opticsView(app, r) {
         prof(o.sensProf, '깊이별 측정 감도 (가로 합)', SERIES[0]))),
     h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '위에서 본 모습 (깊이로 합함)'),
     topMaps(app, { optics: o, grid: g }, () => renderCenter(app), ['q', 's', 'R'], 'optTop'),
-    h('div', { class: 'small muted', style: 'margin-top:6px' }, '발생 레이저가 표면 근처에서만 흡수되면 음파도 표면에서만 생기므로, 깊은 곳의 결함은 음파가 내려갔다 돌아오는 메아리(에코)로만 보입니다. 측정 감도가 깊은 곳까지 있으면(투명한 막) 음파가 그 막을 지나가는 동안 반사율이 일정한 주기로 출렁이는 신호(브릴루앙 진동)로도 보입니다.'));
+    h('div', { class: 'small muted', style: 'margin-top:6px' }, '발생 레이저가 표면 근처에서만 흡수되면 음파도 표면에서만 생기므로, 깊은 곳의 불량은 음파가 내려갔다 돌아오는 메아리(에코)로만 보입니다. 측정 감도가 깊은 곳까지 있으면(투명한 막) 음파가 그 막을 지나가는 동안 반사율이 일정한 주기로 출렁이는 신호(브릴루앙 진동)로도 보입니다.'));
 }
 
 // --- strain depth x time ----------------------------------------------------------------------------------------
@@ -500,7 +487,7 @@ function drView(app, r) {
     const COL = { ref: { '1d': SERIES[2], '3d': SERIES[0] }, def: { '1d': SERIES[1], '3d': SERIES[7] } };
     const dims = [...(show !== '3d' ? ['1d'] : []), ...(show !== '1d' ? ['3d'] : [])];
     runs = [];
-    for (const dmn of dims) for (const [w, wn] of [['ref', '정상'], ['def', '결함']]) {
+    for (const dmn of dims) for (const [w, wn] of [['ref', '정상'], ['def', '불량']]) {
       const R = RR[w][dmn === '1d' ? 'r1' : 'r3'];
       if (R) runs.push([R, `${wn} ${dmn === '1d' ? '1D' : '3D'}`, COL[w][dmn], dmn === '1d']);
     }
@@ -509,9 +496,9 @@ function drView(app, r) {
       if (A && B) diffs.push([A, B, dmn === '1d' ? '1D' : '3D', dmn === '1d']);
     }
     const sA = JSON.stringify(RR.ref.settings || {}), sB = JSON.stringify(RR.def.settings || {});
-    if (sA !== sB) cmpNote = '정상과 결함을 서로 다른 측정 조건(파장·시간·감쇠·차수)으로 계산했습니다 — 같은 조건으로 다시 계산해야 비교가 의미 있습니다.';
+    if (sA !== sB) cmpNote = '정상과 불량을 서로 다른 측정 조건(파장·시간·감쇠·차수)으로 계산했습니다 — 같은 조건으로 다시 계산해야 비교가 의미 있습니다.';
     else if (RR.ref.key !== resultKey(app, 'ref') || RR.def.key !== resultKey(app, 'def')) cmpNote = '두 결과 중 지금 설정과 다른 이전 결과가 있습니다.';
-    if (show === '3d' && !diffs.length) cmpNote = (cmpNote ? cmpNote + ' ' : '') + '3D 비교는 정상과 결함 모두 3D로 계산해야 합니다.';
+    if (show === '3d' && !diffs.length) cmpNote = (cmpNote ? cmpNote + ' ' : '') + '3D 비교는 정상과 불량 모두 3D로 계산해야 합니다.';
   } else runs = [...(show !== '3d' ? [[r.r1, '1D 층별 평균', SERIES[1], true]] : []), ...(r.r3 && show !== '1d' ? [[r.r3, '3D 실제 형상', SERIES[0], false]] : [])];
   if (!runs.length) runs = [[r.r1, '1D 층별 평균', SERIES[1], true]];
   // thermoreflectance (heat tab results) added to the raw signal: what is actually measured
@@ -525,7 +512,7 @@ function drView(app, r) {
   // defect minus normal on the normal's time grid (the two runs may use slightly different time steps)
   const interp = (t, T, Y) => { const out = new Float64Array(t.length); let j = 0; for (let i = 0; i < t.length; i++) { while (j < T.length - 2 && T[j + 1] < t[i]) j++; const f = Math.max(0, Math.min(1, (t[i] - T[j]) / ((T[j + 1] - T[j]) || 1))); out[i] = Y[j] + (Y[j + 1] - Y[j]) * f; } return out; };
   const key1 = raw ? 'dR' : 'dRac';
-  const dser = diffs.map(([A, B, n, d]) => { const yb = interp(A.t, B.t, B[key1]); return { name: `${n} 결함 − 정상`, color: n === '3D' ? SERIES[7] : SERIES[1], dash: d, xs: Array.from(A.t), ys: Array.from(A[key1], (v, i) => yb[i] - v) }; });
+  const dser = diffs.map(([A, B, n, d]) => { const yb = interp(A.t, B.t, B[key1]); return { name: `${n} 불량 − 정상`, color: n === '3D' ? SERIES[7] : SERIES[1], dash: d, xs: Array.from(A.t), ys: Array.from(A[key1], (v, i) => yb[i] - v) }; });
   // zoom (leave the surface spike out of the y range) and the frequency gate: view settings
   u.drZoom ??= true; u.drSkip ??= 30; u.fGate ??= { t0: 30, t1: null };
   const skip = u.drZoom ? u.drSkip : -Infinity;
@@ -535,7 +522,7 @@ function drView(app, r) {
   // defect minus normal, same gate; all curves on ONE scale (the largest curve = 1), so sizes compare
   for (const [A, B, n, d] of diffs) {
     const yb = interp(A.t, B.t, B.dRac), [fs, S, gt] = spectrum(A.t, Array.from(A.dRac, (v, i) => yb[i] - v), { t0: g0, t1: g1 });
-    spRaw.push({ name: `${n} 결함 − 정상`, color: '#d03b3b', dash: d, xs: fs, ys: S, gt });
+    spRaw.push({ name: `${n} 불량 − 정상`, color: '#d03b3b', dash: d, xs: fs, ys: S, gt });
   }
   const spMax = Math.max(...spRaw.map(s => Math.max(...s.ys))) || 1;
   const sp = spRaw.map(s => ({ ...s, ys: s.ys.map(v => v / spMax) }));
@@ -556,7 +543,7 @@ function drView(app, r) {
   if (cmp && M.echo) {     // echoes that exist only in the defect structure (e.g. the shallower hole bottom), in red
     const dA = model(app, RR.ref).echoes, dB = model(app, RR.def).echoes;
     vlines = [...dA.map(e => ({ x: e.t, label: `정상 ${shortLab(e.label)}`, color: ECHO_C })),
-      ...dB.filter(e => !dA.some(a => Math.abs(a.t - e.t) < 2)).map(e => ({ x: e.t, label: `결함 ${shortLab(e.label)}`, color: '#d03b3b' }))];
+      ...dB.filter(e => !dA.some(a => Math.abs(a.t - e.t) < 2)).map(e => ({ x: e.t, label: `불량 ${shortLab(e.label)}`, color: '#d03b3b' }))];
   }
   const band = { x0: gate[0], x1: gate[1], color: 'rgba(120,120,220,.10)' };
   const s1 = ser(raw ? 'dR' : 'dRac'), s2 = ser(raw ? 'us' : 'usac');
@@ -568,7 +555,7 @@ function drView(app, r) {
     const [A0, B0] = diffs[diffs.length - 1], m = metrics(null, null, A0, B0, judgeOpts(app, RR.ref, RR.def));
     jv = [{ x: m.tWin[0], label: '판정 구간', color: '#8a4fd8' }, { x: m.tWin[1], label: '', color: '#8a4fd8' }];
   }
-  const chD = dser.length ? chartOverlay(lineChart(dser, { height: 220, xlabel: '시간 (ps)', ylabel: '결함 − 정상 ΔR/R', legend: true, yRange: zoomRange(dser, skip), xband: band }), { x0, x1, vlines: [...vlines, ...jv] }) : null;
+  const chD = dser.length ? chartOverlay(lineChart(dser, { height: 220, xlabel: '시간 (ps)', ylabel: '불량 − 정상 ΔR/R', legend: true, yRange: zoomRange(dser, skip), xband: band }), { x0, x1, vlines: [...vlines, ...jv] }) : null;
   const numIn = (val, set, ph) => h('input', { type: 'number', step: 10, min: 0, value: val ?? '', placeholder: ph, style: 'width:70px',
     onchange: e => { set(e.target.value === '' ? null : Math.max(0, +e.target.value)); renderCenter(app); } });
   const zoomBar = h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 6px' },
@@ -583,9 +570,9 @@ function drView(app, r) {
   return h('div', {},
     h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
       showSeg(!!r.r3 || !!(cmp && (RR.ref.r3 || RR.def.r3)), show, k => { u.drShow = k; renderCenter(app); }),
-      canCmp || hasDefect(app) ? h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center', title: canCmp ? '' : '결함을 정하고 계산하면 켤 수 있습니다' },
+      canCmp || hasDefect(app) ? h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center', title: canCmp ? '' : '불량을 정하고 계산하면 켤 수 있습니다' },
         h('input', { type: 'checkbox', checked: cmp, disabled: !canCmp, onchange: e => { u.drCompare = e.target.checked; renderCenter(app); } }),
-        canCmp ? '정상 · 결함 겹쳐 보기' : '정상 · 결함 겹쳐 보기 (결함과 함께 계산하면 사용 가능)') : null,
+        canCmp ? '정상 · 불량 겹쳐 보기' : '정상 · 불량 겹쳐 보기 (불량과 함께 계산하면 사용 가능)') : null,
       h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: raw, onchange: e => { u.drRaw = e.target.checked; renderCenter(app); } }), ' 느린 열 변화 포함 (원 신호)'),
       app.res3heat?.ref ? h('label', { class: 'small', title: '열 탭에서 계산한 열반사 신호(온도로 바뀌는 반사율)를 원 신호에 더합니다 — 실제 장비가 재는 신호. 원 신호를 켰을 때만 적용' },
         h('input', { type: 'checkbox', checked: !!u.drHeat, onchange: e => { u.drHeat = e.target.checked; if (e.target.checked) u.drRaw = true; renderCenter(app); } }), ' 열반사 더하기 (실제 측정)') : null,
@@ -608,9 +595,9 @@ function drView(app, r) {
     cmpNote ? h('div', { class: 'note', style: 'margin-bottom:6px' }, cmpNote) : null,
     zoomBar,
     u.drZoom ? h('div', { class: 'small muted', style: 'margin-bottom:4px' }, `확대 중: 처음 ${u.drSkip} ps는 세로 범위에서 뺐습니다 (첫 표면 신호는 그래프 위아래로 잘림). 옅은 색 띠 = 주파수로 바꾼 구간.`) : null,
-    ...titled('측정 신호 — 반사율 변화 ΔR/R', ch1), ...(chD ? titled('결함 − 정상 (차이 신호)', chD) : []), ...titled('표면 움직임', ch2),
+    ...titled('측정 신호 — 반사율 변화 ΔR/R', ch1), ...(chD ? titled('불량 − 정상 (차이 신호)', chD) : []), ...titled('표면 움직임', ch2),
     h('div', { class: 'small', style: 'margin-top:18px;font-weight:600' }, '주파수 성분'),
-    h('div', { class: 'small', style: 'margin-top:2px' }, `주파수 성분 — ${gateTxt} 구간만 변환 (Tukey 창: 구간 대부분은 그대로, 양 끝 10%씩만 부드럽게 줄임). 모든 곡선이 같은 눈금이라 크기를 서로 비교할 수 있습니다${diffs.length ? '; 빨간 선 = 결함 − 정상 신호의 주파수 성분' : ''}.`),
+    h('div', { class: 'small', style: 'margin-top:2px' }, `주파수 성분 — ${gateTxt} 구간만 변환 (Tukey 창: 구간 대부분은 그대로, 양 끝 10%씩만 부드럽게 줄임). 모든 곡선이 같은 눈금이라 크기를 서로 비교할 수 있습니다${diffs.length ? '; 빨간 선 = 불량 − 정상 신호의 주파수 성분' : ''}.`),
     lineChart(sp, { height: 200, xlabel: '주파수 (GHz)', ylabel: `주파수 성분 (${gateTxt}, 공통 눈금)`, zeroFloor: true, legend: true }),
     h('div', { class: 'small muted' }, `측정 신호 = 측정 레이저가 본 반사율 변화. 절대 크기는 재료 계수(대략값) 때문에 참고용이고, 모양과 시간(메아리 도착 시각)이 의미 있습니다. 깊이 눈금과 점선은 층별 평균 음속 기준이며 첫 메아리에만 맞습니다 (두 번 왕복한 메아리는 두 배 깊게 읽힘, 3D의 횡파 성분은 더 느림). 음원 깊이 ${dm.zs.toFixed(0)} nm (발생 레이저 흡수 최대). 주파수 그래프의 좁은 봉우리는 투명한 막의 브릴루앙 진동(f = 2nv/λ)이나 막 공진입니다.`));
 }

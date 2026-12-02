@@ -1,4 +1,4 @@
-// phonon_inspect application shell: the same four-stage flow as optic_RCWA_inspect (구조 -> 셀 -> 투과 -> 검사).
+// phonon_inspect application shell: 구조 -> 셀 · 복셀 -> 음향 투과 -> 불량 검사 -> 열 (stages 1-2 as in optic_RCWA_inspect).
 // The structure stage IS the optical app's stage (imported read-only from /optic/), so a Studio project or an optical
 // app project opens and builds identically here. The acoustic project fields live under P.phonon (ignored by Studio
 // and by the optical app, so the same file opens in all three).
@@ -14,14 +14,16 @@ import * as SStructure from '/optic/web/ui/stageStructure.js';
 import * as SCell from './stageCell.js';
 import * as SCalc from './stageCalc.js';
 import * as SInsp from './stageInsp.js';
+import * as SHeat from './stageHeat.js';
 import { voxelize, rectCell } from './voxel.js';
 import { listJobs } from './jobs.js';
 
 const STAGES = [
   { id: 'structure', title: '구조', mod: SStructure },
   { id: 'cell', title: '셀 · 복셀', mod: SCell },
-  { id: 'calc', title: '음향 투과 · 배열 결함', mod: SCalc },
-  { id: 'insp', title: '단일 콘택 결함', mod: SInsp },
+  { id: 'calc', title: '음향 투과', mod: SCalc },
+  { id: 'insp', title: '불량 검사', mod: SInsp },
+  { id: 'heat', title: '열', mod: SHeat },
 ];
 const KEY = 'phonon.project.v1';
 export const DEFAULT_PHONON = { cell: { mode: 'area', dx: 5, dz: 5 }, matKey: {}, matEdit: {} };
@@ -30,8 +32,12 @@ export const app = {
   P: null, stage: 'structure', ready: false, server: null,
   build: null, buildKey: null, buildErr: null, building: false,
   cell: null, cellKey: null, cellErr: null, cellBusy: false,
-  busy: null, ui: {}, job: null,
+  ui: {}, job: null,
 };
+// app.busy: the kind of job this page runs (null = none); app.busyFrom: the stage it was started from (its stop
+// button is shown there only)
+let busy = null;
+Object.defineProperty(app, 'busy', { enumerable: true, get: () => busy, set: v => { busy = v; if (v) app.busyFrom = app.stage; } });
 globalThis.phononApp = app;
 
 const store = {
@@ -100,7 +106,7 @@ app.ensureBuild = async () => {
         app.build = res; app.buildKey = key; app.buildErr = null;
         if (app.cell) { app.cell.state = res.ref[res.ref.length - 1]; }
         const n = Object.keys(res.errors).length, nd = activeCase(app.P).items.filter(d => d.on !== false).length;
-        tray.done(n ? `구조 완료 · 오류 ${n}건` : `구조 완료 · ${res.ref.length}단계${nd ? ` · 결함 ${nd}개` : ''}`);
+        tray.done(n ? `구조 완료 · 오류 ${n}건` : `구조 완료 · ${res.ref.length}단계${nd ? ` · 불량 ${nd}개` : ''}`);
       } else tray.done('구조 계산 취소됨');
     } catch (e) {
       app.buildErr = e.message; freeBuild(app.build); app.build = null; app.buildKey = null; app.cell = null; app.cellKey = null;
@@ -150,7 +156,7 @@ app.ensureCell = async () => {
       }
       app.cell = { ...det, center, region, note, ref, def, state: st };
       app.cellKey = key; app.cellErr = null;
-      tray.done(`복셀 완료 · ${ref.nx} × ${ref.ny} × ${ref.nz}${def ? ' · 결함 구조 포함' : ''}`);
+      tray.done(`복셀 완료 · ${ref.nx} × ${ref.ny} × ${ref.nz}${def ? ' · 불량 구조 포함' : ''}`);
     } catch (e) { app.cellErr = e.message; app.cellErrKey = cellKeyOf(app.P); app.cell = null; tray.error('복셀 오류: ' + e.message); console.error(e); }
     app.cellBusy = false;
     renderFlow(); renderStage();
@@ -193,7 +199,7 @@ function stageStatus(id) {
     if (app.buildErr) return ['err', '오류: ' + app.buildErr];
     if (app.building || app.buildKey !== buildKey(P)) return ['run', '계산 중…'];
     const n = Object.keys(app.build?.errors || {}).length, nd = activeCase(P).items.filter(d => d.on !== false).length;
-    return [n ? 'err' : 'ok', `${P.name} · ${P.steps.filter(s => s.on !== false).length}단계${nd ? ` · 결함 ${nd}` : ''}${n ? ` · 오류 ${n}` : ''}`];
+    return [n ? 'err' : 'ok', `${P.name} · ${P.steps.filter(s => s.on !== false).length}단계${nd ? ` · 불량 ${nd}` : ''}${n ? ` · 오류 ${n}` : ''}`];
   }
   if (id === 'cell') {
     if (app.cellFailed()) return ['err', '오류: ' + app.cellErr];
@@ -207,6 +213,7 @@ function stageStatus(id) {
   if (!app.server) return ['err', '계산 서버 연결 안 됨'];
   if (id === 'calc') return SCalc.status(app);
   if (id === 'insp') return SInsp.status(app);
+  if (id === 'heat') return SHeat.status(app);
   return ['stale', '다음 단계에서 구현 (U-c)'];
 }
 
@@ -235,7 +242,7 @@ const iconBtn = (icon, label, title, onclick) => h('button', { class: 'tool', ti
 function renderFlow() {
   $('#flow').replaceChildren(
     h('div', { class: 'brand' }, h('span', { class: 'logo', html: ICON.logo }),
-      h('div', {}, h('b', {}, 'phonon inspect'), h('span', { class: 'proj' }, '피코초 레이저 초음파 · 3D 탄성파 · 결함 검사'))),
+      h('div', {}, h('b', {}, 'phonon inspect'), h('span', { class: 'proj' }, '피코초 레이저 초음파 · 3D 탄성파 · 불량 검사'))),
     h('nav', { class: 'steps', 'aria-label': '단계' }, ...STAGES.map((s, i) => {
       const [st, txt] = stageStatus(s.id), on = app.stage === s.id;
       const mark = on ? String(i + 1) : st === 'ok' ? '✓' : st === 'err' ? '!' : String(i + 1);

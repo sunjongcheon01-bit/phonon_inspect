@@ -28,13 +28,13 @@ export function heatView(app) {
   const xs = H => Array.from(H.t).slice(1), ys = (H, k, f = 1) => Array.from(H[k]).slice(1).map(v => v * f);
   const ser = (k, f = 1, name = '') => [
     { name: `정상${name}`, color: SERIES[0], xs: xs(A), ys: ys(A, k, f) },
-    ...(B ? [{ name: `결함${name}`, color: '#d03b3b', xs: xs(B), ys: ys(B, k, f) }] : [])];
+    ...(B ? [{ name: `불량${name}`, color: '#d03b3b', xs: xs(B), ys: ys(B, k, f) }] : [])];
   const opt = (ylabel, h2 = 240) => ({ height: h2, xlabel: '시간 (ps, 로그 눈금)', ylabel, logX: true, legend: true });
   const charts = [
     h('div', { class: 'small', style: 'margin-top:14px;font-weight:600' }, '열반사 신호 — 온도 변화로 생기는 반사율 변화 ΔR/R'),
     lineChart(ser('dR'), opt('ΔR/R (열반사)')),
-    ...(B ? [h('div', { class: 'small', style: 'margin-top:14px;font-weight:600' }, '결함 − 정상 (열반사)'),
-      lineChart([{ name: '결함 − 정상', color: '#d03b3b', xs: xs(A), ys: xs(A).map((_, i) => B.dR[i + 1] - A.dR[i + 1]) }], opt('결함 − 정상 ΔR/R', 200))] : []),
+    ...(B ? [h('div', { class: 'small', style: 'margin-top:14px;font-weight:600' }, '불량 − 정상 (열반사)'),
+      lineChart([{ name: '불량 − 정상', color: '#d03b3b', xs: xs(A), ys: xs(A).map((_, i) => B.dR[i + 1] - A.dR[i + 1]) }], opt('불량 − 정상 ΔR/R', 200))] : []),
     h('div', { class: 'small', style: 'margin-top:14px;font-weight:600' }, '구조 안에 남은 열 (기판 쪽으로 빠져나가지 않은 비율)'),
     lineChart(ser('left', 100), opt('남은 열 (%)', 200)),
     h('div', { class: 'small', style: 'margin-top:14px;font-weight:600' }, '맨 윗면 온도'),
@@ -51,16 +51,16 @@ export function heatView(app) {
       `${A.dims.toUpperCase()} 열 확산 · 펄스 ${A.fluence ?? 1} mJ/cm² · 계면 열저항 ${A.rInt} m²K/GW · ${(A.tEnd / 1000).toFixed(1)} ns까지${A.buried ? ' · 깊이 창 (윗면은 덮개층 쪽 단열로 근사)' : ''}. 1D는 층별 평균(가로로 열이 퍼지는 것 없음), 3D는 실제 형상.`),
     h('table', { class: 'kvt small', style: 'margin-bottom:6px' },
       h('tr', {}, ...['', '처음 온도 (흡수 가중 평균)', '윗면 1 ns', `윗면 ${(A.tEnd / 1000).toFixed(1)} ns`, '남은 열 1 ns', `남은 열 ${(A.tEnd / 1000).toFixed(1)} ns`, '절반 빠지는 시간'].map(t => h('th', { style: 'text-align:left;padding:3px 8px' }, t))),
-      row(A, '정상'), B ? row(B, '결함') : null),
-    dlButton('CSV: 열', '시간별 열반사 ΔR/R, 남은 열, 윗면 온도 (정상, 결함)', () => {
+      row(A, '정상'), B ? row(B, '불량') : null),
+    dlButton('CSV: 열', '시간별 열반사 ΔR/R, 남은 열, 윗면 온도 (정상, 불량)', () => {
       const cols = [['시간 (ps)', A.t], ['정상 열반사 ΔR/R', A.dR], ['정상 남은 열 (비율)', A.left], ['정상 윗면 온도 (K)', A.top]];
-      if (B) cols.push(['결함 열반사 ΔR/R', B.dR], ['결함 남은 열 (비율)', B.left], ['결함 윗면 온도 (K)', B.top]);
+      if (B) cols.push(['불량 열반사 ΔR/R', B.dR], ['불량 남은 열 (비율)', B.left], ['불량 윗면 온도 (K)', B.top]);
       download(`${fileBase(app)}_열.csv`, csvColumns(cols));
     }),
     pileView(app, A, B),
     ...charts,
     h('div', { class: 'small', style: 'margin-top:16px;font-weight:600;display:flex;gap:10px;align-items:center' }, '온도 분포 (가로 평균, 깊이 × 시간)',
-      B ? h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함']].map(([k, l]) => h('button', { class: (u.which || 'ref') === k ? 'on' : '', onclick: () => { u.which = k; app.renderStage(); } }, l))) : null),
+      B ? h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '불량']].map(([k, l]) => h('button', { class: (u.which || 'ref') === k ? 'on' : '', onclick: () => { u.which = k; app.renderStage(); } }, l))) : null),
     mapView(H),
     snapsView(H),
     H.surf ? h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '위에서 본 윗면 온도 (시간)') : null,
@@ -89,14 +89,14 @@ function pileView(app, A, B) {
   const rowOf = (x, nm) => h('tr', {}, h('td', { style: 'padding:2px 8px' }, nm), cell(`${(x.P * 1e3).toPrecision(2)} mW`), cell(fmtK(x.sub)), cell(fmtK(x.film)), cell(fmtK(x.dc)),
     cell(x.resid == null ? `계산 시간 < ${(x.tau / 1000).toFixed(1)} ns` : fmtK(x.resid)));
   return h('div', { style: 'margin:10px 0 4px;padding:8px 10px;border:1px solid var(--line);border-radius:8px' },
-    h('div', { class: 'small', style: 'font-weight:600;margin-bottom:4px' }, `반복 펄스로 쌓이는 열 (추정) — ${(f / 1e6).toFixed(0)} MHz, 점 지름 ${(d * 1e9).toFixed(0)} nm (3단계 레이저 점), 펄스 ${A.fluence ?? 1} mJ/cm²`),
+    h('div', { class: 'small', style: 'font-weight:600;margin-bottom:4px' }, `반복 펄스로 쌓이는 열 (추정) — ${(f / 1e6).toFixed(0)} MHz, spot size ${(d * 1e9).toFixed(0)} nm (4단계), 펄스 ${A.fluence ?? 1} mJ/cm²`),
     h('table', { class: 'kvt small' },
       h('tr', {}, ...['', '흡수 평균 전력', '기판으로 퍼짐', '막 열저항', '쌓인 평균 온도 상승', `다음 펄스 직전 윗면 (1펄스분)`].map(t => h('th', { style: 'text-align:left;padding:2px 8px' }, t))),
-      rowOf(a, '정상'), b ? rowOf(b, '결함') : null),
-    h('div', { class: 'small muted', style: 'margin-top:4px' }, '정상 상태 추정 (대략): 가우시안 점이 반무한 기판을 데우는 온도 + 구조 막들의 세로 열저항(층별 평균) × 평균 열 흐름 — 열이 막을 따라 옆으로 퍼지는 넓이(√(k_가로 × 두께 × 열저항))까지 넓혀서 계산. 각 펄스의 온도 변화는 이 위에 더해집니다. 반복률은 아래에서, 점 지름은 3단계 "레이저 점 (장비)"에서 바꿉니다.'),
+      rowOf(a, '정상'), b ? rowOf(b, '불량') : null),
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, '정상 상태 추정 (대략): 가우시안 점이 반무한 기판을 데우는 온도 + 구조 막들의 세로 열저항(층별 평균) × 평균 열 흐름 — 열이 막을 따라 옆으로 퍼지는 넓이(√(k_가로 × 두께 × 열저항))까지 넓혀서 계산. 각 펄스의 온도 변화는 이 위에 더해집니다. 반복률은 아래에서, spot size는 4단계 "Spot size"에서 바꿉니다.'),
     h('div', { style: 'display:flex;gap:10px;align-items:center;margin-top:4px' },
       h('span', { class: 'small' }, '반복률 (MHz)'), h('input', { type: 'number', step: 1, min: 0.001, value: C.repMHz || 80, style: 'width:80px', onchange: e => { calcOf(app.P).repMHz = Math.max(0.001, +e.target.value || 80); app.changed('calc'); } }),
-      h('span', { class: 'small muted' }, `점 지름 ${(d * 1e9).toFixed(0)} nm — 3단계 "레이저 점 (장비)"`)));
+      h('span', { class: 'small muted' }, `Spot size ${(d * 1e9).toFixed(0)} nm — 4단계에서 정함`)));
 }
 
 // depth (rows from the top) that holds the heat: the deepest row where T ever exceeds 1 % of the maximum, x1.3
