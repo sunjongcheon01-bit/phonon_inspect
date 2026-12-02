@@ -4,6 +4,7 @@
 import { h } from '/optic/web/core/util.js';
 import { drawImage, lineChart, colorbar, SERIES } from '/optic/web/ui/plot.js';
 import { framed, hline, polyline, chartOverlay, fkSplit } from './axes.js';
+import { matProps } from './stageCell.js';
 import { depthModel, trackPulse } from './depthmodel.js';
 import { download, csvColumns, csvMatrix, dlButton, fileBase, mapGIF } from './export.js';
 import { hasDefect, resultKey } from './settings.js';
@@ -207,6 +208,81 @@ function dimSeg(app, r) {
   return r.r3 ? h('div', { class: 'seg' }, ...[['3d', '3D 계산 결과'], ['1d', '1D 계산 결과']].map(([k, l]) =>
     h('button', { class: (pick(r, u) === r.r3 ? '3d' : '1d') === k ? 'on' : '', onclick: () => { u.calcDim = k; renderCenter(app); } }, l))) : h('span', { class: 'small muted' }, r.r1 ? '1D 계산 결과 (3D는 아직 없음)' : '');
 }
+// --- reading aids of the wave map -------------------------------------------------------------------------------
+// Per grid row: material area fractions, laterally averaged (Voigt) density / modulus -> impedance Z = rho v (MRayl).
+const SVGNS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs = {}, text) => { const e = document.createElementNS(SVGNS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (text != null) e.textContent = text; return e; };
+function rowsInfo(app, g) {
+  if (g._rows3) return g._rows3;
+  const { nx, ny, nz, ids, mats } = g, n = nx * ny, P = mats.map(m => matProps(app, m) || { rho: 2300, vL: 6000 });
+  const out = [];
+  for (let k = 0; k < nz; k++) {
+    const cnt = new Array(mats.length + 1).fill(0);
+    for (let q = 0; q < n; q++) cnt[ids[k * n + q]]++;
+    let rho = 0, M = 0;
+    for (let m = 1; m <= mats.length; m++) { const f = cnt[m] / n; rho += f * P[m - 1].rho; M += f * P[m - 1].rho * P[m - 1].vL ** 2; }
+    out.push({ f: cnt.map(c => c / n), Z: rho > 0 ? Math.sqrt(M * rho) / 1e6 : 0, M });
+  }
+  return (g._rows3 = out);
+}
+// runs of rows with the same composition (fractions rounded to 5 %), coloured by the blend of the material colours
+function layerRuns(app, g) {
+  const rows = rowsInfo(app, g), runs = [], key = r => r.f.map(x => Math.round(x * 20)).join(',');
+  for (let k = 0; k < rows.length; k++) {
+    if (runs.length && runs[runs.length - 1].key === key(rows[k])) { runs[runs.length - 1].k1 = k + 1; continue; }
+    runs.push({ k0: k, k1: k + 1, key: key(rows[k]), f: rows[k].f, Z: rows[k].Z });
+  }
+  for (const r of runs) {
+    let c = [0, 0, 0];
+    r.f.forEach((x, m) => { const col = m === 0 ? [215, 215, 215] : rgbOf(app.P.materials.find(q => q.id === g.mats[m - 1])?.color); for (let t = 0; t < 3; t++) c[t] += x * col[t]; });
+    r.color = `rgb(${c.map(Math.round).join(',')})`;
+    const name = m => (m === 0 ? '빈 공간' : app.P.materials.find(q => q.id === g.mats[m - 1])?.name || g.mats[m - 1]);
+    r.title = `${(r.k0 * g.hz).toFixed(0)}–${(r.k1 * g.hz).toFixed(0)} nm: ${r.f.map((x, m) => [x, m]).filter(([x]) => x > 0.01).sort((a, b) => b[0] - a[0]).map(([x, m]) => `${name(m)} ${(100 * x).toFixed(0)}%`).join(', ')} · Z ${r.Z.toFixed(1)} MRayl`;
+  }
+  return runs;
+}
+// amplitude reflection at depth z (rows above / below, laterally averaged impedances)
+function reflAt(app, g, z) {
+  const rows = rowsInfo(app, g), k = Math.round(z / g.hz);
+  if (k <= 0 || k >= rows.length) return null;
+  const Z1 = rows[k - 1].Z, Z2 = rows[k].Z;
+  return Z1 + Z2 > 0 ? (Z2 - Z1) / (Z2 + Z1) : null;
+}
+// the strip left of the wave map: material layers and the probe's sensitivity, on the same depth axis
+function depthStrip(app, r, D, cssH, T = 6, B = 34) {
+  const g = r.grid, runs = layerRuns(app, g), o = r.optics, W = 44;
+  const svg = svgEl('svg', { width: W, height: T + cssH + B, style: 'flex:none' });
+  const Y = z => T + z / D * cssH;
+  for (const run of runs) {
+    const y0 = Y(run.k0 * g.hz); if (y0 > T + cssH) break;
+    const rect = svgEl('rect', { x: 2, y: y0, width: 20, height: Math.max(0.5, Math.min(T + cssH, Y(run.k1 * g.hz)) - y0), fill: run.color });
+    rect.append(svgEl('title', {}, run.title)); svg.append(rect);
+  }
+  if (o?.sensProf) {
+    let mx = 0; for (let k = o.kSurf; k < o.nzPad; k++) mx = Math.max(mx, Math.abs(o.sensProf[k]));
+    for (let k = o.kSurf; k < o.nzPad; k++) {
+      const z = (k - o.kSurf) * g.hz; if (z > D) break;
+      const a = mx ? Math.abs(o.sensProf[k]) / mx : 0;
+      if (a > 0.01) { const rc = svgEl('rect', { x: 25, y: Y(z), width: 8, height: Math.max(0.5, g.hz / D * cssH), fill: '#8a4fd8', 'fill-opacity': Math.min(1, 0.15 + 0.85 * a) }); rc.append(svgEl('title', {}, `측정 감도 ${(100 * a).toFixed(0)}% (깊이 ${z.toFixed(0)} nm)`)); svg.append(rc); }
+    }
+  }
+  svg.append(svgEl('text', { x: 12, y: T + cssH + 13, 'text-anchor': 'middle', 'font-size': 9, fill: 'var(--muted,#888)' }, '재료'));
+  svg.append(svgEl('text', { x: 30, y: T + cssH + 24, 'text-anchor': 'middle', 'font-size': 9, fill: '#8a4fd8' }, '감도'));
+  return svg;
+}
+// pulse strength with depth: the largest down-going strain at each depth (f-k split) times sqrt(modulus) - the
+// square root of the strain energy density, so a soft layer (larger strain for the same wave) does not look stronger
+// - relative to the source depth
+function pulseStrength(app, r, R, zs) {
+  const { etaNt: nt, etaNz: nzp, kSurf: ks, dz } = R, nz = nzp - ks, rows = rowsInfo(app, r.grid), Mlast = rows[rows.length - 1]?.M || 1;
+  R._fk ??= fkSplit(R.eta, nt, nzp);
+  const D = R._fk.down, amp = new Float64Array(nz);
+  for (let k = 0; k < nz; k++) { let m = 0; for (let t = 0; t < nt; t++) m = Math.max(m, Math.abs(D[t * nzp + k + ks])); amp[k] = m * Math.sqrt((rows[k] || {}).M || Mlast); }
+  const k0 = Math.max(0, Math.min(nz - 1, Math.round(zs / dz - 0.5)));
+  let a0 = 0; for (let k = k0; k < Math.min(nz, k0 + 4); k++) a0 = Math.max(a0, amp[k]);
+  return { amp, a0: a0 || 1, k0 };
+}
+
 function etaView(app, r) {
   const u = app.ui, R = pick(r, u); if (!R) return h('div', { class: 'muted' }, 'FDTD 결과가 아직 없습니다');
   const { etaNt: nt, etaNz: nzp, kSurf: ks, dz } = R, nz = nzp - ks;
@@ -218,9 +294,17 @@ function etaView(app, r) {
   const sorted = Float32Array.from(img, Math.abs).sort(), m = sorted[Math.floor(sorted.length * 0.995)] || 1;
   const cv = drawImage(h('canvas'), img, nt, nz, 'div', [-m, m], { hover: (t, k, v) => `시간 ${(R.etaT0 + t * R.etaDt).toFixed(0)} ps · 깊이 ${((k + 0.5) * dz).toFixed(0)} nm · 변형 ${v.toExponential(2)}` });
   const T1 = R.etaT0 + (nt - 1) * R.etaDt, D = nz * dz, dm = model(app, r), M = marksOf(u);
-  const fr = framed(cv, { cssW: centerWidth(), cssH: 430, x: { lo: R.etaT0, hi: T1, label: '시간 (ps)' }, y: { lo: 0, hi: D, label: '깊이 (nm)' },
-    overlay: (g, X, Y) => {
+  u.etaSig ??= true;
+  const cssW = centerWidth() - 44, cssH = 430;
+  const fr = framed(cv, { cssW, cssH, x: { lo: R.etaT0, hi: T1, label: '시간 (ps)' }, y: { lo: 0, hi: D, label: '깊이 (nm)' },
+    overlay: (g, X, Y, box) => {
       boundLines(app, r, g, X, Y, R.etaT0, T1, 0, D);
+      // reflection / transmission (energy) at the main boundaries, from the laterally averaged impedances
+      for (const b of dm.bounds) {
+        const rr = reflAt(app, r.grid, b.z); if (rr == null || b.z > D) continue;
+        g.append(svgEl('text', { x: X(R.etaT0) + 4, y: Y(b.z) - 3, 'font-size': 10, fill: BOUND_C, style: 'paint-order:stroke;stroke:var(--surface,#fff);stroke-width:3px' },
+          `반사 ${(100 * rr * rr).toFixed(rr * rr < 0.01 ? 1 : 0)}% · 투과 ${(100 * (1 - rr * rr)).toFixed(0)}% (에너지, 진폭 ${rr >= 0 ? '+' : '−'}${Math.abs(100 * rr).toFixed(0)}%)`));
+      }
       if (!M.echo) return;
       for (const b of dm.bounds.filter(b => b.z > dm.zs + dz)) {
         const pts = dm.path(b).filter(([t]) => t <= T1).map(([t, z]) => [X(t), Y(z)]);
@@ -234,12 +318,51 @@ function etaView(app, r) {
       h('div', { class: 'seg' }, ...[['all', '전체'], ['down', '내려가는 파'], ['up', '올라오는 파']].map(([k, l]) =>
         h('button', { class: u.etaDir === k ? 'on' : '', title: k === 'all' ? '' : '깊이 × 시간 그림을 2차원 주파수 분해(f–k)해서 줄의 기울기 방향으로 나눕니다. 움직이지 않는 성분(데워진 막의 정적 팽창)은 빠집니다', onclick: () => { u.etaDir = k; renderCenter(app); } }, l))),
       marksBar(app),
+      h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center;color:#2a5bd7', title: '같은 시간축으로 측정 신호를 그림 바로 아래에 그립니다' },
+        h('input', { type: 'checkbox', checked: u.etaSig, onchange: e => { u.etaSig = e.target.checked; renderCenter(app); } }), '측정 신호 같이 보기'),
       dlButton('CSV: 깊이 × 시간', '지금 보이는 성분(전체 / 내려가는 파 / 올라오는 파)의 가로 평균 변형 η_zz (행 = 깊이, 열 = 시간)', () => {
         const ts = Array.from({ length: nt }, (_, i) => R.etaT0 + i * R.etaDt), zs = Array.from({ length: nz }, (_, k) => (k + 0.5) * dz);
         download(`${fileBase(app)}_음파진행_${{ all: '전체', down: '내려가는파', up: '올라오는파' }[u.etaDir]}_${R === r.r3 ? '3D' : '1D'}.csv`, csvMatrix('깊이 (nm) \\ 시간 (ps)', ts, zs, (k, t) => img[k * nt + t]));
       })),
     h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '음파가 깊이 방향으로 어떻게 움직이는지 (가로 평균 변형 η_zz). 비스듬한 줄 = 내려가거나 올라오는 음파 펄스, 기울기 = 음속. 빨강 = 늘어남, 파랑 = 눌림. 초록 점선 = 음원 깊이에서 출발해 경계에서 반사되어 표면으로 돌아오는 예상 경로 (1D 계산에서 잰 펄스 도착 시각 기준; 회색 = 층별 평균 음속 기준).'),
-    fr, colorbar('div', -m, m, r.optics?.fluence != null ? `변형 η_zz (펄스 ${r.optics.fluence} mJ/cm² 기준)` : '변형 η_zz (최대 온도 상승 1 K 기준)'));
+    h('div', { style: 'display:flex;align-items:flex-start' }, depthStrip(app, r, D, cssH), fr),
+    u.etaSig && R.dRac ? signalStrip(R, R.etaT0, T1, 44 + 48, cssW) : null,
+    h('div', { class: 'small muted', style: 'margin:2px 0 4px' }, '왼쪽 띠: 재료(깊이별 막 · 빈 공간 비율, 마우스를 올리면 이름과 음향 임피던스) · 보라 띠: 측정 레이저 감도(진할수록 그 깊이의 변형이 신호에 크게 들어감). 경계 위 숫자: 그 경계에서 반사되는 / 지나가는 에너지 비율(가로 평균 임피던스 기준).'),
+    colorbar('div', -m, m, r.optics?.fluence != null ? `변형 η_zz (펄스 ${r.optics.fluence} mJ/cm² 기준)` : '변형 η_zz (최대 온도 상승 1 K 기준)'),
+    strengthView(app, r, R, dm));
+}
+// the measured signal under the wave map on the same time axis (left offset = strip + map margin): a peak = a wave
+// reaching the sensitive depth near the surface
+function signalStrip(R, lo, hi, left, cssW) {
+  const H = 64, W = left + cssW + 8, svg = svgEl('svg', { width: W, height: H + 14, style: 'display:block;margin-top:2px' });
+  const X = t => left + (t - lo) / (hi - lo || 1) * cssW;
+  let m = 0; for (let i = 0; i < R.t.length; i++) if (R.t[i] > 20) m = Math.max(m, Math.abs(R.dRac[i]));
+  const pts = [];
+  for (let i = 0; i < R.t.length; i += 2) { if (R.t[i] > hi) break; const v = Math.max(-1, Math.min(1, R.dRac[i] / (m || 1))); pts.push(`${X(R.t[i]).toFixed(1)},${(H / 2 - v * H * 0.45).toFixed(1)}`); }
+  svg.append(svgEl('rect', { x: left, y: 0, width: cssW, height: H, fill: 'none', stroke: 'var(--line,#ddd)' }));
+  svg.append(svgEl('line', { x1: left, x2: left + cssW, y1: H / 2, y2: H / 2, stroke: 'var(--line,#ddd)' }));
+  svg.append(svgEl('polyline', { points: pts.join(' '), fill: 'none', stroke: '#2a5bd7', 'stroke-width': 1.1 }));
+  svg.append(svgEl('text', { x: left, y: H + 12, 'font-size': 10, fill: '#2a5bd7' }, '측정 신호 ΔR/R — 위 그림과 같은 시간축 (처음 20 ps 뺀 최대로 맞춤). 봉우리 = 음파가 표면 근처(보라 감도 띠)에 온 때'));
+  return svg;
+}
+// pulse strength with depth and what comes back from each main boundary (rough budget)
+function strengthView(app, r, R, dm) {
+  const { amp, a0, k0 } = pulseStrength(app, r, R, dm.zs), dz = R.dz, nz = amp.length;
+  const xs = [], ys = [];
+  for (let k = k0; k < Math.min(nz, Math.round((dm.depth + 250) / dz)); k++) { xs.push((k + 0.5) * dz); ys.push(Math.max(1e-3, 100 * amp[k] / a0)); }   // not into the absorbing layer
+  const rows = dm.bounds.filter(b => b.z > dm.zs + dz).map(b => {
+    const k = Math.min(nz - 1, Math.round(b.z / dz)), A = amp[Math.max(k0, k - 2)] / a0, rr = reflAt(app, r.grid, b.z);
+    return { b, A, rr, back: rr == null ? null : A * A * Math.abs(rr) };
+  });
+  const td = (x, st = '') => h('td', { class: 'mono', style: 'padding:3px 8px;' + st }, x);
+  return h('div', { style: 'margin-top:14px' },
+    h('div', { class: 'small', style: 'font-weight:600' }, `펄스가 내려가며 남는 세기 (${R === r.r3 ? '3D' : '1D'} 결과, 내려가는 파의 깊이별 최대 변형 × √탄성계수 = 에너지 기준 · 음원 깊이 = 100%)`),
+    lineChart([{ name: '내려가는 펄스 세기 (%)', color: SERIES[0], xs, ys }], { height: 200, xlabel: '깊이 (nm)', ylabel: '남은 세기 (%, 로그)', logY: true, legend: false }),
+    rows.length ? h('table', { class: 'kvt small', style: 'margin-top:4px' },
+      h('tr', {}, ...['경계', '깊이', '그 깊이까지 남은 세기', '경계 반사 (진폭)', '표면에 돌아오는 메아리 (대략)'].map(t => h('th', { style: 'text-align:left;padding:3px 8px' }, t))),
+      ...rows.map(x => h('tr', {}, h('td', { style: 'padding:3px 8px' }, shortLab(x.b.label)), td(`${x.b.z.toFixed(0)} nm`), td(`${(100 * x.A).toFixed(0)}%`),
+        td(x.rr == null ? '—' : `${x.rr >= 0 ? '+' : '−'}${Math.abs(100 * x.rr).toFixed(0)}%`), td(x.back == null ? '—' : `${(100 * x.back).toPrecision(2)}%`)))) : null,
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, '남은 세기는 감쇠(재료 α₁₀₀ × 감쇠 배율), 지나온 경계들의 반사, 3D에서는 홀 · 구조에 의한 산란이 모두 줄인 결과입니다. 돌아오는 메아리 ≈ (남은 세기)² × |경계 반사| — 올라올 때도 같은 만큼 줄어든다고 본 대략값으로, 음원 근처 신호 대비 비율입니다. 1D와 3D를 바꿔 보면 홀 산란이 얼마나 줄이는지 보입니다.'));
 }
 
 // --- animation --------------------------------------------------------------------------------------------------
@@ -333,7 +456,23 @@ export function animView(app, r, opts = {}) {
     structOverlay(app, g.mats, im, rows, B, (k, i) => ida(k + k0, i));
     ctx.putImageData(im, 0, 0);
     lab.textContent = `t = ${t[f].toFixed(0)} ps`;
+    if (sigCur) { const x = sigX(t[f]); sigCur.setAttribute('x1', x); sigCur.setAttribute('x2', x); }
   };
+  // the measured signal under the picture (same structure), with a cursor at the frame's time
+  let sigCur = null, sigX = () => 0, sigSvg = null;
+  const SR = r.r3?.dRac ? r.r3 : null;
+  if (SR) {
+    const sw = 480, sh = 70, tmax = SR.t[SR.t.length - 1];
+    sigX = tt => 30 + Math.max(0, Math.min(1, tt / tmax)) * (sw - 40);
+    let m = 0; for (let i = 0; i < SR.t.length; i++) if (SR.t[i] > 20) m = Math.max(m, Math.abs(SR.dRac[i]));
+    sigSvg = svgEl('svg', { width: sw, height: sh + 16, style: 'display:block;margin-top:4px' });
+    const pts = []; for (let i = 0; i < SR.t.length; i += 2) { const v = Math.max(-1, Math.min(1, SR.dRac[i] / (m || 1))); pts.push(`${sigX(SR.t[i]).toFixed(1)},${(sh / 2 - v * sh * 0.45).toFixed(1)}`); }
+    sigSvg.append(svgEl('line', { x1: 30, x2: sw - 10, y1: sh / 2, y2: sh / 2, stroke: 'var(--line,#ccc)' }));
+    sigSvg.append(svgEl('polyline', { points: pts.join(' '), fill: 'none', stroke: '#2a5bd7', 'stroke-width': 1.1 }));
+    sigCur = svgEl('line', { x1: 30, x2: 30, y1: 0, y2: sh, stroke: '#d03b3b', 'stroke-width': 1.5 });
+    sigSvg.append(sigCur);
+    sigSvg.append(svgEl('text', { x: 30, y: sh + 12, 'font-size': 10, fill: 'var(--muted,#888)' }, `측정 신호 ΔR/R (0–${tmax.toFixed(0)} ps) · 빨간 선 = 지금 프레임 시각 — 파동이 표면 근처에 올 때 봉우리`));
+  }
   const W = B * hB, D = rows * hA;
   const cssW = isDepth ? Math.max(220, Math.min(480, B * 3)) : Math.min(480, Math.max(220, B * 5));
   const cssH = isDepth ? Math.min(560, Math.max(260, rows * 1.3)) : cssW * D / W;
@@ -394,7 +533,7 @@ export function animView(app, r, opts = {}) {
         h('input', { type: 'range', min: 20, max: A - ks, value: u.animDepth, oninput: e => { u.animDepth = +e.target.value; redraw(); } })),
       marksBar(app, false, redraw)) : null,
     h('div', { style: 'margin-bottom:6px' }, structBar(app, g.mats, redraw)),
-    fr);
+    fr, sigSvg);
 }
 // Animation storage: the server keeps only the latest 3D result of each stage (and what was kept explicitly).
 const mb = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixed(2)} GB`);
@@ -555,11 +694,11 @@ function drView(app, r) {
     ticks: (() => { const z1 = dm.timeToDepth(x1, mode) ?? maxZ, span = Math.abs(z1 - (mode === 'round' ? dm.zs : dm.zs < 0.5 * dm.depth ? dm.zs : 0)) || maxZ;
       const step = [50, 100, 200, 250, 500, 1000].find(s => span / s <= 8) || 1000, out = []; for (let z = 0; z <= maxZ; z += step) out.push(z); return out; })(),
     toX: z => dm.depthToTime(z, mode) };
-  let vlines = M.echo ? dm.echoes.map(e => ({ x: e.t, label: `${shortLab(e.label)} 메아리`, color: ECHO_C })) : [];
+  let vlines = M.echo ? dm.echoes.map(e => ({ x: e.t, label: `${shortLab(e.label)}에서 반사`, color: ECHO_C })) : [];
   if (cmp && M.echo) {     // echoes that exist only in the defect structure (e.g. the shallower hole bottom), in red
     const dA = model(app, RR.ref).echoes, dB = model(app, RR.def).echoes;
-    vlines = [...dA.map(e => ({ x: e.t, label: `정상 ${shortLab(e.label)}`, color: ECHO_C })),
-      ...dB.filter(e => !dA.some(a => Math.abs(a.t - e.t) < 2)).map(e => ({ x: e.t, label: `불량 ${shortLab(e.label)}`, color: '#d03b3b' }))];
+    vlines = [...dA.map(e => ({ x: e.t, label: `정상 ${shortLab(e.label)}에서 반사`, color: ECHO_C })),
+      ...dB.filter(e => !dA.some(a => Math.abs(a.t - e.t) < 2)).map(e => ({ x: e.t, label: `불량 ${shortLab(e.label)}에서 반사`, color: '#d03b3b' }))];
   }
   if (M.echo && M.echoLong) vlines = [...vlines, ...model(app, r, true).echoes.map(e => ({ x: e.t, label: '', color: LONG_C }))];
   const band = { x0: gate[0], x1: gate[1], color: 'rgba(120,120,220,.10)' };
