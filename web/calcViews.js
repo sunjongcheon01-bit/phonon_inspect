@@ -4,7 +4,7 @@
 import { h } from '/optic/web/core/util.js';
 import { drawImage, lineChart, colorbar, SERIES } from '/optic/web/ui/plot.js';
 import { framed, hline, polyline, chartOverlay, fkSplit } from './axes.js';
-import { depthModel } from './depthmodel.js';
+import { depthModel, trackPulse } from './depthmodel.js';
 import { download, csvColumns, csvMatrix, dlButton, fileBase, mapGIF } from './export.js';
 import { hasDefect, resultKey } from './settings.js';
 import { heatOn } from './heatViews.js';
@@ -37,13 +37,13 @@ export function renderCenter(app) {
   // (depth x time, animation) also offer the defect's scattered wave: defect - normal, exact (computed in lockstep)
   const which = app.ui.which3 || 'ref', wave = u.calcTab === 'eta' || u.calcTab === 'anim';
   const diffOk = wave && !!(R.ref?.r1 && R.def?.r1), diff = diffOk && !!u.waveDiff;
-  const whichBar = cmpOn && app.selectWhich ? h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px;flex-wrap:wrap' },
+  const whichBar = cmpOn && app.selectWhich && u.calcTab !== 'dr' ? h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px;flex-wrap:wrap' },
     h('span', { class: 'small' }, wave ? '보는 것' : '보는 구조'),
     h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '불량']].map(([k, l]) =>
       h('button', { class: !diff && which === k ? 'on' : '', onclick: () => { u.waveDiff = false; app.selectWhich(k); } }, l + (R[k] ? ' ✓' : ' (계산 안 함)'))),
       ...(wave ? [h('button', { class: diff ? 'on' : '', disabled: !diffOk, title: diffOk ? '불량 구조의 음파에서 정상 구조의 음파를 뺀 것 — 불량 때문에 새로 생긴 파동(불량 산란파)만 남습니다' : '정상 · 불량을 함께 계산하면 볼 수 있습니다',
         onclick: () => { u.waveDiff = true; renderCenter(app); } }, '불량 − 정상 (불량 산란파)')] : [])),
-    h('span', { class: 'small muted' }, wave ? '정상 / 불량 = 그 구조의 음파 전체, 불량 − 정상 = 불량이 바꾼 부분만' : '✓ = 계산한 결과가 있음')) : null;
+    h('span', { class: 'small muted' }, wave ? '정상 / 불량 = 전체 구조가 불량 또는 정상으로 가정, 불량 − 정상 = 불량과 정상간 신호 차이' : '✓ = 계산한 결과가 있음')) : null;
   if (diff) {
     el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, u.calcTab === 'eta' ? scatterEta(app, redraw) : scatterAnim(app, redraw)));
     return;
@@ -54,22 +54,29 @@ export function renderCenter(app) {
 }
 
 // --- shared: depth model and the dotted-line toggles ---------------------------------------------------------------
-export function model(app, r) {
-  if (!r._dm) {
+// Expected echoes / depth scale. Default: travel times measured on the computed pulse (the down-going pulse followed
+// in the 1D result, trackPulse) - the short pump pulse is slower than the long-wavelength sound speed in a stack of
+// thin layers. long = true: the long-wavelength model (sum of hz / v), shown on request as a grey line.
+export function model(app, r, long = false) {
+  const key = long ? '_dmL' : '_dm';
+  if (!r[key]) {
     let zs = 0;
     const o = r.optics;
     if (o) { let bi = o.kSurf; for (let k = o.kSurf; k < o.nzPad; k++) if (o.dTprof[k] > o.dTprof[bi]) bi = k; zs = (bi - o.kSurf + 0.5) * r.grid.hz; }
-    r._dm = depthModel(app, r.grid, zs);
+    r[key] = depthModel(app, r.grid, zs, 300, long ? null : trackPulse(r.r1, zs));
   }
-  return r._dm;
+  return r[key];
 }
+const LONG_C = '#9a9a9a';
 const shortLab = l => (l.startsWith('홀 바닥') ? '홀 바닥' : l);
-const marksOf = u => (u.marks ??= { bounds: true, echo: true });
+const marksOf = u => (u.marks ??= { bounds: true, echo: true, echoLong: false });
 export function marksBar(app, echo = true, redraw = () => renderCenter(app)) {
   const M = marksOf(app.ui);
   const cb = (k, label, color) => h('label', { class: 'small', style: `display:inline-flex;gap:4px;align-items:center;margin-right:12px;color:${color}` },
     h('input', { type: 'checkbox', checked: M[k], onchange: e => { M[k] = e.target.checked; redraw(); } }), label);
-  return h('span', {}, cb('bounds', '경계 깊이 점선', BOUND_C), echo ? cb('echo', '예상 메아리 점선', ECHO_C) : null);
+  return h('span', {}, cb('bounds', '경계 깊이 점선', BOUND_C), echo ? cb('echo', '예상 메아리 점선', ECHO_C) : null,
+    echo ? h('label', { class: 'small', title: '층별 평균 음속(긴 파장 기준)으로 계산한 메아리 경로를 회색으로 함께 그립니다. 초록 선은 계산된 펄스의 실제 도착 시각으로 그린 것입니다 (얇은 막이 반복되는 구조에서는 짧은 펄스가 15%쯤 느림)', style: `display:inline-flex;gap:4px;align-items:center;margin-right:12px;color:${LONG_C}` },
+      h('input', { type: 'checkbox', checked: !!M.echoLong, onchange: e => { M.echoLong = e.target.checked; redraw(); } }), '장파장 음속 선도') : null);
 }
 export function boundLines(app, r, g, X, Y, x0, x1, z0, z1) {
   if (!marksOf(app.ui).bounds) return;
@@ -188,7 +195,7 @@ function opticsView(app, r) {
       h('div', { style: 'flex:1;min-width:320px' },
         prof(o.dTprof, '깊이별 음파 발생량 (가로 평균 온도 상승)', SERIES[1]),
         prof(o.sensProf, '깊이별 측정 감도 (가로 합)', SERIES[0]))),
-    h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '위에서 본 모습 (깊이로 합함)'),
+    h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '위에서 본 모습 (깊이 방향 합)'),
     topMaps(app, { optics: o, grid: g }, () => renderCenter(app), ['q', 's', 'R'], 'optTop'),
     h('div', { class: 'small muted', style: 'margin-top:6px' }, '발생 레이저가 표면 근처에서만 흡수되면 음파도 표면에서만 생기므로, 깊은 곳의 불량은 음파가 내려갔다 돌아오는 메아리(에코)로만 보입니다. 측정 감도가 깊은 곳까지 있으면(투명한 막) 음파가 그 막을 지나가는 동안 반사율이 일정한 주기로 출렁이는 신호(브릴루앙 진동)로도 보입니다.'));
 }
@@ -197,8 +204,8 @@ function opticsView(app, r) {
 const pick = (r, u) => (u.calcDim === '1d' || !r.r3 ? r.r1 : r.r3);
 function dimSeg(app, r) {
   const u = app.ui;
-  return r.r3 ? h('div', { class: 'seg' }, ...[['3d', '3D 실제 형상'], ['1d', '1D 층별 평균']].map(([k, l]) =>
-    h('button', { class: (pick(r, u) === r.r3 ? '3d' : '1d') === k ? 'on' : '', onclick: () => { u.calcDim = k; renderCenter(app); } }, l))) : h('span', { class: 'small muted' }, r.r1 ? '1D 층별 평균 결과 (3D는 아직 없음)' : '');
+  return r.r3 ? h('div', { class: 'seg' }, ...[['3d', '3D 계산 결과'], ['1d', '1D 계산 결과']].map(([k, l]) =>
+    h('button', { class: (pick(r, u) === r.r3 ? '3d' : '1d') === k ? 'on' : '', onclick: () => { u.calcDim = k; renderCenter(app); } }, l))) : h('span', { class: 'small muted' }, r.r1 ? '1D 계산 결과 (3D는 아직 없음)' : '');
 }
 function etaView(app, r) {
   const u = app.ui, R = pick(r, u); if (!R) return h('div', { class: 'muted' }, 'FDTD 결과가 아직 없습니다');
@@ -220,6 +227,7 @@ function etaView(app, r) {
         polyline(g, pts, ECHO_C, pts.length > 40 ? `${shortLab(b.label)} 메아리` : null);
       }
       if (dm.zs > 0.3 * D) polyline(g, dm.upDirect().filter(([t]) => t <= T1).map(([t, z]) => [X(t), Y(z)]), ECHO_C, '위로 가는 직접파');
+      if (M.echoLong) { const dl = model(app, r, true); for (const b of dl.bounds.filter(b => b.z > dl.zs + dz)) polyline(g, dl.path(b).filter(([t]) => t <= T1).map(([t, z]) => [X(t), Y(z)]), LONG_C); }
     } });
   return h('div', {},
     h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px' }, dimSeg(app, r),
@@ -230,7 +238,7 @@ function etaView(app, r) {
         const ts = Array.from({ length: nt }, (_, i) => R.etaT0 + i * R.etaDt), zs = Array.from({ length: nz }, (_, k) => (k + 0.5) * dz);
         download(`${fileBase(app)}_음파진행_${{ all: '전체', down: '내려가는파', up: '올라오는파' }[u.etaDir]}_${R === r.r3 ? '3D' : '1D'}.csv`, csvMatrix('깊이 (nm) \\ 시간 (ps)', ts, zs, (k, t) => img[k * nt + t]));
       })),
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '음파가 깊이 방향으로 어떻게 움직이는지 (가로 평균 변형 η_zz). 비스듬한 줄 = 내려가거나 올라오는 음파 펄스, 기울기 = 음속. 빨강 = 늘어남, 파랑 = 눌림. 초록 점선 = 음원 깊이에서 출발해 경계에서 반사되어 표면으로 돌아오는 예상 경로 (층별 평균 음속 기준).'),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '음파가 깊이 방향으로 어떻게 움직이는지 (가로 평균 변형 η_zz). 비스듬한 줄 = 내려가거나 올라오는 음파 펄스, 기울기 = 음속. 빨강 = 늘어남, 파랑 = 눌림. 초록 점선 = 음원 깊이에서 출발해 경계에서 반사되어 표면으로 돌아오는 예상 경로 (1D 계산에서 잰 펄스 도착 시각 기준; 회색 = 층별 평균 음속 기준).'),
     fr, colorbar('div', -m, m, r.optics?.fluence != null ? `변형 η_zz (펄스 ${r.optics.fluence} mJ/cm² 기준)` : '변형 η_zz (최대 온도 상승 1 K 기준)'));
 }
 
@@ -437,8 +445,8 @@ function animControls(app, R, S, nf, u, redraw) {
 // --- dR/R, displacement, spectrum ---------------------------------------------------------------------------------
 // 1D / 3D / both selector (only the 1D label when there is no 3D result)
 export function showSeg(has3d, show, set) {
-  if (!has3d) return h('span', { class: 'small muted' }, '1D 층별 평균 (3D 결과 없음)');
-  return h('div', { class: 'seg' }, ...[['3d', '3D 실제 형상'], ['1d', '1D 층별 평균'], ['both', '1D + 3D 겹쳐 보기']].map(([k, l]) =>
+  if (!has3d) return h('span', { class: 'small muted' }, '1D 계산 결과 (3D 결과 없음)');
+  return h('div', { class: 'seg' }, ...[['3d', '3D 계산 결과'], ['1d', '1D 계산 결과'], ['both', '1D + 3D 같이 보기']].map(([k, l]) =>
     h('button', { class: show === k ? 'on' : '', onclick: () => set(k) }, l)));
 }
 // Amplitude spectrum of x(t) inside the time gate [t0, t1] (ps). Tukey window: flat (weight 1) over the gate except a
@@ -480,27 +488,35 @@ function drView(app, r) {
   // which profiles to show: both, 1D only, 3D only (3D choices only once a 3D result exists)
   u.drShow ??= '3d';               // one model at a time by default (3D when there is one); 1D + 3D on request
   const show = r.r3 ? u.drShow : '1d';
-  // normal + defect overlay (both computed in this stage): colours by structure, dashes for 1D
-  const RR = app.res3s || {}, canCmp = !!(RR.ref?.r1 && RR.def?.r1), cmp = canCmp && (u.drCompare ??= true);
+  // structures shown: normal / defect buttons above the charts (each on / off; both = comparison with the difference
+  // chart); colours by structure, dashes for 1D
+  const RR = app.res3s || {}, hasW = { ref: !!RR.ref?.r1, def: !!RR.def?.r1 };
+  const sel = (u.drWhich ??= { ref: true, def: true });
+  let on = ['ref', 'def'].filter(w => hasW[w] && sel[w]);
+  if (!on.length) on = [hasW.ref ? 'ref' : 'def'];
+  const canCmp = hasW.ref && hasW.def, cmp = on.length === 2;
+  r = RR[on[0]] || r;
   let runs, diffs = [], cmpNote = null;
-  if (cmp) {
+  {
     const COL = { ref: { '1d': SERIES[2], '3d': SERIES[0] }, def: { '1d': SERIES[1], '3d': SERIES[7] } };
     const dims = [...(show !== '3d' ? ['1d'] : []), ...(show !== '1d' ? ['3d'] : [])];
     runs = [];
-    for (const dmn of dims) for (const [w, wn] of [['ref', '정상'], ['def', '불량']]) {
+    for (const dmn of dims) for (const [w, wn] of [['ref', '정상'], ['def', '불량']].filter(([w]) => on.includes(w))) {
       const R = RR[w][dmn === '1d' ? 'r1' : 'r3'];
       if (R) runs.push([R, `${wn} ${dmn === '1d' ? '1D' : '3D'}`, COL[w][dmn], dmn === '1d']);
     }
-    for (const dmn of dims) {
-      const A = RR.ref[dmn === '1d' ? 'r1' : 'r3'], B = RR.def[dmn === '1d' ? 'r1' : 'r3'];
-      if (A && B) diffs.push([A, B, dmn === '1d' ? '1D' : '3D', dmn === '1d']);
+    if (cmp) {
+      for (const dmn of dims) {
+        const A = RR.ref[dmn === '1d' ? 'r1' : 'r3'], B = RR.def[dmn === '1d' ? 'r1' : 'r3'];
+        if (A && B) diffs.push([A, B, dmn === '1d' ? '1D' : '3D', dmn === '1d']);
+      }
+      const sA = JSON.stringify(RR.ref.settings || {}), sB = JSON.stringify(RR.def.settings || {});
+      if (sA !== sB) cmpNote = '정상과 불량을 서로 다른 측정 조건(파장·시간·감쇠·차수)으로 계산했습니다 — 같은 조건으로 다시 계산해야 비교가 의미 있습니다.';
+      else if (RR.ref.key !== resultKey(app, 'ref') || RR.def.key !== resultKey(app, 'def')) cmpNote = '두 결과 중 지금 설정과 다른 이전 결과가 있습니다.';
+      if (show === '3d' && !diffs.length) cmpNote = (cmpNote ? cmpNote + ' ' : '') + '3D 비교는 정상과 불량 모두 3D로 계산해야 합니다.';
     }
-    const sA = JSON.stringify(RR.ref.settings || {}), sB = JSON.stringify(RR.def.settings || {});
-    if (sA !== sB) cmpNote = '정상과 불량을 서로 다른 측정 조건(파장·시간·감쇠·차수)으로 계산했습니다 — 같은 조건으로 다시 계산해야 비교가 의미 있습니다.';
-    else if (RR.ref.key !== resultKey(app, 'ref') || RR.def.key !== resultKey(app, 'def')) cmpNote = '두 결과 중 지금 설정과 다른 이전 결과가 있습니다.';
-    if (show === '3d' && !diffs.length) cmpNote = (cmpNote ? cmpNote + ' ' : '') + '3D 비교는 정상과 불량 모두 3D로 계산해야 합니다.';
-  } else runs = [...(show !== '3d' ? [[r.r1, '1D 층별 평균', SERIES[1], true]] : []), ...(r.r3 && show !== '1d' ? [[r.r3, '3D 실제 형상', SERIES[0], false]] : [])];
-  if (!runs.length) runs = [[r.r1, '1D 층별 평균', SERIES[1], true]];
+  }
+  if (!runs.length) runs = [[r.r1, `${on[0] === 'def' ? '불량' : '정상'} 1D`, SERIES[1], true]];
   // thermoreflectance (heat tab results) added to the raw signal: what is actually measured
   const wOf = R => (R === RR.def?.r1 || R === RR.def?.r3 ? 'def' : R === RR.ref?.r1 || R === RR.ref?.r3 ? 'ref' : (app.ui.which3 || 'ref'));
   const withHeat = raw && u.drHeat && app.res3heat?.ref;
@@ -545,6 +561,7 @@ function drView(app, r) {
     vlines = [...dA.map(e => ({ x: e.t, label: `정상 ${shortLab(e.label)}`, color: ECHO_C })),
       ...dB.filter(e => !dA.some(a => Math.abs(a.t - e.t) < 2)).map(e => ({ x: e.t, label: `불량 ${shortLab(e.label)}`, color: '#d03b3b' }))];
   }
+  if (M.echo && M.echoLong) vlines = [...vlines, ...model(app, r, true).echoes.map(e => ({ x: e.t, label: '', color: LONG_C }))];
   const band = { x0: gate[0], x1: gate[1], color: 'rgba(120,120,220,.10)' };
   const s1 = ser(raw ? 'dR' : 'dRac'), s2 = ser(raw ? 'us' : 'usac');
   const ch1 = chartOverlay(lineChart(s1, { height: 260, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (상대)', legend: true, yRange: zoomRange(s1, skip), xband: band }), { x0, x1, vlines, topAxis: top });
@@ -570,9 +587,6 @@ function drView(app, r) {
   return h('div', {},
     h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
       showSeg(!!r.r3 || !!(cmp && (RR.ref.r3 || RR.def.r3)), show, k => { u.drShow = k; renderCenter(app); }),
-      canCmp || hasDefect(app) ? h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center', title: canCmp ? '' : '불량을 정하고 계산하면 켤 수 있습니다' },
-        h('input', { type: 'checkbox', checked: cmp, disabled: !canCmp, onchange: e => { u.drCompare = e.target.checked; renderCenter(app); } }),
-        canCmp ? '정상 · 불량 겹쳐 보기' : '정상 · 불량 겹쳐 보기 (불량과 함께 계산하면 사용 가능)') : null,
       h('label', { class: 'small' }, h('input', { type: 'checkbox', checked: raw, onchange: e => { u.drRaw = e.target.checked; renderCenter(app); } }), ' 느린 열 변화 포함 (원 신호)'),
       app.res3heat?.ref ? h('label', { class: 'small', title: '열 탭에서 계산한 열반사 신호(온도로 바뀌는 반사율)를 원 신호에 더합니다 — 실제 장비가 재는 신호. 원 신호를 켰을 때만 적용' },
         h('input', { type: 'checkbox', checked: !!u.drHeat, onchange: e => { u.drHeat = e.target.checked; if (e.target.checked) u.drRaw = true; renderCenter(app); } }), ' 열반사 더하기 (실제 측정)') : null,
@@ -580,7 +594,9 @@ function drView(app, r) {
       h('div', { class: 'seg' }, ...[['auto', `자동 (${names[autoMode]})`], ['round', '왕복'], ['oneway', '편도'], ['off', '끔']].map(([k, l]) =>
         h('button', { class: u.drDepth === k ? 'on' : '', title: { auto: '음원 깊이와 구조를 보고 고릅니다', round: '이 시각에 들어온 첫 메아리가 어느 깊이에서 반사되었는가 (표면 근처 음원)', oneway: '이 시각에 음파 펄스가 어느 깊이를 지나는가 (깊은 음원, 투명 막의 브릴루앙 진동)', off: '' }[k], onclick: () => { u.drDepth = k; renderCenter(app); } }, l))),
       h('label', { class: 'small', style: `display:inline-flex;gap:4px;align-items:center;color:${ECHO_C}` },
-        h('input', { type: 'checkbox', checked: M.echo, onchange: e => { M.echo = e.target.checked; renderCenter(app); } }), '예상 메아리 도착 점선'),
+        h('input', { type: 'checkbox', checked: M.echo, onchange: e => { M.echo = e.target.checked; renderCenter(app); } }), '예상 깊이'),
+      h('label', { class: 'small', style: `display:inline-flex;gap:4px;align-items:center;color:${LONG_C}`, title: '층별 평균 음속(긴 파장 기준)으로 계산한 메아리 시각을 회색 선으로 함께 표시' },
+        h('input', { type: 'checkbox', checked: !!M.echoLong, onchange: e => { M.echoLong = e.target.checked; renderCenter(app); } }), '장파장 음속 선도'),
       dlButton('CSV: 측정 신호', '시간별 ΔR/R (원 신호, 음파 성분)과 표면 움직임, 1D와 3D', () => {
         const cols = [];
         for (const [R, n] of runs) cols.push([`${n} 시간 (ps)`, R.t], [`${n} ΔR/R 원 신호`, R.dR], [`${n} ΔR/R 음파 성분`, R.dRac], [`${n} 표면 움직임 (pm)`, R.us], [`${n} 표면 움직임 음파 성분 (pm)`, R.usac]);
@@ -595,9 +611,14 @@ function drView(app, r) {
     cmpNote ? h('div', { class: 'note', style: 'margin-bottom:6px' }, cmpNote) : null,
     zoomBar,
     u.drZoom ? h('div', { class: 'small muted', style: 'margin-bottom:4px' }, `확대 중: 처음 ${u.drSkip} ps는 세로 범위에서 뺐습니다 (첫 표면 신호는 그래프 위아래로 잘림). 옅은 색 띠 = 주파수로 바꾼 구간.`) : null,
-    ...titled('측정 신호 — 반사율 변화 ΔR/R', ch1), ...(chD ? titled('불량 − 정상 (차이 신호)', chD) : []), ...titled('표면 움직임', ch2),
+    h('div', { style: 'display:flex;gap:8px;align-items:center;margin-top:14px' }, h('span', { class: 'small' }, '보는 구조'),
+      h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '불량']].map(([w, l]) =>
+        h('button', { class: on.includes(w) ? 'on' : '', disabled: !hasW[w], title: hasW[w] ? '눌러서 켜기 / 끄기 (둘 다 켜면 불량 − 정상 차이 그래프도 나옴)' : '불량 구조를 함께 계산하면 볼 수 있습니다',
+          onclick: () => { const nx = { ...sel, [w]: !on.includes(w) }; if (!nx.ref && !nx.def) return; for (const k of ['ref', 'def']) nx[k] = nx[k] && hasW[k]; u.drWhich = nx.ref || nx.def ? nx : sel; renderCenter(app); } }, l))),
+      canCmp ? h('span', { class: 'small muted' }, cmp ? '둘 다 켬: 정상 · 불량 신호와 불량 − 정상 차이' : '하나만 켬: 그 구조의 신호만') : null),
+    ...titled('측정 신호 — 반사율 변화 ΔR/R', ch1), ...(chD ? titled('불량 − 정상 (신호 차이)', chD) : []), ...titled('표면 움직임', ch2),
     h('div', { class: 'small', style: 'margin-top:18px;font-weight:600' }, '주파수 성분'),
     h('div', { class: 'small', style: 'margin-top:2px' }, `주파수 성분 — ${gateTxt} 구간만 변환 (Tukey 창: 구간 대부분은 그대로, 양 끝 10%씩만 부드럽게 줄임). 모든 곡선이 같은 눈금이라 크기를 서로 비교할 수 있습니다${diffs.length ? '; 빨간 선 = 불량 − 정상 신호의 주파수 성분' : ''}.`),
     lineChart(sp, { height: 200, xlabel: '주파수 (GHz)', ylabel: `주파수 성분 (${gateTxt}, 공통 눈금)`, zeroFloor: true, legend: true }),
-    h('div', { class: 'small muted' }, `측정 신호 = 측정 레이저가 본 반사율 변화. 절대 크기는 재료 계수(대략값) 때문에 참고용이고, 모양과 시간(메아리 도착 시각)이 의미 있습니다. 깊이 눈금과 점선은 층별 평균 음속 기준이며 첫 메아리에만 맞습니다 (두 번 왕복한 메아리는 두 배 깊게 읽힘, 3D의 횡파 성분은 더 느림). 음원 깊이 ${dm.zs.toFixed(0)} nm (발생 레이저 흡수 최대). 주파수 그래프의 좁은 봉우리는 투명한 막의 브릴루앙 진동(f = 2nv/λ)이나 막 공진입니다.`));
+    h('div', { class: 'small muted' }, `측정 신호 = 측정 레이저가 본 반사율 변화. 절대 크기는 재료 계수(대략값) 때문에 참고용이고, 모양과 시간(메아리 도착 시각)이 의미 있습니다. 깊이 눈금과 점선은 1D 계산에서 잰 펄스 도착 시각 기준이며(회색 선 = 층별 평균 음속) 첫 메아리에만 맞습니다 (두 번 왕복한 메아리는 두 배 깊게 읽힘, 3D의 횡파 성분은 더 느림). 음원 깊이 ${dm.zs.toFixed(0)} nm (발생 레이저 흡수 최대). 주파수 그래프의 좁은 봉우리는 투명한 막의 브릴루앙 진동(f = 2nv/λ)이나 막 공진입니다.`));
 }

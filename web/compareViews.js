@@ -127,7 +127,7 @@ export function scatterEta(app, redraw) {
   for (let k = 0; k < nz; k++) for (let t = 0; t < ntB; t++) img[k * nt + t] = B.eta[t * nzp + k + ks] - A.eta[t * nzp + k + ks];
   const sorted = Float32Array.from(img, Math.abs).sort(), m = sorted[Math.floor(sorted.length * 0.997)] || 1;
   const cv = drawImage(h('canvas'), img, nt, nz, 'div', [-m, m], { hover: (t, k, v) => `시간 ${(A.etaT0 + t * A.etaDt).toFixed(0)} ps · 깊이 ${((k + 0.5) * dz).toFixed(0)} nm · 불량 − 정상 ${v.toExponential(2)}` });
-  const T1 = A.etaT0 + (nt - 1) * A.etaDt, D = nz * dz, rr = { grid: p.B.grid, optics: p.B.optics }, dmB = depthModel(app, p.B.grid, 0);
+  const T1 = A.etaT0 + (nt - 1) * A.etaDt, D = nz * dz, rr = { grid: p.B.grid, optics: p.B.optics }, dmB = model(app, p.B);
   const W = Math.max(420, Math.min(1100, (document.getElementById('kCenter')?.clientWidth || 900) - 100));
   const fr = framed(cv, { cssW: W, cssH: 420, x: { lo: A.etaT0, hi: T1, label: '시간 (ps)' }, y: { lo: 0, hi: D, label: '깊이 (nm)' },
     overlay: (g, X, Y) => {
@@ -137,8 +137,8 @@ export function scatterEta(app, redraw) {
     } });
   return h('div', {}, staleNote(p),
     h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
-      p.A.r3 && p.B.r3 ? h('div', { class: 'seg' }, ...[['3d', '3D 실제 형상'], ['1d', '1D 층별 평균']].map(([k, l]) =>
-        h('button', { class: (use3 ? '3d' : '1d') === k ? 'on' : '', onclick: () => { u.dim = k; redraw(); } }, l))) : h('span', { class: 'small muted' }, '1D 결과 (3D로 계산하면 3D도 볼 수 있음)'),
+      p.A.r3 && p.B.r3 ? h('div', { class: 'seg' }, ...[['3d', '3D 계산 결과'], ['1d', '1D 계산 결과']].map(([k, l]) =>
+        h('button', { class: (use3 ? '3d' : '1d') === k ? 'on' : '', onclick: () => { u.dim = k; redraw(); } }, l))) : h('span', { class: 'small muted' }, '1D 계산 결과 (3D로 계산하면 3D도 볼 수 있음)'),
       marksBar(app, true, redraw),
       dlButton('CSV: 불량 산란파', '불량 − 정상 가로 평균 변형 (행 = 깊이, 열 = 시간)', () => {
         const ts = Array.from({ length: nt }, (_, i) => A.etaT0 + i * A.etaDt), zs = Array.from({ length: nz }, (_, k) => (k + 0.5) * dz);

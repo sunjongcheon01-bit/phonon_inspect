@@ -27,7 +27,7 @@ async function getJSON(url) { const r = await fetch(url); const d = await r.json
 // UI state (chosen map, frame, tiling)
 export function topMaps(app, src, redraw, only = ['q', 's', 'R', 'u', 'T'], key = 'top') {
   const u = (app.ui[key] ??= {}), o = src.optics, top = o?.top, H = src.heat, store = src.r3?.store?.id;
-  const kinds = [['q', '빛 흡수 (깊이로 합함)', !!top], ['s', '측정 감도 (깊이로 합함)', !!top], ['R', '정적 반사율 (자리마다 막 계산)', !!top?.R],
+  const kinds = [['q', '빛 흡수 (깊이 방향 합)', !!top], ['s', '측정 감도 (깊이 방향 합)', !!top], ['R', '반사도', !!top?.R],
     ['u', '표면 움직임 u_z (시간)', !!store], ['T', '윗면 온도 (시간)', !!H?.surf]].filter(k => only.includes(k[0]));
   u.map ??= only[0];
   if (!kinds.find(k => k[0] === u.map && k[2])) u.map = kinds.find(k => k[2])?.[0] || only[0];
@@ -39,7 +39,7 @@ export function topMaps(app, src, redraw, only = ['q', 's', 'R', 'u', 'T'], key 
   if (u.map === 'q' || u.map === 's' || u.map === 'R') {
     const [ny, nx] = top.shape, d = f32(top[u.map]);
     const rg = u.map === 'R' ? top.Rrange : [0, 1];
-    const lab = { q: '흡수된 에너지 (최대 = 1)', s: '측정 감도 (최대 = 1)', R: '반사율' }[u.map];
+    const lab = { q: '흡수된 에너지 (최대 = 1)', s: '측정 감도 (최대 = 1)', R: '반사도' }[u.map];
     body = h('div', {}, panel(lab, d, ny, nx, g.hx, g.hy, 'heat', rg, tile), colorbar('heat', rg[0], rg[1], lab),
       dlButton('CSV: 이 지도', lab, () => download(`${fileBase(app)}_윗면_${u.map}.csv`, csvMatrix('y (nm) \\ x (nm)', Array.from({ length: nx }, (_, i) => (i + 0.5) * g.hx), Array.from({ length: ny }, (_, j) => (j + 0.5) * g.hy), (j, i) => d[j * nx + i]))));
   } else if (u.map === 'u') {
@@ -78,21 +78,40 @@ export function topMaps(app, src, redraw, only = ['q', 's', 'R', 'u', 'T'], key 
 }
 
 // (nf, ny, nx) stacks shown side by side at one time, with a time slider and a play button. layers: [{ name, data,
-// scale, cmap, positive, own }] (own: its own colour range, e.g. the difference)
+// scale, cmap, positive, own }] (own: its own colour range, e.g. the difference). Each map has a colour-level slider:
+// its colour range = level x the layer's full range (1 % - 100 %, log steps; values beyond saturate), so weak late
+// waves can be brought up map by map.
 function timeMaps(app, label, layers, shape, ts, hx, hy, tile, u) {
   const [nf, ny, nx] = shape;
   u.mapF = Math.min(u.mapF ?? 0, nf - 1);
+  const lv = (u.levels ??= {}), keyOf = (L, i) => L.name || `l${i}`;
   const tl = f => (ts[f] < 1000 ? ts[f].toFixed(0) + ' ps' : (ts[f] / 1000).toFixed(2) + ' ns');
   const many = layers.length > 1, cssW = many ? 240 : 300;
-  const wraps = layers.map(() => h('div')), tEl = h('span', { class: 'small mono', style: 'min-width:80px' });
+  const fmt = v => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toPrecision(2));
+  const range = (L, i) => (L.scale || 1) * (lv[keyOf(L, i)] ?? 1);
+  const wraps = layers.map(() => h('div')), bars = layers.map(() => h('div')), tEl = h('span', { class: 'small mono', style: 'min-width:80px' });
   const slider = h('input', { type: 'range', min: 0, max: nf - 1, value: u.mapF, style: 'width:320px', oninput: e => { u.mapF = +e.target.value; show(u.mapF); } });
-  const show = f => {
-    tEl.textContent = `t = ${tl(f)}`;
-    layers.forEach((L, i) => {
-      const fr = L.data.subarray(f * ny * nx, (f + 1) * ny * nx);
-      wraps[i].replaceChildren(panel(L.name || `${label} · t = ${tl(f)}`, fr, ny, nx, hx, hy, L.cmap, L.positive ? [0, L.scale || 1] : [-L.scale, L.scale], tile, null, cssW));
-    });
+  const drawOne = (L, i, f) => {
+    const fr = L.data.subarray(f * ny * nx, (f + 1) * ny * nx), m = range(L, i);
+    wraps[i].replaceChildren(panel(L.name || `${label} · t = ${tl(f)}`, fr, ny, nx, hx, hy, L.cmap, L.positive ? [0, m] : [-m, m], tile, null, cssW));
   };
+  const barOne = (L, i) => {
+    const m = range(L, i);
+    bars[i].replaceChildren(colorbar(L.cmap, L.positive ? 0 : -m, m, `${L.name ? L.name + ' — ' : ''}${label}`));
+  };
+  const show = f => { tEl.textContent = `t = ${tl(f)}`; layers.forEach((L, i) => drawOne(L, i, f)); };
+  // level slider: 0..100 -> 1 % .. 100 % of the full range (log)
+  const levelRow = (L, i) => {
+    const k = keyOf(L, i), cur = lv[k] ?? 1, out = h('span', { class: 'small mono', style: 'min-width:44px' }, `${Math.round(100 * cur)}%`);
+    return h('div', { style: 'display:flex;gap:6px;align-items:center;margin:4px 0 2px' },
+      h('span', { class: 'small', title: '이 그림의 색 범위 = 전체 범위 × 이 비율. 작게 하면 약한 파동이 진하게 보입니다 (범위를 넘는 값은 가장 진한 색)' }, '색 범위'),
+      h('input', { type: 'range', min: 0, max: 100, step: 1, value: Math.round(50 * (Math.log10(cur) + 2)), style: 'width:120px',
+        oninput: e => { const v = 10 ** (+e.target.value / 50 - 2); lv[k] = v; out.textContent = `${v < 0.1 ? (100 * v).toFixed(1) : Math.round(100 * v)}%`; drawOne(L, i, u.mapF); barOne(L, i); } }),
+      out,
+      h('button', { class: 'ghost small', title: '전체 범위로', onclick: () => { delete lv[k]; out.textContent = '100%'; drawOne(L, i, u.mapF); barOne(L, i); e_reset(i); } }, '↺'));
+  };
+  const rows = layers.map((L, i) => levelRow(L, i));
+  const e_reset = i => { const r = rows[i].querySelector('input[type=range]'); if (r) r.value = 100; };
   // play: steps through the frames (a loop); stops by itself when the view is replaced
   let timer = null;
   const play = h('button', { class: 'ghost small', style: 'min-width:70px' }, '▶ 재생');
@@ -106,14 +125,13 @@ function timeMaps(app, label, layers, shape, ts, hx, hy, tile, u) {
     }, Math.max(60, Math.round(4000 / nf)));
   };
   show(u.mapF);
-  const shared = layers.filter(L => !L.own), L0 = shared[0] || layers[0];
+  layers.forEach((L, i) => barOne(L, i));
   return h('div', {},
     h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:6px' }, play, slider, tEl),
     many ? h('div', { class: 'small', style: 'font-weight:600;margin-bottom:2px' }, label) : null,
-    h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start' }, ...wraps),
-    h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' },
-      colorbar(L0.cmap, L0.positive ? 0 : -L0.scale, L0.scale, label + (shared.length > 1 ? ' — ' + shared.map(L => L.name).join(' · ') + ' 같은 색 범위' : '') + ' (모든 시각 같은 범위)'),
-      ...layers.filter(L => L.own).map(L => colorbar(L.cmap, -L.scale, L.scale, `${L.name} (자기 범위)`))));
+    h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start' },
+      ...layers.map((L, i) => h('div', {}, wraps[i], rows[i], bars[i]))),
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, `처음 색 범위 = 모든 시각을 통틀은 범위${layers.filter(L => !L.own).length > 1 ? ' (정상 · 불량은 같은 범위에서 시작)' : ''}${layers.some(L => L.own) ? ', 불량 − 정상은 자기 범위' : ''}. 그림마다 "색 범위"로 따로 조절합니다.`));
 }
 
 // ---- (b) scanned-spot images -----------------------------------------------------------------------------------------

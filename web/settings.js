@@ -31,11 +31,11 @@ export function calcOf(P) {
   return c;
 }
 // stage-4 inspection settings (noise levels, verdict window, sweep, condition comparison). The defective (불량)
-// structure is the stage-1 defect case only; the old "변수 바꾸기" source was dropped 2026-12-02 (varDropped marks a
-// project that used it, so the page can say so once).
+// structure is the stage-1 defect case only; the old "변수 바꾸기" source was dropped 2026-12-02
+// (old projects that used it open with no defective structure).
 export function defOf(P) {
   const I = fill(P.phonon.insp ??= {}, DEFAULT_DEF);
-  if (I.src === 'var') I.varDropped = true;
+  delete I.varDropped;
   delete I.src; delete I.varName; delete I.varVal;
   if (P.vars.length && I.sweepItem !== '__atten' && !P.vars.some(v => v.n === I.sweepItem)) I.sweepItem = P.vars[0].n;
   return I;

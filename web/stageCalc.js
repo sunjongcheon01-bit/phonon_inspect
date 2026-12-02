@@ -427,8 +427,6 @@ function renderLeft(app) {
   el.replaceChildren(
     h('h2', {}, '음향 투과'),
     descEl,
-    defOf(P).varDropped ? h('div', { class: 'note', style: 'margin-bottom:8px' }, '이 프로젝트는 예전 "변수 바꾸기" 불량을 썼습니다. 이 기능은 없어졌습니다 — 1단계 결함 케이스로 불량을 그리세요. ',
-      h('button', { class: 'ghost small', onclick: () => { delete defOf(app.P).varDropped; app.changed('insp'); } }, '확인')) : null,
     app.cell?.ref?.over > 0 ? h('div', { class: 'note', style: 'margin-bottom:8px' }, `깊이 창 계산: 윗면 아래 ${app.cell.ref.over} nm부터 (셀 · 복셀 단계). 그 위는 두꺼운 덮개층으로 처리하고, 그래프의 깊이 · 시간은 창 윗면 기준입니다. 덮개층이 투명한 파장(예: Si는 약 1.1 µm 이상)을 쓰세요.`) : null,
     h('h2', {}, '측정 조건'),
     h('div', { class: 'pair' }, cnum('pump', '발생 레이저 λ (nm)', 10, '음파를 만드는 레이저 펄스 (펌프, pump). 흡수된 곳이 순간적으로 데워져 팽창하면서 음파가 생깁니다', 150),
