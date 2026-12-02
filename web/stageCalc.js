@@ -145,21 +145,32 @@ async function follow(app, ctx, start, job, apply = true) {
   app.tray.done(apply ? `${ctx.label} 완료 · ${dur(el)}` : `${ctx.label} 끝남 — 그 사이 설정이 바뀌어 결과는 쓰지 않았습니다`);
 }
 
-// After a page reload: keep watching a stage-3 job still running on the server; its result is used only when it
-// still matches the current settings.
+// After a page reload: keep watching a stage-3 job still running on the server, but only when it belongs to the
+// structure and settings now open (then its result is used and it can be stopped here). A job of another project
+// or other settings (e.g. another window) is only shown, never taken over or stopped from here.
 export async function reattach(app, j) {
   const m = j.meta || {};
   if (m.stage !== 3 || app.busy) return false;
+  try { await app.ensureCell(); } catch { /* match stays false */ }
+  if (app.busy) return false;
+  const match = !!app.cell && m.keyA === resultKey(app, 'ref') && (!(m.pair || m.which === 'def') || m.keyB === resultKey(app, 'def'));
+  const since = j.elapsed > 0 ? Date.now() - 1000 * j.elapsed : null;    // time since the job started, not this page
+  if (!match) {
+    app.tray.start(`서버에서 다른 계산 진행 중 (이 화면의 구조 · 설정과 다름): ${m.label || j.kind}`, false);
+    if (since) app.tray.t0 = since;
+    try {
+      const res = await pollJob(j.id, { onProgress: (f, msg) => { if (!app.busy) app.tray.progress(f, msg); }, mine: false });
+      if (!app.busy) app.tray.done(res ? `다른 계산 끝남: ${m.label || j.kind} (이 화면과 설정이 달라 결과는 쓰지 않음)` : '다른 계산이 중지되었습니다');
+    } catch (e) { if (!app.busy) app.tray.error('다른 계산 오류: ' + e.message); }
+    return false;
+  }
   const job = app.job = { cancelled: false, id: j.id };
   app.busy = 'reattach'; app.renderStage();
   app.tray.start(`이어서 받는 중: ${m.label || j.kind}`);
+  if (since) app.tray.t0 = since;
   try {
-    await app.ensureCell();
-    app.tray.start(`이어서 받는 중: ${m.label || j.kind}`);
-    if (j.elapsed > 0) app.tray.t0 = Date.now() - 1000 * j.elapsed;   // time since the job started, not this page
-    const match = !!app.cell && m.keyA === resultKey(app, 'ref') && (!(m.pair || m.which === 'def') || m.keyB === resultKey(app, 'def'));
-    const g = match ? (m.pair || m.which === 'def' ? await grids(app) : { ref: app.cell.ref, def: null }) : {};
-    await follow(app, { ...m, gA: g.ref, gB: g.def }, opts => pollJob(j.id, opts), job, match);
+    const g = m.pair || m.which === 'def' ? await grids(app) : { ref: app.cell.ref, def: null };
+    await follow(app, { ...m, gA: g.ref, gB: g.def }, opts => pollJob(j.id, opts), job, true);
   } catch (e) { app.tray.error('계산 오류: ' + e.message); console.error(e); }
   app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
   return true;
@@ -423,7 +434,7 @@ function renderLeft(app) {
   };
 
   const d = defectDef(app), varOpts = P.vars.map(v => h('option', { value: v.n, selected: I.varName === v.n }, `${v.n} (지금 ${v.v})`));
-  const stop = busy ? h('button', { class: 'danger', style: 'width:100%;margin-top:6px', onclick: () => { if (app.job) { app.job.cancelled = true; app.tray.progress(0, '중지하는 중…'); } } }, '■ 계산 중지') : null;
+  const stop = busy && app.busy !== 'super' && app.busy !== 'heat4' ? h('button', { class: 'danger', style: 'width:100%;margin-top:6px', onclick: () => { if (app.job) { app.job.cancelled = true; app.tray.progress(0, '중지하는 중…'); } } }, '■ 계산 중지') : null;
   el.replaceChildren(
     h('h2', {}, '결함 (배열)'),
     h('div', { class: 'seg', style: 'margin-bottom:6px;flex-wrap:wrap' }, ...[['none', '없음'], ['case', '결함 케이스'], ['var', '변수 바꾸기']].map(([k, l]) =>
@@ -448,8 +459,12 @@ function renderLeft(app) {
       h('div', { class: 'seg' }, ...[['rcwa', 'RCWA (회절 포함)'], ['local', '국소 박막 근사']].map(([k, l]) =>
         h('button', { class: C.optMode === k ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'optMode', k) }, l)))),
     advEl,
-    h('div', { class: 'pair' }, cnum('spot', '레이저 점 지름 (nm, 0 = 고른 조명)', 100, '발생 · 측정 레이저 점의 지름 (가우시안 1/e², 둘이 같다고 봄). 0이면 셀 전체를 고르게 비춥니다. 계산 셀이 반복되므로 셀이 점보다 충분히 넓을 때(1.5배 이상)만 "점 하나"입니다 — 피치가 수 µm인 구조에서 Cu 위 / Si 위처럼 쏘는 자리를 고를 때 씁니다', 0),
-      h('div', {}, cnum('spotX', '점 중심 X (nm, 셀 중심 기준)', 50, '셀 중심에서 점 중심까지', -1e6), cnum('spotY', '점 중심 Y (nm)', 50, '셀 중심에서 점 중심까지', -1e6))),
+    h('h3', {}, '레이저 점 (장비)'),
+    h('div', { class: 'pair' }, cnum('spotD', '점 지름 (nm, 1/e²)', 100, '장비의 발생 · 측정 레이저 점 지름 (가우시안 1/e², 둘이 같다고 봄). 장비는 보통 1–3 µm. 열 쌓임 추정, 윗면 스캔 영상, 4단계 단일 콘택이 모두 이 값을 씁니다', 100),
+      h('div', { class: 'field' }, h('label', { title: '켜면 이 계산(1D · 3D)에 점을 넣습니다. 끄면 셀 전체를 고르게 비춥니다(배열 결함 판정의 기본). 계산 셀이 반복되므로 셀이 점보다 충분히 넓을 때(1.5배 이상)만 "점 하나"입니다 — 피치가 수 µm인 구조에서 Cu 위 / Si 위처럼 쏘는 자리를 고를 때 씁니다' }, '이 계산에서'),
+        h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center' },
+          h('input', { type: 'checkbox', checked: !!C.spotOn, disabled: busy, onchange: e => setCalc(app, 'spotOn', e.target.checked) }), '점을 넣어 계산 (끄면 고른 조명)'))),
+    C.spotOn ? h('div', { class: 'pair' }, cnum('spotX', '점 중심 X (nm, 셀 중심 기준)', 50, '셀 중심에서 점 중심까지', -1e6), cnum('spotY', '점 중심 Y (nm)', 50, '셀 중심에서 점 중심까지', -1e6)) : null,
     spotEl,
     d && !d.error ? h('h3', {}, '판정 기준 (가정)') : null,
     d && !d.error ? h('div', { class: 'pair' },

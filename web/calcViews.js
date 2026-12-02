@@ -8,11 +8,11 @@ import { depthModel } from './depthmodel.js';
 import { download, csvColumns, csvMatrix, dlButton, fileBase, mapGIF } from './export.js';
 import { hasDefect, resultKey } from './settings.js';
 import { heatView, heatOn } from './heatViews.js';
-import { topView, cscanSpot } from './topViews.js';
+import { topView, topMaps, cscanSpot } from './topViews.js';
 import { condView } from './condViews.js';
 import { verdictView, scatterEta, scatterAnim, sweepView, metrics, judgeOpts } from './compareViews.js';
 
-const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)'], ['heat', '열 (온도 · 열반사)'], ['top', '윗면 영상']];
+const TABS = [['optics', '빛 흡수 · 측정 감도'], ['eta', '음파 진행 (깊이 × 시간)'], ['anim', '음파 애니메이션'], ['dr', '측정 신호 (반사율 변화)'], ['heat', '열 (온도 · 열반사)'], ['top', 'Top view 영상']];
 // the defect's scattered wave (defect - normal) is shown inside the wave tabs ("결함 − 정상" next to 정상 / 결함)
 const CMP_TABS = [['verdict', '판정'], ['sweep', '스윕'], ['cond', '측정 조건 비교']];
 const BOUND_C = '#e8a33a', ECHO_C = '#1baf7a';
@@ -36,15 +36,14 @@ export function renderCenter(app) {
   }
   if (u.calcTab === 'heat') { el.replaceChildren(h('div', { class: 'panel' }, tabs, heatView(app))); return; }
   if (u.calcTab === 'top') {
-    const w = app.ui.which3 || 'ref', r0 = R[w];
-    const src = { optics: r0?.optics, r3: r0?.r3, grid: r0?.grid || app.cell?.ref, heat: app.res3heat?.[w] };
+    // surface motion: the normal structure and, when computed, the defect next to it
+    const r0 = R.ref?.r3 ? R.ref : R.def, rB = r0 === R.ref ? R.def : null;
+    const src = { r3: r0?.r3, r3B: rB?.r3, grid: r0?.grid || app.cell?.ref, defName: '결함' };
     let gate = null;
     if (R.ref?.r3 && R.def?.r3) { const m = metrics(null, null, R.ref.r3, R.def.r3, judgeOpts(app, R.ref, R.def)); gate = m.tWin; }
     const cs = { a: R.ref?.r3?.cols, b: R.def?.r3?.cols, spot: cscanSpot(app), gate, tileable: true, tile: app.ui.top?.ctile ?? 3,
       why: R.ref?.r3 && !R.ref.r3.cols ? '이 3D 결과에는 위치별 신호 기록이 없습니다 — 3D를 다시 계산하세요.' : null, label: '배열 결함 (모든 셀이 같은 결함)' };
-    const which = cmpOn ? h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px' }, h('span', { class: 'small' }, '윗면 지도 구조'),
-      h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함']].map(([k, l]) => h('button', { class: w === k ? 'on' : '', onclick: () => app.selectWhich?.(k) }, l)))) : null;
-    el.replaceChildren(h('div', { class: 'panel' }, tabs, which, topView(app, src, cs, () => { if (app.stage === 'calc' && app.ui.calcTab === 'top') renderCenter(app); })));
+    el.replaceChildren(h('div', { class: 'panel' }, tabs, topView(app, src, cs, () => { if (app.stage === 'calc' && app.ui.calcTab === 'top') renderCenter(app); })));
     return;
   }
   // reference / defect: each keeps its own results; the single-structure views show one of them. The wave tabs
@@ -62,7 +61,7 @@ export function renderCenter(app) {
     el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, u.calcTab === 'eta' ? scatterEta(app, redraw) : scatterAnim(app, redraw)));
     return;
   }
-  if (!r) { el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, h('div', { class: 'muted' }, which === 'def' ? '결함 구조는 아직 계산하지 않았습니다 — 왼쪽 1D 계산을 누르면 정상과 함께 계산합니다.' : '왼쪽에서 계산을 시작하세요. 1D 계산은 RCWA 광학 맵을 포함해 몇 초–수십 초입니다.'))); return; }
+  if (!r) { el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, h('div', { class: 'muted' }, which === 'def' ? '결함 구조는 아직 계산하지 않았습니다 — 왼쪽 1D 또는 3D 계산을 누르면 정상과 함께 계산합니다.' : '왼쪽에서 계산을 시작하세요. 걸리는 시간은 계산 버튼에 나옵니다 (광학 RCWA 포함).'))); return; }
   const body = u.calcTab === 'optics' ? opticsView(app, r) : u.calcTab === 'eta' ? etaView(app, r) : u.calcTab === 'anim' ? animView(app, r) : drView(app, r);
   el.replaceChildren(h('div', { class: 'panel' }, whichBar, tabs, body));
 }
@@ -100,9 +99,11 @@ function voidMask(g, kSurf, j) {
 // Structure overlay on a map: material colours blended in (opacity) and material boundaries drawn as dark pixels.
 // idAt(k, i): material index of the grid (0 = void, m = grid.mats[m - 1]) at image row k, column i.
 const rgbOf = c => [1, 3, 5].map(i => parseInt((c || '#999999').slice(i, i + 2), 16));
-const structOf = app => (app.ui.structOv ??= { on: true, alpha: 0.35, edges: true });
-function structOverlay(app, mats, im, rows, cols, idAt) {
-  const S = structOf(app);
+// structure overlay settings; the optics images keep their own (boundary lines only by default: a tinted overlay
+// mixes the material colours into the absorption / sensitivity colours and hides their levels)
+const structOf = (app, key = 'structOv') => (app.ui[key] ??= key === 'structOv' ? { on: true, alpha: 0.35, edges: true } : { on: true, alpha: 0, edges: true });
+function structOverlay(app, mats, im, rows, cols, idAt, key) {
+  const S = structOf(app, key);
   if (!S.on) return;
   const cols3 = [null, ...mats.map(m => rgbOf(app.P.materials.find(x => x.id === m)?.color))], a = S.alpha;
   const id = new Uint8Array(rows * cols);
@@ -114,8 +115,8 @@ function structOverlay(app, mats, im, rows, cols, idAt) {
   }
 }
 // on / off, opacity, boundary lines, and a colour legend of the materials shown
-export function structBar(app, mats, redraw) {
-  const S = structOf(app);
+export function structBar(app, mats, redraw, key) {
+  const S = structOf(app, key);
   return h('span', { style: 'display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap' },
     h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center' },
       h('input', { type: 'checkbox', checked: S.on, onchange: e => { S.on = e.target.checked; redraw(); } }), '구조 겹쳐 보기'),
@@ -135,12 +136,12 @@ function imageBlock(app, r, title, data, nx, cmap, range, kSurf, k1, bar, hover)
   const vm = voidMask(g, kSurf, Math.floor(g.ny / 2)), ctx = cv.getContext('2d'), im = ctx.getImageData(0, 0, nx, rows);
   for (let k = 0; k < rows; k++) for (let i = 0; i < nx; i++) if (vm(k + k0, i)) { const o = 4 * (k * nx + i); im.data[o] = im.data[o + 1] = im.data[o + 2] = 190; }
   const jm = Math.floor(g.ny / 2);
-  structOverlay(app, g.mats, im, rows, nx, (k, i) => { const kk = Math.min(g.nz - 1, k + k0 - kSurf); return kk < 0 ? 0 : g.ids[(kk * g.ny + jm) * g.nx + i]; });
+  structOverlay(app, g.mats, im, rows, nx, (k, i) => { const kk = Math.min(g.nz - 1, k + k0 - kSurf); return kk < 0 ? 0 : g.ids[(kk * g.ny + jm) * g.nx + i]; }, 'optStruct');
   ctx.putImageData(im, 0, 0);
   const W = nx * g.hx, D = rows * g.hz;
-  const fr = framed(cv, { cssW: 200, cssH: Math.min(480, Math.max(220, rows * 1.6)), x: { lo: 0, hi: W, label: 'x (nm)' }, y: { lo: 0, hi: D, label: '깊이 (nm)' },
+  const fr = framed(cv, { cssW: 260, cssH: Math.min(520, Math.max(260, rows * 1.8)), x: { lo: 0, hi: W, label: 'x (nm)' }, y: { lo: 0, hi: D, label: '깊이 (nm)' },
     overlay: (gg, X, Y) => boundLines(app, r, gg, X, Y, 0, W, 0, D) });
-  return h('div', {}, h('div', { class: 'small', style: 'margin-bottom:4px;max-width:270px' }, title), fr, bar);
+  return h('div', {}, h('div', { class: 'small', style: 'margin-bottom:4px;max-width:330px' }, title), fr, bar);
 }
 function sectionCSV(o, data, g) {
   const xs = Array.from({ length: o.nx }, (_, i) => (i + 0.5) * g.hx), zs = [];
@@ -153,6 +154,21 @@ function opticsView(app, r) {
   u.optDepth ??= Math.min(o.nzPad - ks, Math.round(1200 / dz));
   const k1 = Math.min(o.nzPad, ks + u.optDepth);
   const depth = k => ((k - ks + 0.5) * dz).toFixed(0);
+  // colour levels: the light piles up in a few voxels (surface, edges), so a linear 0-1 scale leaves the rest black.
+  // Scale to the 99.5th percentile of the shown depth (hot voxels saturate) and use a square-root or log scale.
+  u.optScale ??= 'sqrt';
+  const levels = arr => {
+    const vals = [];
+    for (let k = ks; k < k1; k++) for (let i = 0; i < o.nx; i++) { const v = arr[k * o.nx + i]; if (v > 0) vals.push(v); }
+    vals.sort((a, b) => a - b);
+    const m = vals.length ? vals[Math.floor(0.995 * (vals.length - 1))] || vals[vals.length - 1] : 1;
+    const f = u.optScale === 'lin' ? x => x / m : u.optScale === 'log' ? x => (x > 0 ? Math.max(0, 1 + Math.log10(x / m) / 3) : 0) : x => Math.sqrt(Math.max(0, x) / m);
+    const data = new Float32Array(arr.length);
+    for (let j = 0; j < arr.length; j++) data[j] = Math.min(1, f(arr[j]));
+    const label = u.optScale === 'lin' ? `선형, 1 = ${m.toPrecision(2)}` : u.optScale === 'log' ? `로그 1000배, 1 = ${m.toPrecision(2)}` : `제곱근, 1 = ${m.toPrecision(2)}`;
+    return { data, label };
+  };
+  const TA = levels(o.dTsec), TS = levels(o.sensSec);
   const prof = (arr, name, color) => {
     const xs = [], ys = [];
     for (let k = ks; k < k1; k++) { xs.push((k - ks + 0.5) * dz); ys.push(arr[k]); }
@@ -164,8 +180,11 @@ function opticsView(app, r) {
     h('div', { style: 'display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
       h('div', { class: 'field', style: 'width:260px;margin:0' }, h('label', {}, `표시 깊이 ${(u.optDepth * dz).toFixed(0)} nm`),
         h('input', { type: 'range', min: 20, max: o.nzPad - ks, value: u.optDepth, oninput: e => { u.optDepth = +e.target.value; renderCenter(app); } })),
+      h('span', { class: 'small', style: 'display:inline-flex;gap:6px;align-items:center' }, '색 눈금',
+        h('div', { class: 'seg' }, ...[['sqrt', '제곱근'], ['log', '로그'], ['lin', '선형']].map(([k, l]) =>
+          h('button', { class: u.optScale === k ? 'on' : '', title: { sqrt: '약한 곳도 보이게 (기본)', log: '최대의 1/1000까지 보임 — 빛이 얼마나 깊이 들어가는지', lin: '값 그대로 (강한 곳만 보임)' }[k], onclick: () => { u.optScale = k; renderCenter(app); } }, l)))),
       marksBar(app, false),
-      structBar(app, g.mats, () => renderCenter(app)),
+      structBar(app, g.mats, () => renderCenter(app), 'optStruct'),
       h('span', { style: 'display:inline-flex;gap:6px' },
         dlButton('CSV: 깊이 분포', '깊이별 음파 발생량(가로 평균 ΔT)과 측정 감도(가로 합)', () => {
           const z = [], a = [], b = [];
@@ -175,13 +194,15 @@ function opticsView(app, r) {
         dlButton('CSV: 흡수 단면', '발생 레이저 흡수(ΔT) 세로 단면 (행 = 깊이, 열 = x)', () => download(`${fileBase(app)}_흡수단면.csv`, sectionCSV(o, o.dTsec, g))),
         dlButton('CSV: 감도 단면', '측정 감도 세로 단면 (행 = 깊이, 열 = x)', () => download(`${fileBase(app)}_감도단면.csv`, sectionCSV(o, o.sensSec, g))))),
     h('div', { style: 'display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start' },
-      imageBlock(app, r, '음파가 생기는 곳 — 발생 레이저 흡수 (ΔT, 최대 1)', o.dTsec, o.nx, 'inferno', [0, 1], ks, k1,
-        colorbar('inferno', 0, 1, '온도 상승 (상대)'), (i, k, v) => `깊이 ${depth(k)} nm · 온도 상승 ${v.toFixed(3)} (상대)`),
-      imageBlock(app, r, '측정 레이저가 보는 곳 — 측정 감도 (최대 1)', o.sensSec, o.nx, 'seq', [0, 1], ks, k1,
-        colorbar('seq', 0, 1, '감도 (상대)'), (i, k, v) => `깊이 ${depth(k)} nm · 측정 감도 ${v.toFixed(3)} (이 위치의 변형이 반사율을 얼마나 바꾸는지)`),
+      imageBlock(app, r, '음파가 생기는 곳 — 발생 레이저 흡수 (ΔT)', TA.data, o.nx, 'inferno', [0, 1], ks, k1,
+        colorbar('inferno', 0, 1, `온도 상승 (${TA.label})`), (i, k) => `깊이 ${depth(k)} nm · 온도 상승 ${o.dTsec[k * o.nx + i].toFixed(3)} (최대 1 기준)`),
+      imageBlock(app, r, '측정 레이저가 보는 곳 — 측정 감도', TS.data, o.nx, 'inferno', [0, 1], ks, k1,
+        colorbar('inferno', 0, 1, `감도 (${TS.label})`), (i, k) => `깊이 ${depth(k)} nm · 측정 감도 ${o.sensSec[k * o.nx + i].toFixed(3)} (최대 1 기준, 이 위치의 변형이 반사율을 얼마나 바꾸는지)`),
       h('div', { style: 'flex:1;min-width:320px' },
         prof(o.dTprof, '깊이별 음파 발생량 (가로 평균 온도 상승)', SERIES[1]),
         prof(o.sensProf, '깊이별 측정 감도 (가로 합)', SERIES[0]))),
+    h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '위에서 본 모습 (깊이로 합함)'),
+    topMaps(app, { optics: o, grid: g }, () => renderCenter(app), ['q', 's', 'R'], 'optTop'),
     h('div', { class: 'small muted', style: 'margin-top:6px' }, '발생 레이저가 표면 근처에서만 흡수되면 음파도 표면에서만 생기므로, 깊은 곳의 결함은 음파가 내려갔다 돌아오는 메아리(에코)로만 보입니다. 측정 감도가 깊은 곳까지 있으면(투명한 막) 음파가 그 막을 지나가는 동안 반사율이 일정한 주기로 출렁이는 신호(브릴루앙 진동)로도 보입니다.'));
 }
 

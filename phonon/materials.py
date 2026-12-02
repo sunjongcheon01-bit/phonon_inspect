@@ -77,6 +77,18 @@ _add('al',   2700, 6420, 3040, 5.2e6,  0.49 + 4.86j,  2.80 + 8.45j,   2.0 + 2.0j
 _add('cu',   8960, 4760, 2325, 6.0e6,  1.20 + 2.20j,  0.25 + 5.00j,   1.0 + 1.0j, a100=3e5, cv=3.45e6, kth=350, dndT=1e-4 + 1e-4j)
 _add('sige', 3200, 7600, 5200, 0.9e6,  4.80 + 1.50j,  3.80 + 0.05j,   -2.0 + 1.0j, a100=5e5, cv=1.7e6, kth=10, dndT=3e-4 + 1e-4j)
 _add('hk',   5680, 7000, 3800, 1.0e6,  2.20 + 0j,     2.15 + 0j,      0.30 + 0j, ('zro2', 'hfo2'), a100=4e5, cv=2.5e6, kth=1.5, dndT=1e-5)
+# c: amorphous carbon hard mask (ACL, high-temperature PECVD a-C:H, sp2-rich, low H), added 2026-12-01 to match the
+# SEM_Simulator / Studio material id 'c' (SEM uses rho 1.9 g/cm^3). ACL varies a lot with sp3 fraction and hydrogen:
+# Young's modulus <100 to >500 GPa for amorphous carbon in general (Fraunhofer, Diamond Relat. Mater. 1996), 100-300
+# GPa claimed for dense (2.0-2.4 g/cm^3) hard-mask films (US 10950429 / 11581183), measured in production by
+# picosecond ultrasonics (Onto Innovation, 3D NAND ACL). Chosen: rho 1900, E 120 GPa, Poisson 0.25 ->
+# vL = sqrt(E(1-v)/((1+v)(1-2v))/rho) = 8700 m/s, vT = sqrt(E/(2(1+v))/rho) = 5030 m/s. E 60 / 250 GPa -> vL 6.2 / 12.5
+# km/s: edit vL, vT in the cell stage for a given process. gamma = 3 B beta with B = 80 GPa, beta ~3e-6 /K.
+# n, k: ROUGH (sp2-rich ACL absorbs in the visible, n ~1.9-2.2; k ~0.4 at 400 nm, ~0.15 at 800 nm), no optical DB
+# entry in optic_RCWA_inspect, so this table's n + ik is used. kth ~1 W/mK (amorphous carbon films 0.5-2),
+# cv = 1.9 g/cm^3 x 0.75 J/gK. alpha100, dn/deta, dndT: guesses like the others.
+_add('c',    1900, 8700, 5030, 0.7e6,  1.95 + 0.45j,  2.10 + 0.15j,   0.50 + 0.20j, ('carbon', 'acl', 'ac', 'a-c', 'amc', 'apf'),
+     a100=5e5, cv=1.43e6, kth=1.0, dndT=1e-4 + 5e-5j)
 
 
 def get(key):

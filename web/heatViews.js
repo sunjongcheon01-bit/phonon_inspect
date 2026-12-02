@@ -7,6 +7,7 @@ import { framed } from './axes.js';
 import { f32 } from './jobs.js';
 import { calcOf, resultKey } from './settings.js';
 import { download, csvColumns, dlButton, fileBase } from './export.js';
+import { topMaps } from './topViews.js';
 
 export const heatKey = (app, w) => { const C = calcOf(app.P); return hashOf([resultKey(app, w), C.heatEnd, C.rInt]); };
 export function decodeHeat(x, grid, key) {
@@ -21,7 +22,7 @@ const at = (H, tp) => { let i = 0; while (i < H.t.length - 1 && H.t[i] < tp) i++
 export function heatView(app) {
   mapView.redraw = () => app.renderStage();
   const R = app.res3heat || {}, A = R.ref, B = R.def;
-  if (!A) return h('div', { class: 'muted' }, '왼쪽 "열 (확산 · 열반사)"에서 열 계산을 실행하세요 (1D 몇 초, 3D 수십 초). 흡수된 발생 레이저 에너지가 퍼지고 구조 밖(기판)으로 빠져나가는 과정과 열반사 신호를 계산합니다.');
+  if (!A) return h('div', { class: 'muted' }, '왼쪽 "열 (확산 · 열반사)"에서 열 계산을 실행하세요. 흡수된 발생 레이저 에너지가 퍼지고 구조 밖(기판)으로 빠져나가는 과정과 열반사 신호를 계산합니다.');
   const stale = [A, B].filter(Boolean).some(x => x.key !== heatKey(app, x === A ? 'ref' : 'def'));
   const u = (app.ui.heat ??= {});
   const xs = H => Array.from(H.t).slice(1), ys = (H, k, f = 1) => Array.from(H[k]).slice(1).map(v => v * f);
@@ -62,6 +63,8 @@ export function heatView(app) {
       B ? h('div', { class: 'seg' }, ...[['ref', '정상'], ['def', '결함']].map(([k, l]) => h('button', { class: (u.which || 'ref') === k ? 'on' : '', onclick: () => { u.which = k; app.renderStage(); } }, l))) : null),
     mapView(H),
     snapsView(H),
+    H.surf ? h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '위에서 본 윗면 온도 (시간)') : null,
+    H.surf ? topMaps(app, { heat: H, grid: app.cell?.ref || { hx: 1, hy: 1 } }, () => app.renderStage(), ['T'], 'heatTop') : null,
     h('div', { class: 'small muted', style: 'margin-top:10px' }, '열반사 계수(dn/dT)는 재료표의 대략값이라 신호의 절대 크기는 참고용입니다. 열전도율 · 열용량은 셀 · 복셀 단계 재료표에서 바꿀 수 있습니다(박막 값은 벌크보다 작은 경우가 많음). 남은 열 = 계산 영역(구조 + 기판 300 nm) 안의 열 ÷ 처음 흡수된 열.'));
 }
 
@@ -73,7 +76,7 @@ export function heatView(app) {
 //   - for stacks of conducting films separated by insulating ones the heat spreads over many um before crossing.
 // The single-pulse result tells whether a pulse's heat is gone before the next one (top temperature after 1 / f).
 function pileView(app, A, B) {
-  const C = calcOf(app.P), f = (C.repMHz || 80) * 1e6, d = (C.spot > 0 ? C.spot : C.heatSpot || 2000) * 1e-9, w = d / 2;
+  const C = calcOf(app.P), f = (C.repMHz || 80) * 1e6, d = (C.spotD || 2000) * 1e-9, w = d / 2;
   const F = (A.fluence ?? 1) * 10, E = F * Math.PI * w * w / 2;
   const one = H => {
     const L2 = (H.kPar || 0) * (H.tFilm || 0) * (H.Rfilm || 0), Aeff = Math.PI * w * w / 2 + Math.PI * L2;
@@ -86,14 +89,14 @@ function pileView(app, A, B) {
   const rowOf = (x, nm) => h('tr', {}, h('td', { style: 'padding:2px 8px' }, nm), cell(`${(x.P * 1e3).toPrecision(2)} mW`), cell(fmtK(x.sub)), cell(fmtK(x.film)), cell(fmtK(x.dc)),
     cell(x.resid == null ? `계산 시간 < ${(x.tau / 1000).toFixed(1)} ns` : fmtK(x.resid)));
   return h('div', { style: 'margin:10px 0 4px;padding:8px 10px;border:1px solid var(--line);border-radius:8px' },
-    h('div', { class: 'small', style: 'font-weight:600;margin-bottom:4px' }, `반복 펄스로 쌓이는 열 (추정) — ${(f / 1e6).toFixed(0)} MHz, 점 지름 ${(d * 1e9).toFixed(0)} nm${C.spot > 0 ? ' (3단계 레이저 점)' : ''}, 펄스 ${A.fluence ?? 1} mJ/cm²`),
+    h('div', { class: 'small', style: 'font-weight:600;margin-bottom:4px' }, `반복 펄스로 쌓이는 열 (추정) — ${(f / 1e6).toFixed(0)} MHz, 점 지름 ${(d * 1e9).toFixed(0)} nm (3단계 레이저 점), 펄스 ${A.fluence ?? 1} mJ/cm²`),
     h('table', { class: 'kvt small' },
       h('tr', {}, ...['', '흡수 평균 전력', '기판으로 퍼짐', '막 열저항', '쌓인 평균 온도 상승', `다음 펄스 직전 윗면 (1펄스분)`].map(t => h('th', { style: 'text-align:left;padding:2px 8px' }, t))),
       rowOf(a, '정상'), b ? rowOf(b, '결함') : null),
-    h('div', { class: 'small muted', style: 'margin-top:4px' }, '정상 상태 추정 (대략): 가우시안 점이 반무한 기판을 데우는 온도 + 구조 막들의 세로 열저항(층별 평균) × 평균 열 흐름 — 열이 막을 따라 옆으로 퍼지는 넓이(√(k_가로 × 두께 × 열저항))까지 넓혀서 계산. 각 펄스의 온도 변화는 이 위에 더해집니다. 반복률 · 점 지름(3단계에서 레이저 점을 정하지 않았을 때)은 아래에서 바꿉니다.'),
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, '정상 상태 추정 (대략): 가우시안 점이 반무한 기판을 데우는 온도 + 구조 막들의 세로 열저항(층별 평균) × 평균 열 흐름 — 열이 막을 따라 옆으로 퍼지는 넓이(√(k_가로 × 두께 × 열저항))까지 넓혀서 계산. 각 펄스의 온도 변화는 이 위에 더해집니다. 반복률은 아래에서, 점 지름은 3단계 "레이저 점 (장비)"에서 바꿉니다.'),
     h('div', { style: 'display:flex;gap:10px;align-items:center;margin-top:4px' },
       h('span', { class: 'small' }, '반복률 (MHz)'), h('input', { type: 'number', step: 1, min: 0.001, value: C.repMHz || 80, style: 'width:80px', onchange: e => { calcOf(app.P).repMHz = Math.max(0.001, +e.target.value || 80); app.changed('calc'); } }),
-      h('span', { class: 'small' }, '점 지름 (nm)'), h('input', { type: 'number', step: 100, min: 100, value: C.heatSpot || 2000, disabled: C.spot > 0, style: 'width:90px', onchange: e => { calcOf(app.P).heatSpot = Math.max(100, +e.target.value || 2000); app.changed('calc'); } })));
+      h('span', { class: 'small muted' }, `점 지름 ${(d * 1e9).toFixed(0)} nm — 3단계 "레이저 점 (장비)"`)));
 }
 
 // depth (rows from the top) that holds the heat: the deepest row where T ever exceeds 1 % of the maximum, x1.3

@@ -92,7 +92,7 @@ const staleNote = p => (p.fresh ? null : h('div', { class: 'note', style: 'margi
 
 export function verdictView(app) {
   const p = pairOf(app);
-  if (!p) return need('정상과 결함을 함께 계산하면 판정이 나옵니다 — 왼쪽에서 결함을 정하고 1D 계산 (몇 초).');
+  if (!p) return need('정상과 결함을 함께 계산하면 판정이 나옵니다 — 왼쪽에서 결함을 정하고 1D 계산.');
   const v = verdict(app, p), desc = p.pair?.desc || '';
   const jtxt = `판정 구간: ${v.jo.txt} · % 기준: ${v.jo.normTxt} (왼쪽 "판정 기준"에서 바꿈)`;
   return h('div', {}, staleNote(p),
@@ -161,7 +161,7 @@ export function scatterAnim(app, redraw) {
 
 export function sweepView(app) {
   const S = app.res3sweep, I = defOf(app.P);
-  if (!S?.rows.length) return need('왼쪽 "스윕 (1D)"에서 바꿀 항목과 값을 정하고 실행하세요. 값마다 정상 · 결함을 1D로 비교합니다 (몇 초씩).');
+  if (!S?.rows.length) return need('왼쪽 "스윕 (1D)"에서 바꿀 항목과 값을 정하고 실행하세요. 값마다 정상 · 결함을 1D로 비교합니다 (값마다 1D 계산 시간).');
   const xs = S.rows.map(x => x.v), name = S.item === '__atten' ? '감쇠 배율' : S.item;
   const ser = [
     { name: '광학: 정적 반사율 변화 (%)', color: SERIES[3], xs, ys: S.rows.map(x => Math.max(x.dR, 1e-8)), markers: true, r: 3 },

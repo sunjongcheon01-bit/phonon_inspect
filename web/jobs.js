@@ -14,8 +14,8 @@ export const cancelJob = id => fetch(`/api/job/${id}/cancel`, { method: 'POST' }
 
 // Polls job `id` until it ends. opts: { job ({cancelled}), onProgress(f, msg), onPartial(result) }. Resolves to the
 // result, or null when cancelled.
-export async function pollJob(id, { job, onProgress, onPartial } = {}) {
-  myJobs.add(id);
+export async function pollJob(id, { job, onProgress, onPartial, mine = true } = {}) {
+  if (mine) myJobs.add(id);
   let seq = -1, fails = 0, lastP = 0;
   for (;;) {
     await new Promise(res => setTimeout(res, 700));

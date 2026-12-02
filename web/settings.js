@@ -5,8 +5,12 @@
 // P.phonon.calc: measuring condition. P.phonon.insp: defect definition, verdict noise levels, sweep.
 import { hashOf } from '/optic/web/core/util.js';
 
-export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1, heatEnd: 12.5, rInt: 5, repMHz: 80, heatSpot: 2000,
-  optMode: 'rcwa', spot: 0, spotX: 0, spotY: 0 };   // optics: 'rcwa' | 'local' (thin film per column); spot: 1/e^2 diameter nm (0 = uniform), centre offset
+// optics: 'rcwa' | 'local' (thin film per column). The laser spot is set in ONE place: spotD = the instrument's spot
+// (1/e^2 diameter, nm), used by the heat pile-up, the C-scan and stage 4; spotOn = the stage-3 calculation puts that
+// spot into the cell (else uniform illumination). spot = the derived value the calculation and its keys use
+// (spotOn ? spotD : 0); spotX / spotY = its centre offset.
+export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1, heatEnd: 12.5, rInt: 5, repMHz: 80,
+  optMode: 'rcwa', spot: 0, spotX: 0, spotY: 0 };
 const NL = String.fromCharCode(10);
 export const DEFAULT_DEF = { varName: 'U', varVal: '2', noiseR: 0.1, noiseA: 1, sweepItem: 'K', sweepVals: '1-29',
   // verdict time window: 'auto' (the 40 ps with the largest difference), 'manual' [winT0, winT1], 'echo' (an expected
@@ -21,6 +25,12 @@ const hasCase = P => (P.defects?.cases || []).some(c => c.items.some(d => d.on !
 export function calcOf(P) {
   const c = fill(P.phonon.calc ??= {}, DEFAULT_CALC);
   delete c.which;                 // the structure shown is a view choice now (app.ui.which3), not a setting
+  if (c.spotD === undefined) {    // older projects: stage-3 spot, else stage-4 spot, else the heat tab's spot
+    c.spotOn = c.spot > 0;
+    c.spotD = c.spot > 0 ? c.spot : P.phonon.single?.spot > 0 ? P.phonon.single.spot : c.heatSpot > 0 ? c.heatSpot : 2000;
+  }
+  delete c.heatSpot;
+  c.spot = c.spotOn ? c.spotD : 0;
   return c;
 }
 // defect source: 'none' (normal only), 'case' (stage 1 defect case), 'var' (one variable changed)
@@ -31,7 +41,7 @@ export function defOf(P) {
   if (P.vars.length && I.sweepItem !== '__atten' && !P.vars.some(v => v.n === I.sweepItem)) I.sweepItem = P.vars[0].n;
   return I;
 }
-export function setCalc(app, k, v, opts) { calcOf(app.P)[k] = v; app.changed('calc', opts); }
+export function setCalc(app, k, v, opts) { const c = calcOf(app.P); c[k] = v; c.spot = c.spotOn ? c.spotD : 0; app.changed('calc', opts); }
 export function setDef(app, k, v, opts) { defOf(app.P)[k] = v; app.changed('insp', opts); }
 
 // The defect: null (none), { error } or { desc, key }.
@@ -51,7 +61,7 @@ export function defectDef(app) {
 export const hasDefect = app => { const d = defectDef(app); return !!d && !d.error; };
 
 // Keys a result is checked against: structure + cell + materials + measuring condition (+ the defect for 'def').
-export const condKey = app => hashOf([app.cellKey, app.P.phonon.matKey, app.P.phonon.matEdit, { ...calcOf(app.P), framePs: null, heatEnd: null, rInt: null, repMHz: null, heatSpot: null }]);
+export const condKey = app => hashOf([app.cellKey, app.P.phonon.matKey, app.P.phonon.matEdit, { ...calcOf(app.P), framePs: null, heatEnd: null, rInt: null, repMHz: null, spotD: null, spotOn: null }]);
 export const resultKey = (app, which) => hashOf([condKey(app), which, which === 'def' ? defectDef(app)?.key ?? null : null]);
 
 // 3D FDTD cost on this server: seconds per cell and step, and the pair (reference + defect) factor. Compiled kernels

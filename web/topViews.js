@@ -23,16 +23,18 @@ function panel(title, data, ny, nx, hx, hy, cmap, range, tile = 1, mark = null, 
 // ---- (a) maps -------------------------------------------------------------------------------------------------------
 async function getJSON(url) { const r = await fetch(url); const d = await r.json(); if (d.error) throw new Error(d.error); return d; }
 
-function mapsView(app, src, redraw) {
-  const u = (app.ui.top ??= {}), o = src.optics, top = o?.top, H = src.heat, store = src.r3?.store?.id;
+// only: which maps this place shows (the optics tab: q, s, R; the heat tab: T; the top-view tab: u); key: its own
+// UI state (chosen map, frame, tiling)
+export function topMaps(app, src, redraw, only = ['q', 's', 'R', 'u', 'T'], key = 'top') {
+  const u = (app.ui[key] ??= {}), o = src.optics, top = o?.top, H = src.heat, store = src.r3?.store?.id;
   const kinds = [['q', '빛 흡수 (깊이로 합함)', !!top], ['s', '측정 감도 (깊이로 합함)', !!top], ['R', '정적 반사율 (자리마다 막 계산)', !!top?.R],
-    ['u', '표면 움직임 u_z (시간)', !!store], ['T', '윗면 온도 (시간)', !!H?.surf]];
-  u.map ??= 'q';
-  if (!kinds.find(k => k[0] === u.map && k[2])) u.map = kinds.find(k => k[2])?.[0] || 'q';
-  const seg = h('div', { class: 'seg', style: 'margin-bottom:6px;flex-wrap:wrap' }, ...kinds.map(([k, l, ok]) =>
+    ['u', '표면 움직임 u_z (시간)', !!store], ['T', '윗면 온도 (시간)', !!H?.surf]].filter(k => only.includes(k[0]));
+  u.map ??= only[0];
+  if (!kinds.find(k => k[0] === u.map && k[2])) u.map = kinds.find(k => k[2])?.[0] || only[0];
+  const seg = kinds.length < 2 ? null : h('div', { class: 'seg', style: 'margin-bottom:6px;flex-wrap:wrap' }, ...kinds.map(([k, l, ok]) =>
     h('button', { class: u.map === k ? 'on' : '', disabled: !ok, title: ok ? '' : k === 'u' ? '3D 계산을 하면 나옵니다' : k === 'T' ? '3D 열 계산을 하면 나옵니다' : '3D 계산이나 "빛 흡수 · 측정 감도만"을 하면 나옵니다', onclick: () => { u.map = k; redraw(); } }, l)));
   const g = src.grid, tile = u.tile ?? 1;
-  if (!top && !store && !H?.surf) return h('div', {}, seg, h('div', { class: 'muted' }, '3D 계산, "빛 흡수 · 측정 감도만", 또는 3D 열 계산을 하면 윗면 지도가 나옵니다.'));
+  if (!kinds.some(k => k[2])) return h('div', {}, seg, h('div', { class: 'muted' }, only.includes('u') ? '3D 계산을 하면 위에서 본 표면 움직임이 나옵니다.' : only.includes('T') ? '3D 열 계산을 하면 위에서 본 윗면 온도가 나옵니다.' : '3D 계산이나 "빛 흡수 · 측정 감도만"을 하면 위에서 본 지도가 나옵니다.'));
   let body;
   if (u.map === 'q' || u.map === 's' || u.map === 'R') {
     const [ny, nx] = top.shape, d = f32(top[u.map]);
@@ -41,17 +43,33 @@ function mapsView(app, src, redraw) {
     body = h('div', {}, panel(lab, d, ny, nx, g.hx, g.hy, 'heat', rg, tile), colorbar('heat', rg[0], rg[1], lab),
       dlButton('CSV: 이 지도', lab, () => download(`${fileBase(app)}_윗면_${u.map}.csv`, csvMatrix('y (nm) \\ x (nm)', Array.from({ length: nx }, (_, i) => (i + 0.5) * g.hx), Array.from({ length: ny }, (_, j) => (j + 0.5) * g.hy), (j, i) => d[j * nx + i]))));
   } else if (u.map === 'u') {
-    // cached on the result object (src itself is rebuilt on every redraw: caching on it refetched forever)
-    const cache = (app._surf ??= {});
-    const S = cache[store];
-    if (!S) { cache[store] = { loading: true }; getJSON(`/api/surface?store=${store}`).then(d => { cache[store] = { ...d, u: f32(d.u) }; redraw(); }).catch(e => { cache[store] = { error: e.message }; redraw(); }); }
-    if (!S || S.loading) body = h('div', { class: 'muted' }, '표면 움직임 불러오는 중…');
-    else if (S.error) body = h('div', { class: 'note err' }, '표면 움직임을 읽지 못했습니다 (보관하지 않은 이전 결과는 지워졌을 수 있음): ' + S.error);
-    else body = timeMaps(app, '표면 움직임 u_z (pm)', S.u, S.shape, S.t, S.hx, S.hy, 'div', S.scale, tile, u, redraw);
+    // normal and defect side by side (and their difference), one time slider; cached on app (src is rebuilt on
+    // every redraw: caching on it refetched forever)
+    const cache = (app._surf ??= {}), ids = [store, src.r3B?.store?.id].filter(Boolean);
+    for (const id of ids) if (!cache[id]) {
+      cache[id] = { loading: true };
+      getJSON(`/api/surface?store=${id}`).then(d => { cache[id] = { ...d, u: f32(d.u) }; redraw(); }).catch(e => { cache[id] = { error: e.message }; redraw(); });
+    }
+    const S = ids.map(id => cache[id]);
+    if (S.some(x => x.loading)) body = h('div', { class: 'muted' }, '표면 움직임 불러오는 중…');
+    else if (S.some(x => x.error)) body = h('div', { class: 'note err' }, '표면 움직임을 읽지 못했습니다 (보관하지 않은 이전 결과는 지워졌을 수 있음): ' + S.find(x => x.error).error);
+    else {
+      const [A, B] = S, sc = Math.max(...S.map(x => x.scale || 0)) || 1;
+      const lay = [{ name: B ? '정상' : '', data: A.u, scale: sc, cmap: 'div' }];
+      if (B) {
+        lay.push({ name: src.defName || '결함', data: B.u, scale: sc, cmap: 'div' });
+        if (B.u.length === A.u.length) {
+          const D = new Float32Array(A.u.length); let m = 0;
+          for (let i = 0; i < D.length; i++) { D[i] = B.u[i] - A.u[i]; m = Math.max(m, Math.abs(D[i])); }
+          lay.push({ name: '결함 − 정상', data: D, scale: m || 1, cmap: 'div', own: true });
+        }
+      }
+      body = timeMaps(app, '표면 움직임 u_z (pm)', lay, A.shape, A.t, A.hx, A.hy, tile, u);
+    }
   } else {
     const s = H.surf, d = f32(s.T);
     let mx = 0; for (const v of d) mx = Math.max(mx, v);
-    body = timeMaps(app, '윗면 온도 상승 (K)', d, s.shape, s.t, g.hx, g.hy, 'heat', mx, tile, u, redraw, true);
+    body = timeMaps(app, '윗면 온도 상승 (K)', [{ name: '', data: d, scale: mx, cmap: 'heat', positive: true }], s.shape, s.t, g.hx, g.hy, tile, u);
   }
   return h('div', {}, seg,
     h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center;margin-bottom:6px' },
@@ -59,25 +77,49 @@ function mapsView(app, src, redraw) {
     body);
 }
 
-// a (nf, ny, nx) stack with a time slider
-function timeMaps(app, label, data, shape, ts, hx, hy, cmap, scale, tile, u, redraw, positive = false) {
+// (nf, ny, nx) stacks shown side by side at one time, with a time slider and a play button. layers: [{ name, data,
+// scale, cmap, positive, own }] (own: its own colour range, e.g. the difference)
+function timeMaps(app, label, layers, shape, ts, hx, hy, tile, u) {
   const [nf, ny, nx] = shape;
   u.mapF = Math.min(u.mapF ?? 0, nf - 1);
-  const wrap = h('div');
+  const tl = f => (ts[f] < 1000 ? ts[f].toFixed(0) + ' ps' : (ts[f] / 1000).toFixed(2) + ' ns');
+  const many = layers.length > 1, cssW = many ? 240 : 300;
+  const wraps = layers.map(() => h('div')), tEl = h('span', { class: 'small mono', style: 'min-width:80px' });
+  const slider = h('input', { type: 'range', min: 0, max: nf - 1, value: u.mapF, style: 'width:320px', oninput: e => { u.mapF = +e.target.value; show(u.mapF); } });
   const show = f => {
-    const fr = data.subarray(f * ny * nx, (f + 1) * ny * nx);
-    wrap.replaceChildren(panel(`${label} · t = ${ts[f] < 1000 ? ts[f].toFixed(0) + ' ps' : (ts[f] / 1000).toFixed(2) + ' ns'}`, fr, ny, nx, hx, hy, cmap, positive ? [0, scale || 1] : [-scale, scale], tile));
+    tEl.textContent = `t = ${tl(f)}`;
+    layers.forEach((L, i) => {
+      const fr = L.data.subarray(f * ny * nx, (f + 1) * ny * nx);
+      wraps[i].replaceChildren(panel(L.name || `${label} · t = ${tl(f)}`, fr, ny, nx, hx, hy, L.cmap, L.positive ? [0, L.scale || 1] : [-L.scale, L.scale], tile, null, cssW));
+    });
+  };
+  // play: steps through the frames (a loop); stops by itself when the view is replaced
+  let timer = null;
+  const play = h('button', { class: 'ghost small', style: 'min-width:70px' }, '▶ 재생');
+  const stop = () => { clearInterval(timer); timer = null; play.textContent = '▶ 재생'; };
+  play.onclick = () => {
+    if (timer) return stop();
+    play.textContent = '⏸ 멈춤';
+    timer = setInterval(() => {
+      if (!play.isConnected) return stop();
+      u.mapF = (u.mapF + 1) % nf; slider.value = u.mapF; show(u.mapF);
+    }, Math.max(60, Math.round(4000 / nf)));
   };
   show(u.mapF);
+  const shared = layers.filter(L => !L.own), L0 = shared[0] || layers[0];
   return h('div', {},
-    h('input', { type: 'range', min: 0, max: nf - 1, value: u.mapF, style: 'width:320px', oninput: e => { u.mapF = +e.target.value; show(u.mapF); } }),
-    wrap, colorbar(cmap, positive ? 0 : -scale, scale, label + ' (모든 시각 같은 색 범위)'));
+    h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:6px' }, play, slider, tEl),
+    many ? h('div', { class: 'small', style: 'font-weight:600;margin-bottom:2px' }, label) : null,
+    h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start' }, ...wraps),
+    h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' },
+      colorbar(L0.cmap, L0.positive ? 0 : -L0.scale, L0.scale, label + (shared.length > 1 ? ' — ' + shared.map(L => L.name).join(' · ') + ' 같은 색 범위' : '') + ' (모든 시각 같은 범위)'),
+      ...layers.filter(L => L.own).map(L => colorbar(L.cmap, -L.scale, L.scale, `${L.name} (자기 범위)`))));
 }
 
 // ---- (b) scanned-spot images -----------------------------------------------------------------------------------------
 // ctx: { a: column store of the normal structure, b: of the defect, spot (nm), gate [t0, t1], tile, label }
 function cscanView(app, ctx, redraw) {
-  if (!ctx.a) return h('div', { class: 'muted' }, ctx.why || '정상 · 결함을 3D로 함께 계산하면 훑기 영상이 나옵니다 (3D 결과의 위치별 신호 기록이 필요).');
+  if (!ctx.a) return h('div', { class: 'muted' }, ctx.why || '정상 · 결함을 3D로 함께 계산하면 스캔 영상이 나옵니다 (3D 결과의 위치별 신호 기록이 필요).');
   const key = [ctx.a, ctx.b, ctx.spot, ctx.gate?.[0], ctx.gate?.[1]].join('|');
   app._cscan ??= {};
   const C = app._cscan[key];
@@ -87,8 +129,8 @@ function cscanView(app, ctx, redraw) {
     getJSON('/api/cscan?' + qs).then(d => { app._cscan[key] = { ...d, A: f32(d.A), B: d.B ? f32(d.B) : null, D: d.D ? f32(d.D) : null }; redraw(); })
       .catch(e => { app._cscan[key] = { error: e.message }; redraw(); });
   }
-  if (!C || C.loading) return h('div', { class: 'muted' }, '훑기 영상 계산 중…');
-  if (C.error) return h('div', { class: 'note err' }, '훑기 영상을 만들지 못했습니다 (보관하지 않은 이전 결과는 지워졌을 수 있음 — 3D를 다시 계산하세요): ' + C.error);
+  if (!C || C.loading) return h('div', { class: 'muted' }, '스캔 영상 계산 중…');
+  if (C.error) return h('div', { class: 'note err' }, '스캔 영상을 만들지 못했습니다 (보관하지 않은 이전 결과는 지워졌을 수 있음 — 3D를 다시 계산하세요): ' + C.error);
   const [ny, nx] = C.shape;
   let mx = 0; for (const v of C.A) mx = Math.max(mx, v); if (C.B) for (const v of C.B) mx = Math.max(mx, v);
   let dmx = 0; if (C.D) for (const v of C.D) dmx = Math.max(dmx, v);
@@ -101,7 +143,7 @@ function cscanView(app, ctx, redraw) {
       C.D ? panel(`결함 − 정상 (최대 ${C.Dmax.toPrecision(3)} %)`, C.D, ny, nx, C.hx, C.hy, 'heat', [0, dmx || 1], t, t === 1 ? C.Dat : null, 260) : null),
     h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' }, colorbar('heat', 0, mx || 1, '신호 (%)'), C.D ? colorbar('heat', 0, dmx || 1, '결함 − 정상 (%)') : null),
     h('div', { class: 'small muted', style: 'margin-top:4px' }, '해석 팁: 점이 계산 셀(슈퍼셀)보다 넓으면 이웃 셀의 같은 결함까지 함께 잡혀 영상이 평평해집니다 — 결함 위치는 점이 좁거나 슈퍼셀이 클 때 보입니다. 늦은 시간 구간에서는 결함 산란파가 옆으로 퍼져 위치가 흐려지므로, 첫 메아리 구간이 위치를 가장 잘 보여 줍니다.'),
-    C.D ? dlButton('CSV: 결함 − 정상 영상', '자리별 결함 − 정상 신호 (%)', () => download(`${fileBase(app)}_훑기영상_차이.csv`,
+    C.D ? dlButton('CSV: 결함 − 정상 영상', '자리별 결함 − 정상 신호 (%)', () => download(`${fileBase(app)}_스캔영상_차이.csv`,
       csvMatrix('y (nm) \\ x (nm)', Array.from({ length: nx }, (_, i) => (i + 0.5) * C.hx), Array.from({ length: ny }, (_, j) => (j + 0.5) * C.hy), (j, i) => C.D[j * nx + i]))) : null,
     h('div', { class: 'small muted', style: 'margin-top:6px' }, '계산 방식: 3D(고른 조명)에서 기록한 위치별 신호에 가우시안 점(발생 × 측정)을 씌워, 점을 옮겨 가며 잰 신호를 구합니다 (1차 근사: 점이 구조보다 넓을 때 정확). 계산 영역이 주기적이므로 셀 / 슈퍼셀이 점보다 좁으면 이웃의 같은 결함도 함께 보입니다.'));
 }
@@ -111,12 +153,14 @@ export function topView(app, src, csctx, redraw) {
   if (u.cg0 != null || u.cg1 != null) csctx = { ...csctx, gate: [u.cg0 ?? 0, u.cg1 ?? 1e9] };
   u.part ??= 'maps';
   return h('div', {},
-    h('div', { class: 'seg', style: 'margin-bottom:8px' }, ...[['maps', '윗면 지도'], ['cscan', '훑기 영상 (검사 영상처럼)']].map(([k, l]) =>
+    h('div', { class: 'seg', style: 'margin-bottom:8px' }, ...[['maps', '표면 움직임 (탑면)'], ['cscan', '스캔 영상']].map(([k, l]) =>
       h('button', { class: u.part === k ? 'on' : '', onclick: () => { u.part = k; redraw(); } }, l))),
-    u.part === 'maps' ? mapsView(app, src, redraw) : h('div', {},
+    u.part === 'maps' ? h('div', {}, topMaps(app, src, redraw, ['u']),
+      h('div', { class: 'small muted', style: 'margin-top:6px' }, '위에서 본 빛 흡수 · 측정 감도 · 반사율은 "빛 흡수 · 측정 감도" 탭, 윗면 온도는 "열" 탭에 있습니다.')) : h('div', {},
       h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
         h('span', { class: 'small' }, '점 지름 (nm)'),
         h('input', { type: 'number', step: 100, min: 0, value: csctx.spot, style: 'width:90px', onchange: e => { u.cspot = Math.max(0, +e.target.value || 0); redraw(); } }),
+        u.cspot != null ? h('button', { class: 'ghost small', title: '3단계 "레이저 점 (장비)" 값으로 되돌립니다', onclick: () => { delete u.cspot; redraw(); } }, `장비 값 ${calcOf(app.P).spotD} nm로`) : h('span', { class: 'small muted' }, '(장비 값)'),
         h('span', { class: 'small', title: '이 시간 구간의 신호 최대로 영상을 만듭니다. 비우면 판정 구간(3단계 판정 기준). 결함 콘택 하나의 위치가 잘 보이려면 첫 메아리 구간을 고르세요 — 늦은 시간에는 산란파가 옆으로 퍼져 위치가 흐려집니다' }, '시간 구간 (ps)'),
         h('input', { type: 'number', step: 10, min: 0, value: u.cg0 ?? '', placeholder: csctx.gate ? csctx.gate[0].toFixed(0) : '처음', style: 'width:70px', onchange: e => { u.cg0 = e.target.value === '' ? null : +e.target.value; redraw(); } }),
         h('span', { class: 'small' }, '–'),
@@ -126,5 +170,5 @@ export function topView(app, src, csctx, redraw) {
       cscanView(app, csctx, redraw)));
 }
 
-// spot used for the C-scan: the user's choice on this tab, else the stage's spot, else 2 um
-export const cscanSpot = (app, fallback) => app.ui.top?.cspot ?? (fallback > 0 ? fallback : (calcOf(app.P).spot > 0 ? calcOf(app.P).spot : 2000));
+// spot used for the C-scan: a value tried on this tab, else the instrument's spot (stage 3 "레이저 점 (장비)")
+export const cscanSpot = app => app.ui.top?.cspot ?? (calcOf(app.P).spotD || 2000);

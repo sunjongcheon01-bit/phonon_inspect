@@ -4,7 +4,8 @@
 import { h } from '/optic/web/core/util.js';
 import { thinFilms } from './voxel.js';
 import { framed, hline } from './axes.js';
-import { speed } from './settings.js';
+import { speed, calcOf } from './settings.js';
+import { estimates } from './stageCalc.js';
 
 const PROPS = [['rho', 'ρ (kg/m³)', 1], ['vL', 'vL (m/s)', 1], ['vT', 'vT (m/s)', 1], ['alpha100', 'α₁₀₀ (1/m)', 1e4], ['gamma', '3Bβ (Pa/K)', 1e5], ['kth', 'k 열전도 (W/m·K)', 1], ['cv', 'ρc (J/m³K)', 1e5]];
 const hex = s => [1, 3, 5].map(i => parseInt((s || '#999999').slice(i, i + 2), 16));
@@ -15,8 +16,12 @@ export function acKey(app, id) {
   if (pick && T[pick]) return pick;
   if (T[id]) return id;
   for (const [k, r] of Object.entries(T)) if (r.aliases.includes(id)) return k;
+  // by the structure material's name (projects from other tools may use their own ids)
+  const name = (app.P.materials.find(m => m.id === id)?.name || '').toLowerCase();
+  for (const [k, words] of Object.entries(NAME_HINTS)) if (T[k] && words.some(w => name.includes(w))) return k;
   return null;
 }
+const NAME_HINTS = { c: ['탄소', 'carbon', 'acl', 'a-c', 'apf'] };
 export function matProps(app, id) {
   const k = acKey(app, id); if (!k) return null;
   return { ...app.server.materials[k], ...(app.P.phonon.matEdit[id] || {}), key: k };
@@ -92,8 +97,12 @@ function renderLeft(app) {
           h('table', { class: 'kvt small' },
             h('tr', {}, h('td', { title: '1D: 가장 느린 종파 속도 / (10 dz)' }, '정확한 주파수 (1D)'), h('td', { class: 'mono' }, `≤ ${est.f1.toFixed(0)} GHz`)),
             h('tr', {}, h('td', { title: '3D: 가장 느린 횡파 속도 / (10 × 가장 큰 복셀 변)' }, '정확한 주파수 (3D)'), h('td', { class: 'mono' }, `≤ ${est.f3.toFixed(0)} GHz`)),
-            h('tr', {}, h('td', {}, '3D 계산 (800 ps)'), h('td', { class: 'mono' }, `${est.steps3} 스텝 · 약 ${dur(est.sec3)}`)),
-            h('tr', {}, h('td', {}, '1D 계산 (800 ps)'), h('td', { class: 'mono' }, `${est.steps1} 스텝 · 1초 이내`)))) : null,
+            ...(() => {     // the same estimate as the stage-3 buttons (optics + FDTD, the stage-3 time and orders)
+              const e = estimates(app), C = calcOf(app.P);
+              return e ? [h('tr', {}, h('td', {}, `3D 계산 (${C.tEnd} ps)`), h('td', { class: 'mono' }, `${Math.round(e.steps).toLocaleString()} 걸음 · 약 ${dur(e.t3)}${e.pair ? ' (정상 + 결함)' : ''}`)),
+                h('tr', {}, h('td', {}, `1D 계산 (${C.tEnd} ps)`), h('td', { class: 'mono' }, `약 ${dur(e.t1)}`)),
+                e.layers ? h('tr', {}, h('td', {}, '그중 광학 (RCWA)'), h('td', { class: 'mono' }, `약 ${dur(e.tOpt)} — 모양이 다른 층 ${e.layers}개 × 차수 ${C.nharm}`)) : null] : [];
+            })())) : null,
         thin.size ? h('div', { class: 'note err', style: 'margin-top:8px' }, '복셀 3칸보다 얇은 막: ',
           [...thin].map(([m, t]) => `${P.materials.find(x => x.id === m)?.name || m} ${t.toFixed(1)} nm`).join(', '),
           ' — dz를 줄이세요 (얇은 막은 사라지거나 두께가 틀립니다)') : null));
