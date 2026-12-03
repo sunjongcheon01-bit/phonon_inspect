@@ -38,23 +38,35 @@ export const bytes = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9)
 // doubles memory and takes ~2.2-2.6x the time. RCWA (1D and 3D alike): one eigen-solve per distinct patterned voxel
 // row, ~0.7 s at 121 orders (measured 2026-11-28, ∝ orders^3) - a tapered contact makes every row distinct, so a
 // DRAM cell with 400+ rows spends minutes here; uniform rows are free.
-function patternedRows(g) {
-  if (g._rows != null) return g._rows;
-  const n = g.nx * g.ny, seen = new Set();
-  for (let k = 0; k < g.nz; k++) {
-    const r = g.ids.subarray(k * n, (k + 1) * n);
+const GROUPS = { 0: [0, 0], fast: [0.02, 150], faster: [0.05, 200] };     // as optics_rcwa.GROUP_PRESETS
+function patternedRows(g, preset = 0) {
+  const [tol, skip] = GROUPS[preset] || [0, 0], key = `_rows_${preset}`;
+  if (g[key] != null) return g[key];
+  const n = g.nx * g.ny, seen = new Set(), row = k => g.ids.subarray(k * n, (k + 1) * n);
+  // the same grouping as optics_rcwa.build_stack: a run continues while a row differs from the run's first row in at
+  // most tol of the cells; it is solved with its middle row
+  for (let k = 0; k < g.nz;) {
+    const a = row(k);
+    let k1 = k + 1;
+    for (; k1 < g.nz; k1++) {
+      const b = row(k1); let d = 0;
+      for (let i = 0; i < n; i++) if (a[i] !== b[i]) d++;
+      if (tol > 0 && k * g.hz >= skip ? d > tol * n : d > 0) break;
+    }
+    const r = row((k + k1 - 1) >> 1);
     let uni = true, hsh = 2166136261;
     for (let i = 0; i < n; i++) { if (r[i] !== r[0]) uni = false; hsh = Math.imul(hsh ^ r[i], 16777619); }
     if (!uni) seen.add(hsh);
+    k = k1;
   }
-  return (g._rows = seen.size);
+  return (g[key] = seen.size);
 }
 export function estimates(app) {
   const g = app.cell?.ref;
   if (!g) return null;
   const C = calcOf(app.P), pair = hasDefect(app), k = pair ? 2 : 1;
   const rows = g.nz + 3, nxy = g.nx * g.ny;
-  const layers = C.optMode === 'local' ? 0 : patternedRows(g);
+  const layers = C.optMode === 'local' ? 0 : patternedRows(g, C.optGroup || 0);
   const tOpt = k * layers * 0.7 * (C.nharm / 121) ** 3 * (C.pump === C.probe ? 1 : 2);
   const t1 = tOpt + k * rows * (0.004 + nxy * 0.6e-6) + 0.5 * k;
   const cells = nxy * (g.nz + Math.round(300 / g.hz) + 3);
@@ -286,6 +298,8 @@ export function rcwaAdvice(app) {
     if (wl < 150 || wl > 1700) warn.push(`${wl} nm는 광학 재료 DB 범위(150–1700 nm) 밖입니다`);
     else if (rough.length && wl !== 400 && wl !== 800) warn.push(`${rough.join(', ')}: 광학 DB에 없어 ${wl} nm의 n, k를 가장 가까운 400 / 800 nm 값으로 씁니다`);
   }
+  const nl = patternedRows(g, 0);
+  if (nl > 60 && !C.optGroup) warn.push(`모양이 다른 층이 ${nl}개라 광학 계산이 오래 걸립니다 (층마다 한 번씩 풂) — 아래 "광학 층 묶음: 빠르게"를 권합니다 (빛이 센 위쪽은 그대로, 그 아래 비슷한 층을 묶음).`);
   if (wide) warn.push(`셀이 파장의 ${(Math.min(Lx, Ly) / lam).toFixed(0)}배로 넓습니다 — RCWA는 차수가 많이 들어 느립니다. "국소 박막 근사"를 권합니다 (홀 가장자리 근처만 덜 정확). 또 RCWA 측정 신호는 정반사(0차)만 받는 것으로 계산하는데, 피치가 파장보다 몇 배 크면 실제 대물렌즈는 회절된 빛도 함께 받습니다 — 국소 박막 근사는 이것까지 받는 것으로 계산합니다.`);
   return { Lx, Ly, lam, prop, rec, warn, wide };
 }
@@ -414,7 +428,7 @@ function renderLeft(app) {
     if (est) {
       const big = est.t3 > WARN_T || est.mem3 > WARN_M;
       estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}칸 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 칸 × ${Math.round(est.steps).toLocaleString()} 걸음 · 3D 메모리 약 ${bytes(est.mem3)}`,
-        est.layers ? h('div', {}, `시간 내역: 광학(RCWA) 약 ${dur(est.tOpt)} — 모양이 다른 층 ${est.layers}개 × 차수 ${calcOf(app.P).nharm} (1D · 3D 공통) · 3D 음파 약 ${dur(est.tFd)}. 전원을 연결하지 않으면 2~3배 걸립니다.`) : '',
+        est.layers ? h('div', {}, `시간 내역: 광학(RCWA) 약 ${dur(est.tOpt)} — 모양이 다른 층 ${est.layers}개${calcOf(app.P).optGroup ? ` (묶음, 정확히는 ${patternedRows(app.cell.ref, 0)}개)` : ''} × 차수 ${calcOf(app.P).nharm} (1D · 3D 공통) · 3D 음파 약 ${dur(est.tFd)}. 전원을 연결하지 않으면 2~3배 걸립니다.`) : '',
         big ? h('div', { class: 'note', style: 'margin-top:4px' }, '3D가 큽니다 — 셀 · 복셀 단계에서 복셀을 키우거나(가로 dx, 깊이 dz) 계산 시간을 줄이세요. 1D는 빠릅니다.') : '',
         app.server && !app.server.caps?.includes('numba') ? h('div', { class: 'note', style: 'margin-top:4px' }, '빠른 계산 엔진(numba)이 없어 3D가 약 60배 느립니다. PHONON.bat을 다시 실행해 설치를 고르거나, 명령 창에서 "python -m pip install numba" 후 서버를 다시 켜세요.') : '');
     }
@@ -439,6 +453,9 @@ function renderLeft(app) {
     h('div', { class: 'field' }, h('label', { title: 'RCWA: 회절까지 정확 (셀이 파장 몇 배까지). 국소 박막 근사: 가로 위치마다 평평한 박막으로 계산, 셀 크기와 상관없이 빠름 (피치가 파장보다 훨씬 클 때, 홀 가장자리 근처는 덜 정확)' }, '광학 계산 방식'),
       h('div', { class: 'seg' }, ...[['rcwa', 'RCWA (회절 포함)'], ['local', '국소 박막 근사']].map(([k, l]) =>
         h('button', { class: C.optMode === k ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'optMode', k) }, l)))),
+    C.optMode !== 'local' ? h('div', { class: 'field' }, h('label', { title: 'RCWA는 모양이 다른 줄마다 한 번씩 풉니다. 벽이 기울어진 콘택처럼 줄마다 조금씩 다르면, 모양 차이가 이 비율 이하인 이웃 줄을 한 층으로 묶어(가운데 줄 모양) 풉니다. 흡수 · 감도는 여전히 줄마다 실제 재료로 계산합니다. 빛이 센 맨 위(빠르게 150 nm, 더 빠르게 200 nm)는 묶지 않습니다. 빠르게 = 모양 차이 2% 이하, 더 빠르게 = 5% 이하. 시험(기울어진 W 콘택, 줄 86개): 빠르게는 층 약 20개로 약 4배 빠르고 반사율 차이 0.1%, 흡수 · 감도 깊이 분포 차이 3.5% 이내' }, '광학 층 묶음'),
+      h('div', { class: 'seg' }, ...[[0, '정확'], ['fast', '빠르게'], ['faster', '더 빠르게']].map(([v, l]) =>
+        h('button', { class: (C.optGroup || 0) === v ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'optGroup', v) }, l)))) : null,
     advEl,
     h('h3', {}, '계산'),
     h('div', { style: 'display:grid;gap:6px' },

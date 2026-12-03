@@ -45,15 +45,35 @@ def eps_of(mat, lam):
     return complex(M.get(mat).n(lam)) ** 2
 
 
+# Optical layer grouping: 0 = one RCWA layer per distinct voxel row (exact for the voxel structure); > 0 = consecutive
+# rows whose pattern differs from the first row of the group in at most this fraction of the cells are solved as ONE
+# layer (its middle row's pattern). A tapered contact makes every row distinct (hundreds of eigen-solves); grouping
+# cuts that several-fold. Set per job from settings['optGroup'] (jobs.worker; each job is its own process).
+GROUP_TOL = 0.0
+GROUP_SKIP_NM = 0.0      # rows shallower than this stay exact (where the light is strong)
+# presets of the page (settings['optGroup']): (tolerance, exact top in nm). Measured 2026-12-03 on a tapered W contact
+# in SiO2 (radius 55 -> 35 nm over 1 um, 2.5 nm lateral, 400 nm, 121 orders; 86 distinct rows): 'fast' (2 %, top
+# 150 nm exact) ~20 layers, R within 0.1 %, absorption / sensitivity depth profiles within 3.5 % (max) and ~4x faster;
+# 'faster' (5 %, top 200 nm) ~25 % fewer still, profiles within ~5 %. Grouping the top too (where the light is)
+# cost 10-25 % in the profiles.
+GROUP_PRESETS = {0: (0.0, 0.0), 'fast': (0.02, 150.0), 'faster': (0.05, 200.0)}
+
+
 def build_stack(ids, mats, W, D, hz, lam, extra_eps=None, ambient=None):
     """ids (nz, ny, nx) top first, without air rows above. Returns (Stack, layer runs [(k0, k1)])."""
     nz = ids.shape[0]
     runs = []
     k = 0
+    tol = float(GROUP_TOL or 0.0)
     while k < nz:
         k1 = k + 1
-        while k1 < nz and np.array_equal(ids[k1], ids[k]):
-            k1 += 1
+        if tol > 0 and k * hz >= GROUP_SKIP_NM:     # rows whose pattern differs from the run's first row in at most tol of the cells (a taper)
+            n = ids[k].size
+            while k1 < nz and np.count_nonzero(ids[k1] != ids[k]) <= tol * n:
+                k1 += 1
+        else:
+            while k1 < nz and np.array_equal(ids[k1], ids[k]):
+                k1 += 1
         runs.append((k, k1))
         k = k1
     rasters, keys, epsmap = {}, {}, {'_air': 1.0 + 0j}
@@ -76,7 +96,9 @@ def build_stack(ids, mats, W, D, hz, lam, extra_eps=None, ambient=None):
         keys[h] = key
         return key
 
-    layers = [{'d': (k1 - k0) * hz, 'key': key_of(ids[k0])} for k0, k1 in runs[:-1]]
+    # a grouped run is solved with its middle row's pattern (the fields are still evaluated row by row, with each
+    # voxel's own material for absorption and sensitivity)
+    layers = [{'d': (k1 - k0) * hz, 'key': key_of(ids[(k0 + k1 - 1) // 2])} for k0, k1 in runs[:-1]]
     sub = key_of(ids[runs[-1][0]])
     st = _rcwa.Stack([W, 0.0], [0.0, D], layers, sub, rasters, epsmap, ambient=1.0 if ambient is None else ambient)
     return st, runs

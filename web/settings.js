@@ -10,7 +10,7 @@ import { DEFECT_KINDS } from '/optic/web/geom/defects.js';
 // spot = 0). spotD = the spot size (1/e^2 diameter, nm), set in stage 4 only; the heat pile-up estimate and the scan
 // image read it too.
 export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1, heatEnd: 12.5, rInt: 5, repMHz: 80,
-  optMode: 'rcwa', spot: 0, spotX: 0, spotY: 0 };
+  optMode: 'rcwa', optGroup: 0, spot: 0, spotX: 0, spotY: 0 };   // optGroup: optical layer grouping (optics_rcwa.GROUP_TOL)
 const NL = String.fromCharCode(10);
 export const DEFAULT_DEF = { noiseR: 0.1, noiseA: 1, sweepItem: 'K', sweepVals: '1-29',
   // verdict time window: 'auto' (the 40 ps with the largest difference), 'manual' [winT0, winT1], 'echo' (an expected

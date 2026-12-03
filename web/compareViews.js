@@ -92,7 +92,7 @@ const staleNote = p => (p.fresh ? null : h('div', { class: 'note', style: 'margi
 
 export function verdictView(app) {
   const p = pairOf(app);
-  if (!p) return need('정상과 불량을 함께 계산하면 판정이 나옵니다 — 왼쪽 "배열 1D" (또는 3단계 계산).');
+  if (!p) return need('3단계에서 정상 · 불량을 계산하면 판정이 나옵니다.');
   const v = verdict(app, p), desc = p.pair?.desc || '';
   const jtxt = `판정 구간: ${v.jo.txt} · % 기준: ${v.jo.normTxt} (왼쪽 "판정 기준"에서 바꿈)`;
   return h('div', {}, staleNote(p),

@@ -163,7 +163,7 @@ export function status(app) {
     const ac = a.rows.filter(x => x.name.startsWith('음향')), best = (ac[ac.length - 1] || a.rows[a.rows.length - 1]).g;
     parts.push(`단일 콘택 ${best[0]}${a.r ? '' : ' (추정)'}`);
   }
-  if (!parts.length) return ['stale', '계산 필요 (배열 1D부터)'];
+  if (!parts.length) return ['stale', '3단계 계산 필요'];
   const fresh = (!p || p.fresh) && (!a.r || a.r.key === superKey(app, a.S));
   return [fresh ? 'ok' : 'stale', `${fresh ? '' : '(이전 설정) '}${parts.join(' · ')}`];
 }
@@ -183,13 +183,10 @@ export function render(app, root) {
 function renderLeft(app) {
   const el = document.getElementById('iLeft'), S = singleOf(app.P), I = defOf(app.P), P = app.P, busy = !!app.busy, d = defectDef(app), ok = hasDefect(app);
   const costEl = h('div', { class: 'small muted', style: 'margin-top:6px' }), btn = h('button', { class: 'pri', disabled: busy || !ok, style: 'width:100%', onclick: () => runSuper(app) });
-  const arr1 = h('button', { class: 'pri', disabled: busy || !ok, onclick: () => runCalc(app, 'run', '1d') }), arr3 = h('button', { disabled: busy || !ok, onclick: () => runCalc(app, 'run', '3d') });
   const sweepBtn = h('button', { disabled: busy || !ok, style: 'width:100%', onclick: () => runSweep(app) });
   const refresh = () => {
     const S = singleOf(app.P), c = cost(app, S), A = cellArea(app), L = A ? Math.sqrt(A) * S.tiles : null, e = estimates(app);
     btn.textContent = `슈퍼셀 ${S.tiles} × ${S.tiles} 3D 계산 (정상 + 가운데 불량)${c ? ` — 약 ${dur(c.t)}` : ''}`;
-    arr1.textContent = `배열 1D${e ? ` (약 ${dur(e.t1)})` : ''}`;
-    arr3.textContent = `배열 3D${e ? ` (약 ${dur(e.t3)})` : ''}`;
     sweepBtn.textContent = `불량 스윕 실행 (${parseVals(defOf(app.P).sweepVals).length}개 × 약 ${dur(e?.t1 || 5)})`;
     costEl.replaceChildren(c ? `${(c.cells / 1e6).toFixed(1)}백만 칸 × 2 구조 · 메모리 약 ${bytes(c.mem)}` : '',
       S.direct && L && L < 1.5 * S.spot ? h('div', { class: 'note', style: 'margin-top:4px' }, `슈퍼셀 폭 약 ${L.toFixed(0)} nm가 spot size(${S.spot} nm)의 1.5배보다 작아, spot이 이웃 슈퍼셀과 겹칩니다 — 결과는 "spot과 불량이 ${L.toFixed(0)} nm마다 반복"인 경우입니다. N을 키우거나 "균일 조명"을 쓰세요.`) : '');
@@ -209,8 +206,8 @@ function renderLeft(app) {
       dnum('noiseA', '음향 잡음 (%)', 0.5, '측정 신호 잡음을 정상 신호 최대값에 대한 %로. 이보다 3배 이상 크면 "보임"')),
     judgeControls(app, (k, label, step, hint, min) => dnum(k, label, step, hint, min), busy),
     h('h3', {}, '배열 불량 (모든 셀)'),
-    h('div', { class: 'small muted', style: 'margin-bottom:4px' }, '3단계 계산 셀이 반복되므로 모든 콘택이 같은 불량인 경우입니다. 3단계 계산과 같은 결과를 씁니다 (어느 쪽에서 계산해도 됨).'),
-    h('div', { class: 'pair' }, arr1, arr3),
+    h('div', { class: 'small muted', style: 'margin-bottom:4px' }, pairOf(app) ? `3단계 결과 사용 (${pairOf(app).B.r3 ? '3D' : '1D'}${pairOf(app).fresh ? '' : ', 이전 설정'})` : '3단계에서 계산하면 나옵니다.',
+      ' ', h('button', { class: 'ghost small', onclick: () => { app.stage = 'calc'; app.renderFlow(); app.renderStage(); } }, '3단계로')),
     h('h3', {}, '단일 콘택 (가운데 하나만 불량)'),
     h('div', { class: 'field' }, h('label', { title: '발생 · 측정 레이저 spot의 크기 = 가우시안 1/e² 지름 (둘이 같다고 봄). 장비는 보통 1–3 µm, 파장보다 작게는 못 만듭니다 (회절 한계). 펄스 에너지 밀도(3단계)는 spot 중심 값입니다. 스캔 영상과 5단계 반복 펄스 열 추정도 이 값을 씁니다' }, 'Spot size (nm, 1/e² 지름)'),
       h('input', { type: 'number', step: 100, min: 100, value: S.spot, oninput: e => { const v = +e.target.value; if (e.target.value !== '' && v >= 100) { calcOf(app.P).spotD = v; app.changed('single', { rerender: false }); refresh(); renderCenter(app); } } })),
@@ -244,7 +241,7 @@ function renderLeft(app) {
   refresh();
 }
 
-const TABS = [['verdict', '판정'], ['scan', 'Top view · 스캔 영상'], ['signal', '신호 비교 (단일 콘택)'], ['anim', '음파 애니메이션 (단일 콘택)'], ['sweep', '불량 스윕'], ['cond', '측정 조건 비교'], ['about', '계산 방식']];
+const TABS = [['verdict', '판정'], ['scan', 'Top view'], ['signal', '신호 비교 (단일 콘택)'], ['anim', '음파 애니메이션 (단일 콘택)'], ['sweep', '불량 스윕'], ['cond', '측정 조건 비교'], ['about', '계산 방식']];
 function renderCenter(app) {
   const el = document.getElementById('iCenter'); if (!el) return;
   const u = (app.ui.insp4 ??= {});
@@ -273,7 +270,7 @@ function verdictView(app) {
         ['불량 셀의 몫 (spot 안)', `${(100 * a.sh).toPrecision(2)} %${a.S.offX || a.S.offY ? ` (점 중심에서 ${Math.hypot(a.S.offX, a.S.offY).toFixed(0)} nm 떨어짐)` : ''}`]]
         .map(([k, v]) => h('tr', {}, h('td', { style: 'padding:3px 10px 3px 0' }, k), h('td', { class: 'mono' }, v)))),
     stale ? h('div', { class: 'note', style: 'margin-bottom:8px' }, '슈퍼셀 결과는 이전 설정의 것입니다 — 다시 계산하세요.') : null,
-    !a.rows.length ? h('div', { class: 'muted' }, '정상 · 불량을 계산하면(왼쪽 "배열 1D") 추정이 나오고, 왼쪽 슈퍼셀 계산으로 확인합니다.') :
+    !a.rows.length ? h('div', { class: 'muted' }, '3단계에서 정상 · 불량을 계산하면 추정이 나오고, 왼쪽 슈퍼셀 계산으로 확인합니다.') :
       h('table', { class: 'kvt', style: 'width:100%;border-collapse:collapse' },
         h('tr', {}, ...['검사 방식', '단일 콘택 신호', '가정한 잡음', '판정', '비고'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
         ...a.rows.map(x => h('tr', {},
@@ -351,7 +348,7 @@ function scanTab(app) {
       h('button', { class: u.scanOf === k ? 'on' : '', onclick: () => { u.scanOf = k; renderCenter(app); } }, l))));
   const redraw = () => { if (app.stage === 'insp' && app.ui.insp4?.tab === 'scan') renderCenter(app); };
   if (u.scanOf === 'array') {
-    if (!R.ref?.r3 || !R.def?.r3) return h('div', {}, bar, h('div', { class: 'muted' }, '정상 · 불량을 3D로 함께 계산하면 나옵니다 (왼쪽 "배열 3D" 또는 3단계 3D 계산).'));
+    if (!R.ref?.r3 || !R.def?.r3) return h('div', {}, bar, h('div', { class: 'muted' }, '정상 · 불량을 3D로 함께 계산하면 나옵니다 (3단계 3D 계산).'));
     const m = metrics(null, null, R.ref.r3, R.def.r3, judgeOpts(app, R.ref, R.def));
     const src = { r3: R.ref.r3, r3B: R.def.r3, grid: R.ref.grid || app.cell?.ref, defName: '불량' };
     const cs = { a: R.ref.r3.cols, b: R.def.r3.cols, spot: cscanSpot(app), gate: m.tWin, tileable: true, tile: app.ui.top?.ctile ?? 3,

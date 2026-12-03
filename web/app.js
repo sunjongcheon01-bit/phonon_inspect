@@ -268,6 +268,32 @@ function renderStage() {
 app.renderStage = renderStage;
 app.renderFlow = renderFlow;
 
+// Long grey explanations (stages 2-5) show their first sentence only; the rest is behind "ⓘ" (click to open, the
+// whole text also on hover). Applied to every view as it is drawn (a MutationObserver on the stage), never to the
+// shared structure stage, notes, warnings or table cells.
+const TIDY_MAX = 110;
+function tidy(el) {
+  if (el.dataset.tidy || el.children.length || el.closest('td, th, .note, .modal-bg') || $('#stage').dataset.stage === 'structure') return;
+  const full = el.textContent.trim();
+  if (full.length <= TIDY_MAX) return;
+  const m = full.match(/^(.{15,110}?(?:다\.|\.)) /);
+  const head = m ? m[1] : full.slice(0, 90).replace(/\s+\S*$/, '') + '…';
+  if (head.length >= full.length - 10) return;
+  el.dataset.tidy = '1'; el.title = full;
+  const more = h('span', { style: 'cursor:pointer;color:var(--accent,#3b6fd8);margin-left:4px', title: '설명 펼치기' }, 'ⓘ');
+  let open = false;
+  const show = () => { el.replaceChildren(open ? full + ' ' : head + ' ', more); more.textContent = open ? '접기' : 'ⓘ'; };
+  more.onclick = e => { e.stopPropagation(); open = !open; show(); };
+  show();
+}
+const tidyAll = root => root.querySelectorAll('.small.muted, div.muted').forEach(tidy);
+let tidyQueued = false;
+new MutationObserver(() => {
+  if (tidyQueued) return;
+  tidyQueued = true;
+  requestAnimationFrame(() => { tidyQueued = false; tidyAll($('#stage')); });
+}).observe($('#stage'), { childList: true, subtree: true });
+
 /* ---------------- files ---------------- */
 function download(name, text) {
   const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'application/json' })), download: name });

@@ -136,57 +136,76 @@ function timeMaps(app, label, layers, shape, ts, hx, hy, tile, u) {
 
 // ---- (b) scanned-spot images -----------------------------------------------------------------------------------------
 // ctx: { a: column store of the normal structure, b: of the defect, spot (nm), gate [t0, t1], tile, label }
-function cscanView(app, ctx, redraw) {
-  if (!ctx.a) return h('div', { class: 'muted' }, ctx.why || '정상 · 불량을 3D로 함께 계산하면 스캔 영상이 나옵니다 (3D 결과의 위치별 신호 기록이 필요).');
-  const key = [ctx.a, ctx.b, ctx.spot, ctx.gate?.[0], ctx.gate?.[1]].join('|');
+function cscanView(app, ctx, redraw, mode = 'scan') {
+  if (!ctx.a) return h('div', { class: 'muted' }, ctx.why || '정상 · 불량을 3D로 함께 계산하면 나옵니다.');
+  const spot = mode === 'tof' ? -1 : ctx.spot;
+  const key = [ctx.a, ctx.b, spot, ctx.gate?.[0], ctx.gate?.[1]].join('|');
   app._cscan ??= {};
   const C = app._cscan[key];
   if (!C) {
     app._cscan[key] = { loading: true };
-    const qs = new URLSearchParams({ a: ctx.a, ...(ctx.b ? { b: ctx.b } : {}), spot: ctx.spot || 0, ...(ctx.gate ? { t0: ctx.gate[0], t1: ctx.gate[1] } : {}) });
-    getJSON('/api/cscan?' + qs).then(d => { app._cscan[key] = { ...d, A: f32(d.A), B: d.B ? f32(d.B) : null, D: d.D ? f32(d.D) : null }; redraw(); })
+    const qs = new URLSearchParams({ a: ctx.a, ...(ctx.b ? { b: ctx.b } : {}), spot: spot || 0, ...(ctx.gate ? { t0: ctx.gate[0], t1: ctx.gate[1] } : {}) });
+    const dec = x => (x ? f32(x) : null);
+    getJSON('/api/cscan?' + qs).then(d => { app._cscan[key] = { ...d, A: dec(d.A), B: dec(d.B), D: dec(d.D), TA: dec(d.TA), TB: dec(d.TB), TD: dec(d.TD) }; redraw(); })
       .catch(e => { app._cscan[key] = { error: e.message }; redraw(); });
   }
-  if (!C || C.loading) return h('div', { class: 'muted' }, '스캔 영상 계산 중…');
-  if (C.error) return h('div', { class: 'note err' }, '스캔 영상을 만들지 못했습니다 (보관하지 않은 이전 결과는 지워졌을 수 있음 — 3D를 다시 계산하세요): ' + C.error);
-  const [ny, nx] = C.shape;
+  if (!C || C.loading) return h('div', { class: 'muted' }, '계산 중…');
+  if (C.error) return h('div', { class: 'note err' }, '만들지 못했습니다 (오래된 결과는 지워졌을 수 있음 — 3D를 다시 계산하세요): ' + C.error);
+  if (mode === 'tof' && !C.TA) return h('div', { class: 'note' }, '메아리 지도는 서버를 다시 켜야 나옵니다 (PHONON.bat).');
+  const [ny, nx] = C.shape, t = ctx.tile || 1, W = 240;
   let mx = 0; for (const v of C.A) mx = Math.max(mx, v); if (C.B) for (const v of C.B) mx = Math.max(mx, v);
   let dmx = 0; if (C.D) for (const v of C.D) dmx = Math.max(dmx, v);
-  const t = ctx.tile || 1;
+  const strength = h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start' },
+    panel('정상', C.A, ny, nx, C.hx, C.hy, 'heat', [0, mx || 1], t, null, W),
+    C.B ? panel('불량', C.B, ny, nx, C.hx, C.hy, 'heat', [0, mx || 1], t, null, W) : null,
+    C.D ? panel(`불량 − 정상 (최대 ${C.Dmax.toPrecision(3)} %)`, C.D, ny, nx, C.hx, C.hy, 'heat', [0, dmx || 1], t, t === 1 ? C.Dat : null, W) : null);
+  const sBars = h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' }, colorbar('heat', 0, mx || 1, '세기 (%)'), C.D ? colorbar('heat', 0, dmx || 1, '불량 − 정상 (%)') : null);
+  const gateTxt = `${C.gate[0].toFixed(0)}–${C.gate[1].toFixed(0)} ps`;
+  const csv = C.D ? dlButton('CSV', '자리별 불량 − 정상 (%)', () => download(`${fileBase(app)}_${mode === 'tof' ? '메아리지도' : '스캔영상'}_차이.csv`,
+    csvMatrix('y (nm) \\ x (nm)', Array.from({ length: nx }, (_, i) => (i + 0.5) * C.hx), Array.from({ length: ny }, (_, j) => (j + 0.5) * C.hy), (j, i) => C.D[j * nx + i]))) : null;
+  if (mode !== 'tof') return h('div', {},
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `Spot ${ctx.spot || '고른 조명'}${ctx.spot ? ' nm' : ''} · 구간 ${gateTxt} · 그 자리에 spot을 두고 잰 신호의 최대 (정상 신호 대비 %)${ctx.label ? ' · ' + ctx.label : ''}`),
+    strength, sBars, csv,
+    h('div', { class: 'small muted', style: 'margin-top:4px', title: '3D(고른 조명)에서 기록한 자리별 신호에 가우시안 spot(발생 × 측정)을 씌워 계산합니다 (spot이 구조보다 넓을 때 정확). 계산 영역이 반복되므로 셀이 spot보다 좁으면 이웃의 같은 불량도 함께 잡힙니다. 늦은 구간에서는 산란파가 옆으로 퍼져 흐려집니다.' }, 'spot이 셀보다 넓으면 영상이 평평해집니다. 위치는 첫 메아리 구간에서 가장 잘 보입니다. ⓘ'));
+  // echo map: each position's own signal (no spot) - when its echo peak arrives in the gate, and how strong it is
+  const tr = [C.gate[0], C.gate[1]];
   return h('div', {},
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `Spot size ${ctx.spot || '고른 조명'}${ctx.spot ? ' nm' : ''} · 판정 구간 ${C.gate[0].toFixed(0)}–${C.gate[1].toFixed(0)} ps (음파 성분, 20 ps 이동 평균 뺌) · 값 = 그 자리에 점을 두고 잰 신호의 구간 최대, 정상 고른 조명 신호 최대 대비 %${ctx.label ? ' · ' + ctx.label : ''}`),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `자리마다 그 아래 신호의 메아리 · 구간 ${gateTxt}${ctx.label ? ' · ' + ctx.label : ''}`),
+    h('div', { class: 'small', style: 'font-weight:600' }, '도착 시각 (구간 안 가장 큰 봉우리)'),
     h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start' },
-      panel('정상', C.A, ny, nx, C.hx, C.hy, 'heat', [0, mx || 1], t, null, 260),
-      C.B ? panel('불량', C.B, ny, nx, C.hx, C.hy, 'heat', [0, mx || 1], t, null, 260) : null,
-      C.D ? panel(`불량 − 정상 (최대 ${C.Dmax.toPrecision(3)} %)`, C.D, ny, nx, C.hx, C.hy, 'heat', [0, dmx || 1], t, t === 1 ? C.Dat : null, 260) : null),
-    h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' }, colorbar('heat', 0, mx || 1, '신호 (%)'), C.D ? colorbar('heat', 0, dmx || 1, '불량 − 정상 (%)') : null),
-    h('div', { class: 'small muted', style: 'margin-top:4px' }, '해석 팁: 점이 계산 셀(슈퍼셀)보다 넓으면 이웃 셀의 같은 불량까지 함께 잡혀 영상이 평평해집니다 — 불량 위치는 점이 좁거나 슈퍼셀이 클 때 보입니다. 늦은 시간 구간에서는 불량 산란파가 옆으로 퍼져 위치가 흐려지므로, 첫 메아리 구간이 위치를 가장 잘 보여 줍니다.'),
-    C.D ? dlButton('CSV: 불량 − 정상 영상', '자리별 불량 − 정상 신호 (%)', () => download(`${fileBase(app)}_스캔영상_차이.csv`,
-      csvMatrix('y (nm) \\ x (nm)', Array.from({ length: nx }, (_, i) => (i + 0.5) * C.hx), Array.from({ length: ny }, (_, j) => (j + 0.5) * C.hy), (j, i) => C.D[j * nx + i]))) : null,
-    h('div', { class: 'small muted', style: 'margin-top:6px' }, '계산 방식: 3D(고른 조명)에서 기록한 위치별 신호에 가우시안 점(발생 × 측정)을 씌워, 점을 옮겨 가며 잰 신호를 구합니다 (1차 근사: 점이 구조보다 넓을 때 정확). 계산 영역이 주기적이므로 셀 / 슈퍼셀이 점보다 좁으면 이웃의 같은 불량도 함께 보입니다.'));
+      panel('정상', C.TA, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W),
+      C.TB ? panel('불량', C.TB, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W) : null,
+      C.TD ? panel('불량 − 정상 신호가 큰 시각', C.TD, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W) : null),
+    colorbar('seq', tr[0], tr[1], '도착 시각 (ps)'),
+    h('div', { class: 'small', style: 'font-weight:600;margin-top:10px' }, '세기 (구간 최대)'),
+    strength, sBars, csv,
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, '불량 자리는 도착 시각이 다르거나(더 얕은 반사면 → 빨리 옴) 세기가 다르게 나옵니다. 구간을 메아리 하나에 맞추면 또렷합니다.'));
 }
 
 export function topView(app, src, csctx, redraw) {
   const u = (app.ui.top ??= {});
-  if (!csctx) return topMaps(app, src, redraw, ['u']);          // stage 3: surface motion only (the scan image is stage 4)
+  if (!csctx) return topMaps(app, src, redraw, ['u']);          // stage 3: surface motion only
   if (u.cg0 != null || u.cg1 != null) csctx = { ...csctx, gate: [u.cg0 ?? 0, u.cg1 ?? 1e9] };
   u.part ??= 'maps';
+  const gateIn = [
+    h('span', { class: 'small', title: '이 시간 구간 안에서 봅니다. 비우면 판정 구간. 메아리 하나에 맞추면 또렷합니다' }, '시간 구간 (ps)'),
+    h('input', { type: 'number', step: 10, min: 0, value: u.cg0 ?? '', placeholder: csctx.gate ? csctx.gate[0].toFixed(0) : '처음', style: 'width:70px', onchange: e => { u.cg0 = e.target.value === '' ? null : +e.target.value; redraw(); } }),
+    h('span', { class: 'small' }, '–'),
+    h('input', { type: 'number', step: 10, min: 0, value: u.cg1 ?? '', placeholder: csctx.gate ? csctx.gate[1].toFixed(0) : '끝', style: 'width:70px', onchange: e => { u.cg1 = e.target.value === '' ? null : +e.target.value; redraw(); } }),
+    csctx.tileable ? h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center' },
+      h('input', { type: 'checkbox', checked: (u.ctile ?? 3) > 1, onchange: e => { u.ctile = e.target.checked ? 3 : 1; redraw(); } }), '3 × 3') : null];
   return h('div', {},
-    h('div', { class: 'seg', style: 'margin-bottom:8px' }, ...[['maps', '표면 움직임 (탑면)'], ['cscan', '스캔 영상']].map(([k, l]) =>
+    h('div', { class: 'seg', style: 'margin-bottom:8px' }, ...[['maps', '표면 움직임'], ['tof', '메아리 지도'], ['cscan', '스캔 영상 (spot)']].map(([k, l]) =>
       h('button', { class: u.part === k ? 'on' : '', onclick: () => { u.part = k; redraw(); } }, l))),
-    u.part === 'maps' ? h('div', {}, topMaps(app, src, redraw, ['u']),
-      h('div', { class: 'small muted', style: 'margin-top:6px' }, '위에서 본 빛 흡수 · 측정 감도 · 반사율은 "빛 흡수 · 측정 감도" 탭, 윗면 온도는 "열" 탭에 있습니다.')) : h('div', {},
-      h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
-        h('span', { class: 'small', title: '이 영상에서만 바꿔 보는 값. 기본은 4단계 Spot size' }, 'Spot size (nm)'),
-        h('input', { type: 'number', step: 100, min: 0, value: csctx.spot, style: 'width:90px', onchange: e => { u.cspot = Math.max(0, +e.target.value || 0); redraw(); } }),
-        u.cspot != null ? h('button', { class: 'ghost small', title: '4단계 Spot size 값으로 되돌립니다', onclick: () => { delete u.cspot; redraw(); } }, `4단계 값 ${calcOf(app.P).spotD} nm로`) : h('span', { class: 'small muted' }, '(4단계 값)'),
-        h('span', { class: 'small', title: '이 시간 구간의 신호 최대로 영상을 만듭니다. 비우면 판정 구간(4단계 판정 기준). 불량 콘택 하나의 위치가 잘 보이려면 첫 메아리 구간을 고르세요 — 늦은 시간에는 산란파가 옆으로 퍼져 위치가 흐려집니다' }, '시간 구간 (ps)'),
-        h('input', { type: 'number', step: 10, min: 0, value: u.cg0 ?? '', placeholder: csctx.gate ? csctx.gate[0].toFixed(0) : '처음', style: 'width:70px', onchange: e => { u.cg0 = e.target.value === '' ? null : +e.target.value; redraw(); } }),
-        h('span', { class: 'small' }, '–'),
-        h('input', { type: 'number', step: 10, min: 0, value: u.cg1 ?? '', placeholder: csctx.gate ? csctx.gate[1].toFixed(0) : '끝', style: 'width:70px', onchange: e => { u.cg1 = e.target.value === '' ? null : +e.target.value; redraw(); } }),
-        csctx.tileable ? h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center' },
-          h('input', { type: 'checkbox', checked: (u.ctile ?? 3) > 1, onchange: e => { u.ctile = e.target.checked ? 3 : 1; redraw(); } }), '3 × 3으로 이어 보기') : null),
-      cscanView(app, csctx, redraw)));
+    u.part === 'maps' ? topMaps(app, src, redraw, ['u'])
+      : u.part === 'tof' ? h('div', {}, h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px' }, ...gateIn), cscanView(app, csctx, redraw, 'tof'))
+      : h('div', {},
+        h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
+          h('span', { class: 'small', title: '이 영상에서만 바꿔 보는 값. 기본은 4단계 Spot size' }, 'Spot (nm)'),
+          h('input', { type: 'number', step: 100, min: 0, value: csctx.spot, style: 'width:90px', onchange: e => { u.cspot = Math.max(0, +e.target.value || 0); redraw(); } }),
+          u.cspot != null ? h('button', { class: 'ghost small', onclick: () => { delete u.cspot; redraw(); } }, `${calcOf(app.P).spotD} nm로`) : null,
+          ...gateIn),
+        cscanView(app, csctx, redraw)));
 }
 
 // spot used for the scan image: a value tried on this tab, else the stage-4 spot size

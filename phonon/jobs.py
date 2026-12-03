@@ -174,6 +174,11 @@ def _add_rmap(F, g, opt, probe_wl):
 
 def worker(req, q):
     try:
+        try:                                    # optical layer grouping for this job's process (optics_rcwa.GROUP_TOL)
+            from . import optics_rcwa as _O
+            _O.GROUP_TOL, _O.GROUP_SKIP_NM = _O.GROUP_PRESETS.get((req.get('settings') or {}).get('optGroup') or 0, (0.0, 0.0))
+        except Exception:
+            pass
         if req.get('kind') == 'pair':
             return worker_pair(req, q)
         if req.get('kind') == 'super':
@@ -489,7 +494,9 @@ def cscan(root, a, b=None, spot=2000.0, t0=None, t1=None):
     S(p, t) = sum_r K(r - p) d(r, t), K = Ip Iq / <Iq> (Gaussian pump and probe of 1/e^2 diameter `spot`, peak fluence
     at the spot centre, probe normalised), periodic cell; then max |S| over the time gate [t0, t1] (normal 'A', defect
     'B') and max |S_B - S_A| ('D'), in % of the uniform-illumination reference peak (acoustic part, whole record).
-    Valid to first order (the pump at r excites the response at r), i.e. for spots wider than the features."""
+    Valid to first order (the pump at r excites the response at r), i.e. for spots wider than the features.
+    spot < 0: no spot, each position's own column signal (x N, so a uniform structure reads like the whole cell).
+    Also the echo maps: the time of that maximum at each position (TA, TB, TD, ps) - an arrival-time (TOF) image."""
     def load(n):
         base = _find(root, n)
         C = np.load(base + '.cols.npy').astype(np.float64)
@@ -508,7 +515,9 @@ def cscan(root, a, b=None, spot=2000.0, t0=None, t1=None):
     x = np.minimum(x, nx * m['hx'] - x)
     y = np.minimum(y, ny * m['hy'] - y)
     r2 = y[:, None] ** 2 + x[None, :] ** 2
-    if spot and spot > 0:
+    if spot is not None and spot < 0:
+        K = np.zeros((ny, nx)); K[0, 0] = nx * ny
+    elif spot and spot > 0:
         w = spot / 2.0
         Iq = np.exp(-2 * r2 / w ** 2)
         K = np.exp(-4 * r2 / w ** 2) / Iq.mean()
@@ -522,12 +531,14 @@ def cscan(root, a, b=None, spot=2000.0, t0=None, t1=None):
         sel = np.ones(len(T), bool)
     scan = lambda C: np.real(np.fft.ifft2(np.fft.fft2(C[sel], axes=(1, 2)) * FK[None], axes=(1, 2)))
     SA = scan(hA)
-    out = {'shape': [ny, nx], 'hx': m['hx'], 'hy': m['hy'], 'gate': [float(T[sel][0]), float(T[sel][-1])], 'pk': pk,
-           'A': b64f(np.abs(SA).max(axis=0) / pk * 100)}
+    Ts = T[sel]
+    tof = lambda S_: b64f(Ts[np.argmax(np.abs(S_), axis=0)])
+    out = {'shape': [ny, nx], 'hx': m['hx'], 'hy': m['hy'], 'gate': [float(Ts[0]), float(Ts[-1])], 'pk': pk,
+           'A': b64f(np.abs(SA).max(axis=0) / pk * 100), 'TA': tof(SA)}
     if hB is not None:
         SB = scan(hB)
         D = np.abs(SB - SA).max(axis=0) / pk * 100
-        out.update(B=b64f(np.abs(SB).max(axis=0) / pk * 100), D=b64f(D), Dmax=float(D.max()),
+        out.update(B=b64f(np.abs(SB).max(axis=0) / pk * 100), D=b64f(D), Dmax=float(D.max()), TB=tof(SB), TD=tof(SB - SA),
                    Dat=[int(v) for v in np.unravel_index(int(np.argmax(D)), D.shape)])
     return out
 
