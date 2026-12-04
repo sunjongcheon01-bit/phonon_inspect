@@ -323,8 +323,9 @@ class Sim:
 
     def _step_nb(self):
         dt, ix, iy, iz = self.dt, 1.0 / self.dx, 1.0 / self.dy, 1.0 / self.dz
+        mx, my = getattr(self, 'mirror', (False, False))
         KN.velocity(self.vx, self.vy, self.vz, self.uz, self.sxx, self.syy, self.szz, self.sxy, self.sxz, self.syz,
-                    self.bx, self.by, self.bz, self.damp1, dt, ix, iy, iz)
+                    self.bx, self.by, self.bz, self.damp1, dt, ix, iy, iz, mx, my)
         if self.visc:
             e = self.el
             extra = (e['sxx'], e['syy'], e['szz'], e['sxy'], e['sxz'], e['syz'], self.tau, self.txy, self.txz, self.tyz)
@@ -332,13 +333,15 @@ class Sim:
             s = self.sxx
             extra = (s, s, s, s, s, s, s, s, s, s)
         KN.stress(self.vx, self.vy, self.vz, self.sxx, self.syy, self.szz, self.sxy, self.sxz, self.syz, self.lam,
-                  self.l2m, self.mxy, self.mxz, self.myz, self.damp1, dt, ix, iy, iz, self.visc, *extra)
+                  self.l2m, self.mxy, self.mxz, self.myz, self.damp1, dt, ix, iy, iz, self.visc, *extra, mx, my)
         KN.damp_lateral(self.vx, self.vy, self.damp1, self.nz - self.nsp)
         self.t += dt
 
     def step(self):
         if self._nb:
             return self._step_nb()
+        if any(getattr(self, 'mirror', (False, False))):
+            raise RuntimeError('mirror planes need the compiled kernels (numba)')
         dt, dx, dy, dz = self.dt, self.dx, self.dy, self.dz
         P, Mn, Zp, Zm = self._dxp, self._dxm, self._dzp, self._dzm
         lat = self.nx > 1 or self.ny > 1

@@ -27,7 +27,7 @@ sys.path.insert(0, ROOT)
 from phonon.paths import optic_repo  # noqa: E402
 OPTIC = optic_repo()
 VERSION = 4
-STORE = os.path.join(ROOT, 'out', 'frames')
+STORE = os.path.join(os.environ.get('PHONON_OUT') or os.path.join(ROOT, 'out'), 'frames')   # PHONON_OUT: the stand-alone program's folder
 JOBS = None
 
 from phonon import materials as M  # noqa: E402

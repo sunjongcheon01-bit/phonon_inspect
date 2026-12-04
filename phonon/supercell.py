@@ -139,3 +139,94 @@ def grids(gA, gB, N):
     ref = Grid(tile(a, N), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} ref', info=dict(gA.info or {}))
     dfc = Grid(tile(a, N, b), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} centre defect', info=dict(gA.info or {}))
     return ref, dfc
+
+
+# ---- mirror symmetry: a symmetric supercell computed on a quarter (or half) ------------------------------------------
+# Mirror planes through the defect (centre cell) centre and, by periodicity, half a supercell away; they lie on voxel
+# faces when the unit cell has an even number of voxels in that direction. A direction qualifies when the voxel grids
+# of the normal and the defective supercell AND the optical maps (pump q, probe Wpe / Wif) are mirror-symmetric about
+# that plane; then fdtd runs on [X0, X0 + NX/2) with mirror boundaries (kernels mx / my) and the results are unfolded.
+def _mirror_ok(a, ax, X0, rtol=1e-4):
+    """a (..., NY, NX) symmetric about the face between X0 - 1 and X0 along axis ax (periodic)."""
+    r = np.roll(a, -X0, axis=ax)
+    m = np.flip(r, axis=ax)
+    if a.dtype.kind in 'iu':
+        return bool(np.array_equal(r, m))
+    scale = float(np.abs(a).max()) or 1.0
+    return bool(np.abs(r - m).max() <= rtol * scale)
+
+
+def mirror_axes(g, sgA, sgB, maps, N):
+    """Which of x, y can be halved: (mx, my) and the start indices (X0, Y0) of the kept part. g: the unit grid."""
+    c = N // 2
+    nx, ny = g.ids.shape[2], g.ids.shape[1]
+    NX, NY = N * nx, N * ny
+    X0, Y0 = c * nx + nx // 2, c * ny + ny // 2
+    pump, probe = maps
+    def ok(ax, X0, n):
+        if n % 2 or N * n < 4:
+            return False
+        arrs = [sgA.ids, sgB.ids, pump['q'], np.real(probe['Wpe']), np.imag(probe['Wpe']), np.real(probe['Wif']), np.imag(probe['Wif'])]
+        return all(_mirror_ok(np.asarray(x), ax, X0) for x in arrs)
+    return (ok(2, X0, nx), ok(1, Y0, ny)), (X0, Y0), (NX, NY)
+
+
+def crop(a, mx, my, X0, Y0, NX, NY):
+    """The kept part of a (..., NY, NX) array: [Y0, Y0 + NY/2) x [X0, X0 + NX/2) (rolled, periodic)."""
+    if mx:
+        a = np.roll(a, -X0, axis=-1)[..., : NX // 2]
+    if my:
+        a = np.roll(a, -Y0, axis=-2)[..., : NY // 2, :]
+    return np.ascontiguousarray(a)
+
+
+def unfold(a, mx, my, X0, Y0):
+    """Inverse of crop for a field that is even about the planes: mirror the kept part back to the full supercell."""
+    if mx:
+        a = np.roll(np.concatenate([a, np.flip(a, axis=-1)], axis=-1), X0, axis=-1)
+    if my:
+        a = np.roll(np.concatenate([a, np.flip(a, axis=-2)], axis=-2), Y0, axis=-2)
+    return a
+
+
+def crop_maps(maps, mx, my, X0, Y0, NX, NY):
+    """Supercell optical maps (pump, probe) cut to the kept part (the 3D arrays the FDTD reads; the display sections
+    and summaries stay those of the full supercell)."""
+    def one(m):
+        d = dict(m)
+        for k in ('q', 'Wpe', 'Wif', 'Ip', 'Iq'):
+            if isinstance(d.get(k), np.ndarray):
+                d[k] = crop(d[k], mx, my, X0, Y0, NX, NY)
+        d['nx'], d['ny'] = (NX // 2 if mx else NX), (NY // 2 if my else NY)
+        return d
+    p = one(maps[0])
+    return p, (p if maps[1] is maps[0] else one(maps[1]))
+
+
+class Mirrored:
+    """A quarter / half supercell simulation seen as the full supercell (fields mirrored back; the column signal per
+    position is the same, so it is unfolded as is)."""
+
+    def __init__(self, sim, mx, my, X0, Y0):
+        self.sim, self.m = sim, (mx, my, X0, Y0)
+        self.nx = sim.nx * (2 if mx else 1)
+        self.ny = sim.ny * (2 if my else 1)
+        self.nz = sim.nz
+        self.dx, self.dy, self.dz, self.k_surf = sim.dx, sim.dy, sim.dz, sim.k_surf
+
+    def _u(self, a):
+        return unfold(a, *self.m)
+
+    @property
+    def uz(self):
+        return self._u(self.sim.uz)
+
+    def strain(self):
+        return self._u(self.sim.strain())
+
+    def split_strain(self):
+        return tuple(self._u(a) for a in self.sim.split_strain())
+
+    def column_signal(self):
+        c = self.sim.column_signal()
+        return None if c is None else self._u(c)

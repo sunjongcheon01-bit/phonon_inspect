@@ -3,6 +3,9 @@
 They do exactly what Sim.step / Sim._record do with numpy (same stencils, same order: velocities, damping of v_z,
 displacement, stresses from the new velocities, damping of v_x / v_y afterwards), but in one pass per field without
 temporary arrays, and in parallel over depth rows. x and y are periodic, z ends: Zm(f)[0] = f[0], Zp(f)[-1] = -f[-1].
+mx / my: mirror (symmetry) planes instead of periodicity in x / y, at both ends of the domain, on the cell faces
+where v_x (v_y) lives: there v_x = sigma_xy = sigma_xz = 0 (v_y = sigma_xy = sigma_yz = 0), i.e. the field is the
+mirror image across the plane - a symmetric supercell computed on a quarter (half) of it, exactly.
 Used when numba is installed (pip install numba) and PHONON_NUMBA is not '0'; otherwise fdtd.py stays on numpy.
 """
 import os
@@ -19,7 +22,7 @@ except ImportError:          # pragma: no cover
 
 if AVAILABLE:
     @njit(parallel=True, fastmath=True, cache=True)
-    def velocity(vx, vy, vz, uz, sxx, syy, szz, sxy, sxz, syz, bx, by, bz, damp, dt, idx, idy, idz):
+    def velocity(vx, vy, vz, uz, sxx, syy, szz, sxy, sxz, syz, bx, by, bz, damp, dt, idx, idy, idz, mx=False, my=False):
         nz, ny, nx = vz.shape
         for k in prange(nz):
             km = k - 1
@@ -34,18 +37,29 @@ if AVAILABLE:
                     zxz = sxz[k, j, i] - (sxz[km, j, i] if k > 0 else 0.0)
                     zyz = syz[k, j, i] - (syz[km, j, i] if k > 0 else 0.0)
                     zzz = (szz[kp, j, i] if k < nz - 1 else 0.0) - szz[k, j, i]
-                    vx[k, j, i] += dt * bx[k, j, i] * ((sxx[k, j, ip] - sxx[k, j, i]) * idx
-                                                       + (sxy[k, j, i] - sxy[k, jm, i]) * idy + zxz * idz)
-                    vy[k, j, i] += dt * by[k, j, i] * ((sxy[k, j, i] - sxy[k, j, im]) * idx
-                                                       + (syy[k, jp, i] - syy[k, j, i]) * idy + zyz * idz)
-                    v = (vz[k, j, i] + dt * bz[k, j, i] * ((sxz[k, j, i] - sxz[k, j, im]) * idx
-                                                            + (syz[k, j, i] - syz[k, jm, i]) * idy + zzz * idz)) * dk
+                    # mirror planes: the odd fields on the plane below index 0 are zero
+                    sxy_im = 0.0 if (mx and i == 0) else sxy[k, j, im]
+                    sxz_im = 0.0 if (mx and i == 0) else sxz[k, j, im]
+                    sxy_jm = 0.0 if (my and j == 0) else sxy[k, jm, i]
+                    syz_jm = 0.0 if (my and j == 0) else syz[k, jm, i]
+                    if mx and i == nx - 1:
+                        vx[k, j, i] = 0.0
+                    else:
+                        vx[k, j, i] += dt * bx[k, j, i] * ((sxx[k, j, ip] - sxx[k, j, i]) * idx
+                                                           + (sxy[k, j, i] - sxy_jm) * idy + zxz * idz)
+                    if my and j == ny - 1:
+                        vy[k, j, i] = 0.0
+                    else:
+                        vy[k, j, i] += dt * by[k, j, i] * ((sxy[k, j, i] - sxy_im) * idx
+                                                           + (syy[k, jp, i] - syy[k, j, i]) * idy + zyz * idz)
+                    v = (vz[k, j, i] + dt * bz[k, j, i] * ((sxz[k, j, i] - sxz_im) * idx
+                                                            + (syz[k, j, i] - syz_jm) * idy + zzz * idz)) * dk
                     vz[k, j, i] = v
                     uz[k, j, i] += dt * v
 
     @njit(parallel=True, fastmath=True, cache=True)
     def stress(vx, vy, vz, sxx, syy, szz, sxy, sxz, syz, lam, l2m, mxy, mxz, myz, damp, dt, idx, idy, idz,
-               visc, exx_, eyy_, ezz_, exy_, exz_, eyz_, tau, txy, txz, tyz):
+               visc, exx_, eyy_, ezz_, exy_, exz_, eyz_, tau, txy, txz, tyz, mx=False, my=False):
         """visc: the e*_ arrays hold the elastic stresses, tau / t** the relaxation times (else they are dummies)."""
         nz, ny, nx = vz.shape
         for k in prange(nz):
@@ -57,8 +71,8 @@ if AVAILABLE:
                 for i in range(nx):
                     im = i - 1 if i > 0 else nx - 1
                     ip = i + 1 if i < nx - 1 else 0
-                    exx = (vx[k, j, i] - vx[k, j, im]) * idx
-                    eyy = (vy[k, j, i] - vy[k, jm, i]) * idy
+                    exx = (vx[k, j, i] - (0.0 if (mx and i == 0) else vx[k, j, im])) * idx
+                    eyy = (vy[k, j, i] - (0.0 if (my and j == 0) else vy[k, jm, i])) * idy
                     ezz = (vz[k, j, i] - (vz[k - 1, j, i] if k > 0 else 0.0)) * idz
                     la = lam[k, j, i]
                     mm = l2m[k, j, i] - la
@@ -71,6 +85,15 @@ if AVAILABLE:
                     zvy = (vy[kp, j, i] if k < nz - 1 else 0.0) - vy[k, j, i]
                     rxz = mxz[k, j, i] * (zvx * idz + (vz[k, j, ip] - vz[k, j, i]) * idx)
                     ryz = myz[k, j, i] * (zvy * idz + (vz[k, jp, i] - vz[k, j, i]) * idy)
+                    # on a mirror plane (last index) the odd stresses stay zero
+                    zx = mx and i == nx - 1
+                    zy = my and j == ny - 1
+                    if zx or zy:
+                        rxy = 0.0
+                    if zx:
+                        rxz = 0.0
+                    if zy:
+                        ryz = 0.0
                     if visc:
                         t = tau[k, j, i]
                         e = exx_[k, j, i] + dt * rxx; exx_[k, j, i] = e; sxx[k, j, i] = e + t * rxx

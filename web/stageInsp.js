@@ -41,13 +41,35 @@ const cellArea = app => { const g = app.cell?.ref; return g ? g.nx * g.hx * g.ny
 const share = (d, A, r = 0) => Math.min(1, 16 * A / (Math.PI * d * d)) * Math.exp(-16 * r * r / (d * d));
 const superKey = (app, S) => hashOf([resultKey(app, 'def'), S.tiles, S.direct ? [S.spot, S.offX, S.offY] : null, S.superEnd || 0, !!S.cut]);
 
+// Mirror symmetry the server can use (supercell.mirror_axes): the unit cells (normal and defective) mirror-symmetric
+// about their centre with an even voxel count in that direction, and the spot (when put on the supercell) on the
+// defect. The server also checks the optical maps and falls back to the full supercell when they are not symmetric.
+function symAxes(app, S) {
+  const A = app.cell?.ref, B = app.cell?.def;
+  if (!A || !B || !app.server?.caps?.includes('numba')) return [false, false];
+  const sym = (g, ax) => {
+    const { nx, ny, nz, ids } = g, n = ax === 'x' ? nx : ny;
+    if (n % 2) return false;
+    for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const i2 = ax === 'x' ? nx - 1 - i : i, j2 = ax === 'x' ? j : ny - 1 - j;
+      if (ids[(k * ny + j) * nx + i] !== ids[(k * ny + j2) * nx + i2]) return false;
+    }
+    return true;
+  };
+  const key = `${app.cellKey}|${!!B}`;
+  if (app._sym?.key !== key) app._sym = { key, x: sym(A, 'x') && sym(B, 'x'), y: sym(A, 'y') && sym(B, 'y') };
+  const off = S.direct && (S.offX || S.offY);
+  return [app._sym.x && !(S.direct && S.offX), app._sym.y && !(S.direct && S.offY)].map(v => v && !off);
+}
 function cost(app, S) {
   const e = estimates(app);
   if (!e) return null;
-  // uniform illumination: the reference is the unit cell (1 + N^2 cells instead of 2 N^2); a shorter time scales the steps
+  // uniform illumination: the reference is the unit cell (1 + N^2 cells instead of 2 N^2); a shorter time scales the
+  // steps; mirror symmetry computes the supercell(s) on 1/2 or 1/4
   const n2 = S.tiles * S.tiles, sp = speed(app), C = calcOf(app.P), fT = S.superEnd > 0 ? S.superEnd / C.tEnd : 1;
-  const k = S.direct ? 2 * n2 : n2 + 1;
-  return { t: e.cells * k * e.steps * fT * sp.cs * (sp.pair / 2) + e.tOpt + 10, mem: e.cells * k * 170, cells: e.cells * n2 };
+  const [sx, sy] = symAxes(app, S), f = (sx ? 0.5 : 1) * (sy ? 0.5 : 1);
+  const k = S.direct ? 2 * n2 * f : n2 * f + 1;
+  return { t: e.cells * k * e.steps * fT * sp.cs * (sp.pair / 2) + e.tOpt + 10, mem: e.cells * k * 170, cells: e.cells * n2, sym: [sx, sy] };
 }
 
 // tiled voxel grid (for the structure overlay of the animation): centre cell from `def`
@@ -188,7 +210,7 @@ function renderLeft(app) {
     const S = singleOf(app.P), c = cost(app, S), A = cellArea(app), L = A ? Math.sqrt(A) * S.tiles : null, e = estimates(app);
     btn.textContent = `슈퍼셀 ${S.tiles} × ${S.tiles} 3D 계산 (정상 + 가운데 불량)${c ? ` — 약 ${dur(c.t)}` : ''}`;
     sweepBtn.textContent = `불량 스윕 실행 (${parseVals(defOf(app.P).sweepVals).length}개 × 약 ${dur(e?.t1 || 5)})`;
-    costEl.replaceChildren(c ? `${(c.cells / 1e6).toFixed(1)}백만 칸 × 2 구조 · 메모리 약 ${bytes(c.mem)}` : '',
+    costEl.replaceChildren(c ? `${(c.cells / 1e6).toFixed(1)}백만 칸 × 2 구조 · 메모리 약 ${bytes(c.mem)}${c.sym[0] || c.sym[1] ? ` · 대칭이라 ${c.sym[0] && c.sym[1] ? '1/4' : '1/2'}만 계산 (결과는 전체와 같음)` : ''}` : '',
       S.direct && L && L < 1.5 * S.spot ? h('div', { class: 'note', style: 'margin-top:4px' }, `슈퍼셀 폭 약 ${L.toFixed(0)} nm가 spot size(${S.spot} nm)의 1.5배보다 작아, spot이 이웃 슈퍼셀과 겹칩니다 — 결과는 "spot과 불량이 ${L.toFixed(0)} nm마다 반복"인 경우입니다. N을 키우거나 "균일 조명"을 쓰세요.`) : '');
     app.renderFlow();
   };

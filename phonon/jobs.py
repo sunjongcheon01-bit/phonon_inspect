@@ -132,6 +132,7 @@ def _structure(F, g, cond, q, w0, w1, label, ox=None, maps3d=False):
     if ox['spot'] or maps3d:
         # 3D maps (Gaussian pump / probe on the cell when a spot is set: periodic, the spot repeats every cell)
         from . import supercell as S
+        from .structure import Grid
         from .optics_local import summarize
         maps = S.unit_maps(g, pump, probe, nharm, prog, ox['local'])
         if ox['spot']:
@@ -363,6 +364,7 @@ def worker_super(req, q):
     try:
         from . import fdtd as F
         from . import supercell as S
+        from .structure import Grid
         apply_materials(req.get('mats'))
         gA, gB = grid_from_vox(req['vox']), grid_from_vox(req['vox2'])
         st = req.get('settings') or {}
@@ -387,36 +389,58 @@ def worker_super(req, q):
         unitRef = not spot and not st.get('refFull')
         sgA, sgB = S.grids(gA, gB, N)
         oB = S.super_maps(mA, mB, N, gA, spot, off)
+        oA = mA if unitRef else S.super_maps(mA, None, N, gA, spot, off)
+        # mirror symmetry (phonon/supercell.py): when the supercells and their optical maps are mirror-symmetric about
+        # planes through the defect, compute a quarter (half) with mirror boundaries and unfold the results - exact
+        mx = my = False
+        from . import kernels as KN
+        if st.get('sym', True) and KN.AVAILABLE:
+            (mx, my), (X0, Y0), (NX, NY) = S.mirror_axes(gA, sgA, sgB, oB, N)
+            if not unitRef:
+                (ax_, ay_), _, _ = S.mirror_axes(gA, sgA, sgA, oA, N)
+                mx, my = mx and ax_, my and ay_
+        def mk(g, maps, mirror):
+            if not any(mirror):
+                return F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', optmaps=maps, atten=atten, fluence=flu), None
+            gq = Grid(S.crop(g.ids, mx, my, X0, Y0, NX, NY), g.mats, g.hx, g.hy, g.hz, name=g.name, info=dict(g.info or {}))
+            sq = F.Sim(gq, wl=pump, probe_wl=probe, optics='rcwa', optmaps=S.crop_maps(maps, mx, my, X0, Y0, NX, NY), atten=atten, fluence=flu)
+            sq.mirror = (mx, my)
+            return sq, S.Mirrored(sq, mx, my, X0, Y0)
         if unitRef:
-            simA = F.Sim(gA, wl=pump, probe_wl=probe, optics='rcwa', optmaps=mA, atten=atten, fluence=flu)
-            oA = mA
+            simA, mviewA = F.Sim(gA, wl=pump, probe_wl=probe, optics='rcwa', optmaps=mA, atten=atten, fluence=flu), None
         else:
-            oA = S.super_maps(mA, None, N, gA, spot, off)
-            simA = F.Sim(sgA, wl=pump, probe_wl=probe, optics='rcwa', optmaps=oA, atten=atten, fluence=flu)
-        simB = F.Sim(sgB, wl=pump, probe_wl=probe, optics='rcwa', optmaps=oB, atten=atten, fluence=flu)
+            simA, mviewA = mk(sgA, oA, (mx, my))
+        simB, viewB = mk(sgB, oB, (mx, my))
+        viewB = viewB or simB
+        mult = (2 if mx else 1) * (2 if my else 1)                    # signal of the kept part x mult = whole supercell
         sims = [simA, simB]
         if cut and vmax_full:            # keep the uncut grid's time step (the cut may remove the fastest material)
             for s_ in sims:
                 s_.dt = min(s_.dt, s_.dt * s_.vmax / vmax_full)
-        viewA = S.Tiled(simA, N) if unitRef else simA                # what the stores / records of the reference see
+        viewA = S.Tiled(simA, N) if unitRef else (mviewA or simA)     # what the stores / records of the reference see
         out = {}
         for s, tag, o in zip(sims, 'AB', (oA, oB)):
             p = pack_optics(o, s.k_surf)
             p.update(fluence=flu, dTpeak=s.dTpeak, dTmean=s.dTmean)
             out['opt' + tag] = p
         out['info'] = {'N': N, 'spot': spot, 'off': list(off), 'L': [N * gA.ids.shape[2] * gA.hx, N * gA.ids.shape[1] * gA.hy],
-                       'cells': int(simB.nx * simB.ny * simB.nz), 'unitRef': unitRef, 'cut': cut, 'tEnd': tEnd}
+                       'cells': int(simB.nx * simB.ny * simB.nz), 'unitRef': unitRef, 'cut': cut, 'tEnd': tEnd,
+                       'sym': [bool(mx), bool(my)]}
         q.put(('partial', dict(out)))
         base = req.get('_store')
-        stores = [FrameStore(base + '_A', viewA), FrameStore(base + '_B', simB), FrameStore(base, viewA, pair_comps)] if base else None
+        stores = [FrameStore(base + '_A', viewA), FrameStore(base + '_B', viewB), FrameStore(base, viewA, pair_comps)] if base else None
 
         def snap(t, ss):
-            for st_, x in zip(stores, (viewA, simB, (viewA, simB))):
+            for st_, x in zip(stores, (viewA, viewB, (viewA, viewB))):
                 st_.add(t, x)
-        crs = [ColRec(base + '_A', viewA), ColRec(base + '_B', simB)] if base else None
+        crs = [ColRec(base + '_A', viewA), ColRec(base + '_B', viewB)] if base else None
         rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
-                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}{", 정상은 단위셀로" if unitRef else ", 정상 · 불량 함께"})')),
-                            on_rec=(lambda t, ss: (crs[0].add(t, viewA), crs[1].add(t, simB))) if crs else None)
+                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}{", 정상은 단위셀로" if unitRef else ", 정상 · 불량 함께"}{", 대칭 1/" + str(mult) if mult > 1 else ""})')),
+                            on_rec=(lambda t, ss: (crs[0].add(t, viewA), crs[1].add(t, viewB))) if crs else None)
+        if mult > 1:                                                 # the kept part carries 1 / mult of the signal
+            rs[1]['dR'] = rs[1]['dR'] * mult
+            if not unitRef:
+                rs[0]['dR'] = rs[0]['dR'] * mult
         out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
         out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
         if stores:
