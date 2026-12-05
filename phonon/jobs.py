@@ -788,10 +788,11 @@ class Jobs:
                 if not p.is_alive() and job['status'] == 'running':
                     job.update(status='error', error='계산 프로세스가 끝났습니다 (메모리 부족이거나 강제 종료)')
                 continue
-            if m[0] == 'progress':
-                job.update(progress=m[1], message=m[2])
+            if m[0] == 'progress':                     # a note (e.g. optics reused) stays on the line
+                job.update(progress=m[1], message=m[2] + (f" · {job['note']}" if job.get('note') else ''))
             elif m[0] == 'note':
-                job['message'] = m[1]
+                job['note'] = m[1]
+                job['message'] = f"{job['message']} · {m[1]}"
             elif m[0] == 'partial':
                 job['partial'] = m[1]
                 job['seq'] = job.get('seq', 0) + 1
