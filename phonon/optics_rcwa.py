@@ -157,7 +157,16 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     W, D = nx * hx, ny * hy
     st, runs = build_stack(ids_pad[n_air:], mats, W, D, hz, lam, extra_eps, ambient)
     mn = _lat.harmonics(st.a1, st.a2, int(nharm), False)
+    import time as _t
+    _t0 = _t.time()
     sol = _rcwa.solve(st, lam, 0.0, 0.0, mn, factor='nv')
+    try:                    # this PC's speed for the page's estimates: eigen-solve time per distinct layer at 121 orders
+        nd = len({l['key'] for l in st.layers if len(st.rasters.get(l['key'], {})) > 1})     # patterned layers
+        if nd >= 3 and nharm >= 25:
+            from . import cache as _Ca
+            _Ca.record_speed(rcwa=(_t.time() - _t0) / nd * (121.0 / nharm) ** 3)
+    except Exception:
+        pass
     en = sol.energy()
     r = sol.rs_rp()                                         # [out][in] (npol,)
     rp = np.array([r[0][0], r[1][1]])                       # co-polarized s->s, p->p

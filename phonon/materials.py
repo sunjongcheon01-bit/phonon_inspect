@@ -105,6 +105,38 @@ _add('c',    1900, 8700, 5030, 0.7e6,  1.95 + 0.45j,  2.10 + 0.15j,   0.50 + 0.2
      a100=5e5, cv=1.43e6, kth=1.0, dndT=1e-4 + 5e-5j)
 
 
+# Electronic (deformation-potential) generation in the semiconductors: the absorbed photons make electron-hole pairs
+# (n = absorbed energy / h nu); while they exist (ns in Si, far longer than the acoustic generation) they strain the
+# lattice through the band-gap deformation potential, a stress sigma_e = n * Deh (Deh = -B dEg/dP, eV), and only the
+# part of each photon above the gap heats the lattice at once (thermal stress from (1 - Eg / h nu) of the energy).
+# In Si the two have OPPOSITE signs (the lattice contracts where carriers are), and at 400 nm the electronic stress is
+# larger (Deh / h nu = 0.45 vs gamma (1 - Eg / h nu) / rho c = 0.30 per J/m^3). Values (rough, ~30 %):
+#   Si   Eg 1.12 eV, dEg/dP = -1.41e-11 eV/Pa (indirect gap), B = 98 GPa -> Deh = 1.4 eV; ambipolar D ~ 18 cm^2/s
+#   poly-Si as Si, D ~ 1 cm^2/s (grain boundaries); a-Si:H Eg ~ 1.7 eV, D ~ 0.01; SiGe (~25 % Ge) Eg ~ 0.95, D ~ 10
+# Carrier diffusion during the generation (~10 ps) is taken as a depth smoothing of the carrier profile within the
+# same material over L = sqrt(D * 10 ps) (Si ~130 nm, poly ~30 nm, a-Si ~3 nm, SiGe ~100 nm); not a full
+# time-dependent carrier transport.
+ELEC = {'si': (1.12, 1.4, 18.0), 'poly': (1.12, 1.4, 1.0), 'asi': (1.7, 1.4, 0.01), 'sige': (0.95, 1.4, 10.0)}
+
+
+# Hot electrons in metals: the absorbed energy first goes to the electrons, which carry it deeper than the optical
+# absorption depth before handing it to the lattice (electron-phonon coupling, ~0.5-few ps). Taken as a depth
+# smoothing of the thermal source within the metal over an effective deposition depth (nm, rough literature-based:
+# noble / weakly coupled metals spread far, strongly coupled ones little): Cu ~70 (Au-like), Al ~40, W ~15, TiN ~10.
+# The short-lived electron pressure (electronic Grueneisen) is left out (small next to the lattice stress).
+HOT_NM = {'cu': 70.0, 'al': 40.0, 'w': 15.0, 'tin': 10.0}
+
+
+def hot(m):
+    """Effective hot-electron energy-deposition depth of a metal (nm), 0 = none."""
+    return HOT_NM.get(m.key, 0.0)
+
+
+def elec(m):
+    """(Eg eV, Deh eV, D cm^2/s) of a material, or (0, 0, 0) (no carrier generation)."""
+    return ELEC.get(m.key, (0.0, 0.0, 0.0))
+
+
 def get(key):
     k = key.lower()
     if k not in _T:

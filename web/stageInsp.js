@@ -17,7 +17,7 @@ import { lineChart, SERIES } from '/optic/web/ui/plot.js';
 import { pairOf, verdict, verdictView as arrayVerdict, sweepView, metrics, grade, chip, judgeOpts } from './compareViews.js';
 import { animView } from './calcViews.js';
 import { calcOf, defOf, setDef, defectDef, hasDefect, resultKey, speed } from './settings.js';
-import { estimates, grids, precheck, matsCfg, runCalc, runSweep, runConds, judgeControls, parseVals, stopOrNote } from './stageCalc.js';
+import { estimates, grids, precheck, matsCfg, runCalc, runSweep, runConds, judgeControls, parseVals, stopOrNote, refreshSpeed } from './stageCalc.js';
 import { condView } from './condViews.js';
 import { voxFile } from './voxel.js';
 import { runJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
@@ -69,7 +69,9 @@ function cost(app, S) {
   const n2 = S.tiles * S.tiles, sp = speed(app), C = calcOf(app.P), fT = S.superEnd > 0 ? S.superEnd / C.tEnd : 1;
   const [sx, sy] = symAxes(app, S), f = (sx ? 0.5 : 1) * (sy ? 0.5 : 1);
   const k = S.direct ? 2 * n2 * f : n2 * f + 1;
-  return { t: e.cells * k * e.steps * fT * sp.cs * (sp.pair / 2) + e.tOpt + 10, mem: e.cells * k * 170, cells: e.cells * n2, sym: [sx, sy] };
+  // the unit-cell optics are reused from stage 3 when it was computed with the same settings (phonon/cache.py)
+  const optReused = !!pairOf(app)?.fresh;
+  return { t: e.cells * k * e.steps * fT * sp.cs * (sp.pair / 2) + (optReused ? 0 : e.tOpt) + 10, mem: e.cells * k * 170, cells: e.cells * n2, sym: [sx, sy], optReused };
 }
 
 // tiled voxel grid (for the structure overlay of the animation): centre cell from `def`
@@ -108,6 +110,7 @@ async function runSuper(app) {
     if (res) { put(res); app.tray.done(`슈퍼셀 ${N} × ${N} 완료 · ${dur((performance.now() - t0) / 1000)}`); }
     else app.tray.done('계산을 중지했습니다');
   } catch (e) { app.tray.error('슈퍼셀 계산 오류: ' + e.message); console.error(e); }
+  refreshSpeed(app);
   app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
 }
 
@@ -131,6 +134,7 @@ async function runSuperHeat(app) {
       app.tray.done(`슈퍼셀 열 계산 완료 · ${dur((performance.now() - t0) / 1000)}`);
     } else app.tray.done('계산을 중지했습니다');
   } catch (e) { app.tray.error('슈퍼셀 열 계산 오류: ' + e.message); console.error(e); }
+  refreshSpeed(app);
   app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
 }
 const heatDiff = (A, B, k = 1) => { let pk = 0, d = 0, ti = 0; for (let i = 1; i < A.dR.length; i++) { pk = Math.max(pk, Math.abs(A.dR[i])); const x = Math.abs(B.dR[i] - A.dR[i]) * k; if (x > d) { d = x; ti = i; } } return { pk, d, t: A.t[ti] }; };
@@ -210,7 +214,7 @@ function renderLeft(app) {
     const S = singleOf(app.P), c = cost(app, S), A = cellArea(app), L = A ? Math.sqrt(A) * S.tiles : null, e = estimates(app);
     btn.textContent = `슈퍼셀 ${S.tiles} × ${S.tiles} 3D 계산 (정상 + 가운데 불량)${c ? ` — 약 ${dur(c.t)}` : ''}`;
     sweepBtn.textContent = `불량 스윕 실행 (${parseVals(defOf(app.P).sweepVals).length}개 × 약 ${dur(e?.t1 || 5)})`;
-    costEl.replaceChildren(c ? `${(c.cells / 1e6).toFixed(1)}백만 칸 × 2 구조 · 메모리 약 ${bytes(c.mem)}${c.sym[0] || c.sym[1] ? ` · 대칭이라 ${c.sym[0] && c.sym[1] ? '1/4' : '1/2'}만 계산 (결과는 전체와 같음)` : ''}` : '',
+    costEl.replaceChildren(c ? `${(c.cells / 1e6).toFixed(1)}백만 칸 × 2 구조 · 메모리 약 ${bytes(c.mem)}${c.sym[0] || c.sym[1] ? ` · 대칭이라 ${c.sym[0] && c.sym[1] ? '1/4' : '1/2'}만 계산 (결과는 전체와 같음)` : ''}${c.optReused ? ' · 광학은 3단계 결과 재사용' : ''}` : '',
       S.direct && L && L < 1.5 * S.spot ? h('div', { class: 'note', style: 'margin-top:4px' }, `슈퍼셀 폭 약 ${L.toFixed(0)} nm가 spot size(${S.spot} nm)의 1.5배보다 작아, spot이 이웃 슈퍼셀과 겹칩니다 — 결과는 "spot과 불량이 ${L.toFixed(0)} nm마다 반복"인 경우입니다. N을 키우거나 "균일 조명"을 쓰세요.`) : '');
     app.renderFlow();
   };

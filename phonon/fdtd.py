@@ -22,6 +22,21 @@ from . import kernels as KN
 from . import materials as M
 
 NM = 1e-9
+# Electronic (deformation-potential) generation in Si-type semiconductors (materials.ELEC): set per job from
+# settings['elec'] (jobs.worker; each job is its own process). Off keeps the purely thermal source.
+ELECTRONIC = False
+CARRIER_T = 10e-12        # carrier diffusion during the generation: depth smoothing over sqrt(D * CARRIER_T)
+
+
+def _smooth_rows(a, mask, L_rows):
+    """Gaussian smoothing of a (nz, ...) along axis 0 over L_rows (sigma), within mask (the carriers' material)."""
+    if L_rows < 0.3:
+        return a
+    from scipy.ndimage import gaussian_filter1d
+    m = mask.astype(float)
+    num = gaussian_filter1d(a * m, L_rows, axis=0, mode='nearest')
+    den = gaussian_filter1d(m, L_rows, axis=0, mode='nearest')
+    return np.where(mask, num / np.maximum(den, 1e-12), 0.0)
 
 
 def _props(grid, wl):
@@ -33,6 +48,9 @@ def _props(grid, wl):
         gamma=tab(lambda m: m.gamma, 0.0), vL=tab(lambda m: m.vL, 0.0), cv=tab(lambda m: m.cv, 1.0),
         # Kelvin-Voigt relaxation time: amplitude attenuation alpha(f) = alpha100 (f / 100 GHz)^2 = w^2 tau / (2 v)
         tau=tab(lambda m: 2 * m.vL * m.alpha100 / (2 * np.pi * 100e9) ** 2, 0.0),
+        eg=tab(lambda m: M.elec(m)[0], 0.0), deh=tab(lambda m: M.elec(m)[1], 0.0),
+        ldiff=tab(lambda m: np.sqrt(M.elec(m)[2] * 1e-4 * CARRIER_T) * 1e9, 0.0),     # nm
+        lhot=tab(lambda m: M.hot(m), 0.0),                                            # nm (metals)
         nidx=np.array([1.0 + 0j] + [m.n(wl) for m in mats]), dnde=np.array([0j] + [m.dndeta for m in mats]))
 
 
@@ -99,7 +117,25 @@ def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None,
     """(pump, probe) optical maps on the padded grid; one RCWA solve when the wavelengths are equal.
     mode '1d': per-row summaries only (no 3D arrays) for laterally averaged runs.
     local: thin-film optics per voxel column (optics_local; cells much wider than the wavelength).
-    Buried window (see pad_ids): light comes in from the overlayer material, then buried_factors."""
+    Buried window (see pad_ids): light comes in from the overlayer material, then buried_factors.
+    Results are cached on disk (phonon/cache.py) under a key of everything they depend on."""
+    from . import cache as Ca
+    from . import optics_rcwa as O
+    k = None
+    try:
+        eps = [(O.eps_of(m, pump_wl), O.eps_of(m, probe_wl)) for m in grid.mats]
+        k = Ca.key(ids_pad, n_air, grid, eps, float(pump_wl), float(probe_wl), int(nharm), mode, bool(local),
+                   float(O.GROUP_TOL), float(O.GROUP_SKIP_NM))
+        hit = Ca.load(k)
+        if hit is not None:
+            Ca.HITS += 1
+            if Ca.NOTE:
+                Ca.NOTE('광학: 저장된 결과 사용')
+            if progress:
+                progress(1.0)
+            return hit
+    except Exception:
+        k = None
     pump, probe = _rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm, progress, mode, local)
     if buried(grid):
         if pump is probe:
@@ -107,6 +143,8 @@ def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None,
         else:
             _scale_buried(grid, pump, pump_wl, 'pump')
             _scale_buried(grid, probe, probe_wl, 'probe')
+    if k:
+        Ca.save(k, (pump, probe))
     return pump, probe
 
 
@@ -176,6 +214,8 @@ class Sim:
                 self.dTpeak = self.dTmean = 1.0
             else:
                 s0 = col(-(pump['qm'] @ (P['gamma'] * Fq / P['cv'])) / ncell)
+                if ELECTRONIC:
+                    s0 = col((self._elec_1d(pump['qm'], f, P, Fq, wl, hz) - (pump['qm'] * self._fth(P, wl)) @ (P['gamma'] * Fq / P['cv'])) / ncell)
                 pk = np.unravel_index(int(np.argmax(pump['qm'][:, 1:])), pump['qm'][:, 1:].shape)
                 self.dTpeak = float(pump['qmax'] * Fq / P['cv'][pk[1] + 1])
                 cnt = np.maximum(f * ncell, 1e-30)                  # voxels per row and material
@@ -224,6 +264,8 @@ class Sim:
         self.dTpeak = float(self.dT.max())
         self.dTmean = float((q * self.dT).sum() / (q.sum() or 1.0))   # absorption-weighted mean
         s0 = -gam * self.dT
+        if ELECTRONIC and Fq is not None:
+            s0 = self._elec_3d(ids, P, wl, hz)
         if effective_1d:
             # laterally averaged medium: density, moduli (Voigt, columns parallel to z), source, optics
             av = lambda a: a.mean(axis=(1, 2), keepdims=True)
@@ -231,6 +273,48 @@ class Sim:
             rho, lam, mu, s0, nidx, pe = av(rho), av(lam), av(mu), av(s0), av(nidx), av(pe)
             self.dx = self.dy = 1.0
         self._setup(rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0)
+
+    # ---- electronic (deformation-potential) source ----
+    @staticmethod
+    def _fth(P, wl):
+        """Per material: the fraction of the absorbed energy that heats the lattice at once (1 - Eg / h nu where
+        carriers are made, else 1)."""
+        hv = 1239.84193 / wl
+        eg = P['eg']
+        return np.where((eg > 0) & (hv > eg), 1.0 - eg / hv, 1.0)
+
+    def _elec_3d(self, ids, P, wl, hz):
+        """Initial stress with carriers: -gamma dT (1 - Eg / h nu) + n Deh, n = absorbed energy / h nu, the carrier
+        part smoothed in depth within each semiconductor (diffusion during the generation)."""
+        hv = 1239.84193 / wl
+        E = self.dT * P['cv'][ids]                                   # absorbed energy density J / m^3
+        s0 = -P['gamma'][ids] * self.dT * self._fth(P, wl)[ids]
+        for m in range(1, len(P['lhot'])):                           # metals: hot electrons spread the heat deeper
+            if P['lhot'][m] > 0:
+                mask = ids == m
+                s0 = np.where(mask, _smooth_rows(np.where(mask, s0, 0.0), mask, P['lhot'][m] / hz), s0)
+        for m in range(1, len(P['eg'])):
+            if not (P['deh'][m] and hv > P['eg'][m]):
+                continue
+            mask = ids == m
+            se = _smooth_rows(np.where(mask, E * P['deh'][m] / hv, 0.0), mask, P['ldiff'][m] / hz)
+            s0 = s0 + se
+        return s0
+
+    def _elec_1d(self, qm, f, P, Fq, wl, hz):
+        """Row-summed electronic stress of the laterally averaged run (same model as _elec_3d)."""
+        hv = 1239.84193 / wl
+        out = np.zeros(qm.shape[0])
+        for m in range(1, qm.shape[1]):              # metals: the thermal part spread deeper (replaces the unspread one)
+            if P['lhot'][m] > 0:
+                th = qm[:, m] * Fq * P['gamma'][m] / P['cv'][m]
+                out += th - _smooth_rows(th, f[:, m] > 0, P['lhot'][m] / hz)
+        for m in range(1, qm.shape[1]):
+            if not (P['deh'][m] and hv > P['eg'][m]):
+                continue
+            mask = f[:, m] > 0
+            out += _smooth_rows(qm[:, m] * Fq * P['deh'][m] / hv, mask, P['ldiff'][m] / hz)
+        return out
 
     def _setup(self, rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0):
         """Staggered-grid coefficients and fields from the (3D or row-averaged) material arrays."""

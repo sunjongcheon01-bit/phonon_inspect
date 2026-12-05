@@ -10,7 +10,7 @@ import { DEFECT_KINDS } from '/optic/web/geom/defects.js';
 // spot = 0). spotD = the spot size (1/e^2 diameter, nm), set in stage 4 only; the heat pile-up estimate and the scan
 // image read it too.
 export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1, heatEnd: 12.5, rInt: 5, repMHz: 80,
-  optMode: 'rcwa', optGroup: 0, spot: 0, spotX: 0, spotY: 0 };   // optGroup: optical layer grouping (optics_rcwa.GROUP_TOL)
+  optMode: 'rcwa', optGroup: 0, elec: true, spot: 0, spotX: 0, spotY: 0 };   // optGroup: optical layer grouping (optics_rcwa.GROUP_TOL)
 const NL = String.fromCharCode(10);
 export const DEFAULT_DEF = { noiseR: 0.1, noiseA: 1, sweepItem: 'K', sweepVals: '1-29',
   // verdict time window: 'auto' (the 40 ps with the largest difference), 'manual' [winT0, winT1], 'echo' (an expected
@@ -60,4 +60,8 @@ export const resultKey = (app, which) => hashOf([condKey(app), which, which === 
 
 // 3D FDTD cost on this server: seconds per cell and step, and the pair (reference + defect) factor. Compiled kernels
 // (numba, measured 2026-11-15: 4.3e-9 s, 8 cores) or numpy (2.7e-7 s).
-export const speed = app => (app.server?.caps?.includes('numba') ? { cs: 6e-9, pair: 2.2 } : { cs: 2.7e-7, pair: 2.6 });
+export const speed = app => {
+  const m = app.server?.speed || {}, nb = app.server?.caps?.includes('numba');
+  // measured on this PC by the last jobs (phonon/cache.py): FDTD per cell-step, RCWA per distinct layer at 121 orders
+  return { cs: nb ? (m.fdtd || 6e-9) : 2.7e-7, pair: nb ? 2.2 : 2.6, rcwa: m.rcwa || 0.7, measured: !!(m.fdtd || m.rcwa) };
+};

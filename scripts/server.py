@@ -47,6 +47,14 @@ def material_table():
     return rows
 
 
+def _speed():
+    try:
+        from phonon import cache as Ca
+        return Ca.speed()
+    except Exception:
+        return {}
+
+
 def kernels_ok():
     from phonon import kernels
     return kernels.AVAILABLE
@@ -89,9 +97,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == '/api/speed':
+            from phonon import cache as Ca
+            return self._json(Ca.speed())
         if self.path == '/api/info':
             return self._json({'version': VERSION, 'caps': ['optics', 'run', 'slice', 'pair', 'jobs', 'light1d'] + (['numba'] if kernels_ok() else []), 'materials': material_table(), 'optMap': opt_map(),
-                               'optic': os.path.isdir(os.path.join(OPTIC, 'web', 'geom'))})
+                               'optic': os.path.isdir(os.path.join(OPTIC, 'web', 'geom')), 'speed': _speed()})
         if self.path == '/api/jobs':
             return self._json({'jobs': JOBS.list()})
         if self.path == '/api/storage':

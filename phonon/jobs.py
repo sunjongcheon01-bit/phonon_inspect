@@ -173,11 +173,29 @@ def _add_rmap(F, g, opt, probe_wl):
         pass
 
 
+def _rec_fdtd(r, sims):
+    """This PC's FDTD speed (s per cell and step) for the page's estimates (cache.record_speed)."""
+    try:
+        from . import cache as Ca
+        cells = sum(s.nx * s.ny * s.nz for s in sims)
+        if cells > 2e5 and r.get('steps'):
+            Ca.record_speed(fdtd=r['wall'] / (cells * r['steps']))
+    except Exception:
+        pass
+
+
 def worker(req, q):
     try:
+        try:                                    # optical maps reused from the cache: say so in the progress line
+            from . import cache as _Ca
+            _Ca.NOTE = lambda msg: q.put(('note', msg))
+        except Exception:
+            pass
         try:                                    # optical layer grouping for this job's process (optics_rcwa.GROUP_TOL)
             from . import optics_rcwa as _O
             _O.GROUP_TOL, _O.GROUP_SKIP_NM = _O.GROUP_PRESETS.get((req.get('settings') or {}).get('optGroup') or 0, (0.0, 0.0))
+            from . import fdtd as _F                # electronic (deformation-potential) generation in Si-type layers
+            _F.ELECTRONIC = bool((req.get('settings') or {}).get('elec', False))
         except Exception:
             pass
         if req.get('kind') == 'pair':
@@ -207,8 +225,10 @@ def worker(req, q):
         snaps = tuple(np.arange(0, tEnd + 1e-9, fps))
         store = FrameStore(req.get('_store'), sim3) if req.get('_store') else None
         cr = ColRec(req.get('_store'), sim3) if req.get('_store') else None
-        r3 = pack_run(sim3.run(tEnd, snap_ps=snaps, progress=False, cb=lambda f: q.put(('progress', w_opt + (1 - w_opt) * f, '3D 계산')),
-                               on_snap=store.add if store else None, on_rec=cr.add if cr else None), sim3, '3d', fps)
+        raw3 = sim3.run(tEnd, snap_ps=snaps, progress=False, cb=lambda f: q.put(('progress', w_opt + (1 - w_opt) * f, '3D 계산')),
+                        on_snap=store.add if store else None, on_rec=cr.add if cr else None)
+        _rec_fdtd(raw3, [sim3])
+        r3 = pack_run(raw3, sim3, '3d', fps)
         if store:
             q.put(('progress', 0.99, '3D 프레임 저장'))
             r3['store'] = store.save()
@@ -259,6 +279,7 @@ def worker_pair(req, q):
     rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
                         cb=lambda f: q.put(('progress', w + (1 - w) * f, '3D 계산 (정상 · 불량 함께)')),
                         on_rec=(lambda t, ss: (crs[0].add(t, ss[0]), crs[1].add(t, ss[1]))) if crs else None)
+    _rec_fdtd(rs[0], sims)
     out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
     out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
     if stores:
@@ -437,6 +458,7 @@ def worker_super(req, q):
         rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
                             cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}{", 정상은 단위셀로" if unitRef else ", 정상 · 불량 함께"}{", 대칭 1/" + str(mult) if mult > 1 else ""})')),
                             on_rec=(lambda t, ss: (crs[0].add(t, viewA), crs[1].add(t, viewB))) if crs else None)
+        _rec_fdtd(rs[0], sims)
         if mult > 1:                                                 # the kept part carries 1 / mult of the signal
             rs[1]['dR'] = rs[1]['dR'] * mult
             if not unitRef:
@@ -768,6 +790,8 @@ class Jobs:
                 continue
             if m[0] == 'progress':
                 job.update(progress=m[1], message=m[2])
+            elif m[0] == 'note':
+                job['message'] = m[1]
             elif m[0] == 'partial':
                 job['partial'] = m[1]
                 job['seq'] = job.get('seq', 0) + 1

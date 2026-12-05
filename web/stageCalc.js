@@ -67,7 +67,7 @@ export function estimates(app) {
   const C = calcOf(app.P), pair = hasDefect(app), k = pair ? 2 : 1;
   const rows = g.nz + 3, nxy = g.nx * g.ny;
   const layers = C.optMode === 'local' ? 0 : patternedRows(g, C.optGroup || 0);
-  const tOpt = k * layers * 0.7 * (C.nharm / 121) ** 3 * (C.pump === C.probe ? 1 : 2);
+  const tOpt = k * layers * speed(app).rcwa * (C.nharm / 121) ** 3 * (C.pump === C.probe ? 1 : 2);
   const t1 = tOpt + k * rows * (0.004 + nxy * 0.6e-6) + 0.5 * k;
   const cells = nxy * (g.nz + Math.round(300 / g.hz) + 3);
   const vmax = Math.max(1000, ...Object.values(matsCfg(app)).map(m => (m.key && app.server?.materials[m.key]?.vL) || 0));
@@ -145,9 +145,14 @@ export async function runCalc(app, kind, dims = '1d') {
   app.busy = null; app.job = null; app.renderStage(); app.renderFlow();
 }
 
+// after each job: the speed the server measured (RCWA per layer, FDTD per cell-step) for the next estimates
+export async function refreshSpeed(app) {
+  try { const s = await (await fetch('/api/speed')).json(); if (app.server) app.server.speed = s; } catch { /* keep the old */ }
+}
 async function follow(app, ctx, start, job, apply = true) {
   const t0 = performance.now();
   const res = await start({ job, onProgress: (f, m) => app.tray.progress(f, m), onPartial: p => apply && put(app, ctx, p) });
+  refreshSpeed(app);
   if (!res) { app.tray.done('계산을 중지했습니다'); return; }
   if (apply) put(app, ctx, res);
   const el = (performance.now() - t0) / 1000;
@@ -428,7 +433,7 @@ function renderLeft(app) {
     if (est) {
       const big = est.t3 > WARN_T || est.mem3 > WARN_M;
       estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}칸 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 칸 × ${Math.round(est.steps).toLocaleString()} 걸음 · 3D 메모리 약 ${bytes(est.mem3)}`,
-        est.layers ? h('div', {}, `시간 내역: 광학(RCWA) 약 ${dur(est.tOpt)} — 모양이 다른 층 ${est.layers}개${calcOf(app.P).optGroup ? ` (묶음, 정확히는 ${patternedRows(app.cell.ref, 0)}개)` : ''} × 차수 ${calcOf(app.P).nharm} (1D · 3D 공통) · 3D 음파 약 ${dur(est.tFd)}. 전원을 연결하지 않으면 2~3배 걸립니다.`) : '',
+        est.layers ? h('div', {}, `시간 내역: 광학(RCWA) 약 ${dur(est.tOpt)} — 모양이 다른 층 ${est.layers}개${calcOf(app.P).optGroup ? ` (묶음, 정확히는 ${patternedRows(app.cell.ref, 0)}개)` : ''} × 차수 ${calcOf(app.P).nharm} (1D · 3D 공통) · 3D 음파 약 ${dur(est.tFd)}. ${speed(app).measured ? '이 PC에서 최근 잰 속도 기준.' : '전원을 연결하지 않으면 2~3배 걸립니다.'}`) : '',
         big ? h('div', { class: 'note', style: 'margin-top:4px' }, '3D가 큽니다 — 셀 · 복셀 단계에서 복셀을 키우거나(가로 dx, 깊이 dz) 계산 시간을 줄이세요. 1D는 빠릅니다.') : '',
         app.server && !app.server.caps?.includes('numba') ? h('div', { class: 'note', style: 'margin-top:4px' }, '빠른 계산 엔진(numba)이 없어 3D가 약 60배 느립니다. PHONON.bat을 다시 실행해 설치를 고르거나, 명령 창에서 "python -m pip install numba" 후 서버를 다시 켜세요.') : '');
     }
@@ -448,6 +453,9 @@ function renderLeft(app) {
     h('div', { class: 'pair' }, cnum('tEnd', '계산 시간 (ps)', 50, '펌프 뒤 몇 ps까지 계산할지. 깊이 z의 메아리는 약 2z / (6–7 nm/ps)에 돌아옵니다', 50),
       cnum('atten', '감쇠 배율', 0.1, '재료표 α₁₀₀(100 GHz에서의 음파 감쇠)에 곱하는 배율 (0이면 무손실). SiO₂ 외 재료는 추정값이라 0.3–3으로 범위를 보세요')),
     cnum('fluence', '발생 레이저 펄스 에너지 밀도 (mJ/cm²)', 0.1, '시료 표면에 닿는 펄스 하나의 에너지 ÷ 면적 (플루언스). 흡수된 에너지 ÷ 열용량으로 실제 온도 상승을 계산하므로, 파장이나 구조가 달라도 같은 펄스 에너지 기준으로 신호 크기를 비교할 수 있습니다. 피코초 초음파 장비는 보통 0.1–5 mJ/cm²', 0),
+    h('div', { class: 'field' }, h('label', { title: '전자 효과 두 가지: ① Si · poly-Si · a-Si · SiGe에서 빛이 만든 전자 · 정공이 격자를 직접 당기는 응력(변형 퍼텐셜) — Si에서는 열팽창과 반대 방향이고 400 nm에서 더 큼, 전하 확산은 깊이 번짐(Si 약 130 nm, poly 약 30 nm). ② 금속에서 뜨거운 전자가 흡수 깊이보다 깊이 열을 옮김(Cu 약 70, Al 약 40, W 약 15, TiN 약 10 nm). "열만"은 예전 방식(흡수된 곳에서 바로 열)' }, '음원'),
+      h('div', { class: 'seg' }, ...[[true, '열 + 전자'], [false, '열만']].map(([v, l]) =>
+        h('button', { class: (C.elec !== false) === v ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'elec', v) }, l)))),
     h('div', { class: 'pair' }, cnum('framePs', '애니메이션 프레임 간격 (ps)', 5, '3D 음파 애니메이션의 저장 간격. 작을수록 부드럽지만 저장이 커집니다 (계산 결과에는 영향 없음)', 2),
       cnum('nharm', 'RCWA 차수', 20, 'RCWA 푸리에 차수 개수 (가로 · 세로 합친 총 개수, 예: 11 × 11 = 121). 셀이 파장보다 크거나 금속이 있으면 더 필요합니다 — 아래 추천과 수렴 확인을 보세요', 1, true)),
     h('div', { class: 'field' }, h('label', { title: 'RCWA: 회절까지 정확 (셀이 파장 몇 배까지). 국소 박막 근사: 가로 위치마다 평평한 박막으로 계산, 셀 크기와 상관없이 빠름 (피치가 파장보다 훨씬 클 때, 홀 가장자리 근처는 덜 정확)' }, '광학 계산 방식'),
