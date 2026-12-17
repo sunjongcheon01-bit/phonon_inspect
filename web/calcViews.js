@@ -10,7 +10,7 @@ import { download, csvColumns, csvMatrix, dlButton, fileBase, mapGIF } from './e
 import { hasDefect, resultKey } from './settings.js';
 import { heatOn } from './heatViews.js';
 import { topView, topMaps, cscanSpot } from './topViews.js';
-import { scatterEta, scatterAnim, metrics, judgeOpts } from './compareViews.js';
+import { scatterEta, scatterAnim, metrics, judgeOpts, sensNote } from './compareViews.js';
 
 // the defective structure's scattered wave (불량 − 정상) is shown inside the wave tabs, next to 정상 / 불량; the
 // verdict, sweep, condition comparison and scan image are stage 4, heat stage 5
@@ -195,7 +195,8 @@ function opticsView(app, r) {
         colorbar('inferno', 0, 1, `감도 (${TS.label})`), (i, k) => `깊이 ${depth(k)} nm · 측정 감도 ${o.sensSec[k * o.nx + i].toFixed(3)} (최대 1 기준, 이 위치의 변형이 반사율을 얼마나 바꾸는지)`),
       h('div', { style: 'flex:1;min-width:320px' },
         prof(o.dTprof, '깊이별 음파 발생량 (가로 평균 온도 상승)', SERIES[1]),
-        prof(o.sensProf, '깊이별 측정 감도 (가로 합)', SERIES[0]))),
+        prof(o.sensProf, '깊이별 측정 감도 (가로 합)', SERIES[0]),
+        sensNote(app, o))),
     h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '위에서 본 모습 (깊이 방향 합)'),
     topMaps(app, { optics: o, grid: g }, () => renderCenter(app), ['q', 's', 'R'], 'optTop'),
     h('div', { class: 'small muted', style: 'margin-top:6px' }, '발생 레이저가 표면 근처에서만 흡수되면 음파도 표면에서만 생기므로, 깊은 곳의 불량은 음파가 내려갔다 돌아오는 메아리(에코)로만 보입니다. 측정 감도가 깊은 곳까지 있으면(투명한 막) 음파가 그 막을 지나가는 동안 반사율이 일정한 주기로 출렁이는 신호(브릴루앙 진동)로도 보입니다.'));

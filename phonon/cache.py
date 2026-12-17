@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2      # 2: photo-elastic coefficient per wavelength (materials.pe)
 MAX_BYTES = 1.5e9
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOTE = None          # callable(msg): a job shows "optics reused" in its progress line (set by jobs.worker)

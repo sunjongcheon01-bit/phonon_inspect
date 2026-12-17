@@ -43,8 +43,24 @@ def material_table():
         rows[m.key] = {'key': m.key, 'rho': m.rho, 'vL': m.vL, 'vT': m.vT, 'gamma': m.gamma, 'alpha100': m.alpha100,
                        'dndeta': [m.dndeta.real, m.dndeta.imag],
                        'n': {str(k): [v.real, v.imag] for k, v in m.nk.items()}, 'aliases': [],
-                       'kth': m.kth, 'cv': m.cv, 'dndT': [complex(m.dndT).real, complex(m.dndT).imag], 'a100src': m.a100src}
+                       'kth': m.kth, 'cv': m.cv, 'dndT': [complex(m.dndT).real, complex(m.dndT).imag], 'a100src': m.a100src,
+                       'pesrc': M.pe_src(m), 'peunc': M.UNC[M.pe_src(m)], 'dndetaWl': _dndeta_wl(m)}
     return rows
+
+
+def _dndeta_wl(m):
+    """dn/deta at 400 and 800 nm (materials.pe with the optical DB): {wl: [re, im]}."""
+    out = {}
+    for wl in (400, 800):
+        try:
+            from phonon import optics_rcwa as O
+            pe = complex(O.pe_table([m.key], wl)[1])
+            n = complex(O.eps_of(m.key, wl)) ** 0.5
+        except Exception:
+            pe, n = M.pe(m, wl), complex(m.n(wl))
+        d = pe / (2 * n)
+        out[str(wl)] = [d.real, d.imag]
+    return out
 
 
 def _speed():

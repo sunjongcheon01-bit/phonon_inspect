@@ -39,7 +39,16 @@ def _smooth_rows(a, mask, L_rows):
     return np.where(mask, num / np.maximum(den, 1e-12), 0.0)
 
 
-def _props(grid, wl):
+def _pe_tab(mats, wl):
+    """d eps / d eta per material index (0 = void) at the probe wavelength (materials.pe, optical DB when present)."""
+    try:
+        from .optics_rcwa import pe_table
+        return pe_table(mats, wl)
+    except Exception:
+        return np.array([0j] + [M.pe(M.get(m), wl) for m in mats])
+
+
+def _props(grid, wl, probe_wl=None):
     mats = [M.get(m) for m in grid.mats]
     n = len(mats) + 1
     tab = lambda f, void: np.array([void] + [f(m) for m in mats])
@@ -51,7 +60,7 @@ def _props(grid, wl):
         eg=tab(lambda m: M.elec(m)[0], 0.0), deh=tab(lambda m: M.elec(m)[1], 0.0),
         ldiff=tab(lambda m: np.sqrt(M.elec(m)[2] * 1e-4 * CARRIER_T) * 1e9, 0.0),     # nm
         lhot=tab(lambda m: M.hot(m), 0.0),                                            # nm (metals)
-        nidx=np.array([1.0 + 0j] + [m.n(wl) for m in mats]), dnde=np.array([0j] + [m.dndeta for m in mats]))
+        nidx=np.array([1.0 + 0j] + [m.n(wl) for m in mats]), pe=_pe_tab(grid.mats, probe_wl or wl))
 
 
 def pad_ids(grid, n_air=3, sub_extra=300.0, sponge=250.0):
@@ -125,7 +134,7 @@ def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None,
     try:
         eps = [(O.eps_of(m, pump_wl), O.eps_of(m, probe_wl)) for m in grid.mats]
         k = Ca.key(ids_pad, n_air, grid, eps, float(pump_wl), float(probe_wl), int(nharm), mode, bool(local),
-                   float(O.GROUP_TOL), float(O.GROUP_SKIP_NM))
+                   float(O.GROUP_TOL), float(O.GROUP_SKIP_NM), [complex(v) for v in O.pe_table(grid.mats, probe_wl)])
         hit = Ca.load(k)
         if hit is not None:
             Ca.HITS += 1
@@ -186,7 +195,7 @@ class Sim:
         self.nsp_top = n_air if self.buried else 0              # absorbing layer at the top of a buried window
         self.k_surf = n_air
         self.ids = ids
-        P = _props(grid, wl)
+        P = _props(grid, wl, probe_wl)
         dt_ = np.float32 if f32 else np.float64
         self.dx, self.dy, self.dz = grid.hx * NM, grid.hy * NM, hz * NM
         # pump strength: fluence [mJ/cm^2] -> absolute temperature rise dT = F q / (rho c) (q: absorbed energy density per
@@ -221,7 +230,7 @@ class Sim:
                 cnt = np.maximum(f * ncell, 1e-30)                  # voxels per row and material
                 dTrm = pump['qm'] / cnt * Fq / P['cv']              # mean rise of each material in each row
                 self.dTmean = float((pump['qm'] * dTrm).sum() / (pump['qm'].sum() or 1.0))
-            nidx, pe = col(f @ P['nidx']), col(f @ (2 * P['nidx'] * P['dnde']))
+            nidx, pe = col(f @ P['nidx']), col(f @ P['pe'])
             dV, dA = grid.hx * grid.hy * hz, grid.hx * grid.hy
             self.Dpe = col(probe['Spe'] * dV).astype(np.complex64)
             self.Dif = col(probe['Sif'] * dA).astype(np.complex64)
@@ -234,7 +243,7 @@ class Sim:
         gam = P['gamma'][ids]
         tauv = P['tau'][ids] * atten                               # viscous relaxation time [s]
         nidx = P['nidx'][ids]
-        pe = (2 * P['nidx'] * P['dnde'])[ids]                     # d(eps)/d(eta)
+        pe = P['pe'][ids]                                          # d(eps)/d(eta) at the probe wavelength
         # ---- generation: Beer-Lambert per column (before any averaging) ----
         k0 = 2 * np.pi / (wl * NM)
         alpha = 2 * k0 * np.imag(nidx)                             # intensity absorption [1/m]

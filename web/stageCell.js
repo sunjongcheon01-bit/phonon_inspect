@@ -167,6 +167,11 @@ function renderCenter(app) {
     legend));
 }
 
+// photo-elastic coefficient (detection) per wavelength: source labels (phonon/materials.py pe, PE_SRC, UNC)
+export const PE_SRC = { model: '광학 스펙트럼 기울기로 계산 (±2배)', lit: '문헌값 (±30%)', est: '추정값, 파장 무관 (±3배)' };
+const PE_TIP = '광탄성 계수: 변형이 굴절률을 얼마나 바꾸는지 = 측정 신호의 크기와 부호. Si · poly · a-Si · SiGe는 광학 DB 스펙트럼의 기울기(dε/dE)에 변형 퍼텐셜 1.9 eV를 곱해 파장마다 계산합니다 (Si: 400 nm가 800 nm보다 약 11배). 금속 · SiN · high-k는 측정값이 없어 파장과 무관한 추정값입니다.';
+const cfmt = v => v ? `${v[0].toFixed(2)}${Math.abs(v[1]) >= 0.005 ? `${v[1] < 0 ? '−' : '+'}${Math.abs(v[1]).toFixed(2)}i` : ''}`.replace(/^-/, '−') : '—';
+
 function renderRight(app) {
   const el = document.getElementById('cRight'), P = app.P;
   if (!app.server) { el.replaceChildren(h('h2', {}, '재료'), h('div', { class: 'note err' }, '계산 서버에 연결되지 않았습니다 — PHONON.bat로 여세요. 재료 물성 표를 서버에서 읽습니다.')); return; }
@@ -189,7 +194,8 @@ function renderRight(app) {
               h('input', { type: 'number', step, value: +mp[p].toPrecision(4), style: ed[p] != null ? 'border-color:var(--warn-ink)' : '',
                 onchange: e => { const v = +e.target.value; P.phonon.matEdit[id] = { ...(P.phonon.matEdit[id] || {}) }; if (v === T[k][p]) delete P.phonon.matEdit[id][p]; else P.phonon.matEdit[id][p] = v; app.changed('cell'); } })))),
           h('div', { class: 'small muted', style: 'margin-top:4px' },
-            `Z = ${(mp.rho * mp.vL / 1e6).toFixed(1)} MRayl · 광학 (RCWA): ${opt || '— 없음 (표의 n, k 사용)'} · α₁₀₀: ${ed.alpha100 != null ? '직접 입력' : mp.a100src === 'lit' ? '문헌 측정값' : '추정값 (감쇠 배율로 범위 확인)'}${Object.keys(ed).length ? ' · 직접 바꾼 값 있음 (노란 테두리)' : ''}`)));
+            `Z = ${(mp.rho * mp.vL / 1e6).toFixed(1)} MRayl · 광학 (RCWA): ${opt || '— 없음 (표의 n, k 사용)'} · α₁₀₀: ${ed.alpha100 != null ? '직접 입력' : mp.a100src === 'lit' ? '문헌 측정값' : '추정값 (감쇠 배율로 범위 확인)'}${Object.keys(ed).length ? ' · 직접 바꾼 값 있음 (노란 테두리)' : ''}`),
+          mp.dndetaWl ? h('div', { class: 'small muted', title: PE_TIP }, `감지 dn/dη: 400 nm ${cfmt(mp.dndetaWl['400'])} · 800 nm ${cfmt(mp.dndetaWl['800'])} · ${PE_SRC[mp.pesrc] || ''}`) : null));
   });
   el.replaceChildren(h('h2', {}, '재료 물성'),
     h('div', { class: 'small muted', style: 'margin-bottom:8px' }, '음향 계산에 쓰는 값입니다. 바꾼 값은 이 프로젝트에만 저장됩니다. α₁₀₀(100 GHz 감쇠)은 Si · 비정질 Si · Poly-Si · SiO₂가 문헌 측정값, 나머지는 추정값입니다 — 각 재료 아래에 표시 (근거: phonon/materials.py, README). 광학 상수는 optic RCWA inspect의 재료 DB를 씁니다.'),

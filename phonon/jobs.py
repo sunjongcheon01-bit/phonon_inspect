@@ -83,6 +83,29 @@ def pack_run(r, sim, dims, frame_every):
     return out
 
 
+def _sens_info(probe):
+    """Which materials carry the detection (share of |sensitivity|) and their photo-elastic coefficients at the probe
+    wavelength with source and uncertainty (materials.pe) - shown next to verdicts and condition comparisons."""
+    from . import materials as M
+    from . import optics_rcwa as O
+    mats, sh = probe.get('mats'), probe.get('sshare')
+    lam = probe.get('lam')
+    if mats is None or sh is None:
+        return None
+    out = []
+    for i, m in enumerate(mats):
+        if sh[i + 1] < 0.005:
+            continue
+        mat = M.get(m)
+        row = {'mat': m, 'share': float(sh[i + 1]), 'src': M.pe_src(mat), 'unc': M.UNC[M.pe_src(mat)]}
+        if lam:
+            n = np.sqrt(complex(O.eps_of(m, lam)))
+            dn = complex(O.pe_table([m], lam)[1] / (2 * n))
+            row['dndeta'] = [dn.real, dn.imag]
+        out.append(row)
+    return {'lam': lam, 'mats': sorted(out, key=lambda r: -r['share'])}
+
+
 def pack_optics(optmaps, k_surf):
     """Display data of the optics (both optics modes carry the y-middle sections and the row profiles)."""
     pump, probe = optmaps
@@ -92,6 +115,7 @@ def pack_optics(optmaps, k_surf):
         'dTsec': b64f(pump['qsec'] / qn), 'dTprof': b64f(pump['qprof'] / qn),
         'sensSec': b64f(probe['ssec'] / sn), 'sensProf': b64f(probe['sprof'] / (probe['sprof'].max() or 1.0)),
         'R': pump['R'], 'A': pump['A'], 'absGrid': pump['qsum'], 'Rprobe': probe['R'],
+        'sens': _sens_info(probe),
         'top': _top_maps(pump, probe),
         'buried': {k: (v if not isinstance(v, complex) else [v.real, v.imag]) for k, v in pump['buried'].items()} if pump.get('buried') else None,
         'buriedProbe': {k: (v if not isinstance(v, complex) else [v.real, v.imag]) for k, v in probe['buried'].items()} if probe.get('buried') else None,
@@ -309,7 +333,7 @@ def heat_one(g, st, q, w0, w1, label, maps=None):
     ids_pad, ks = F.pad_ids(g)
     top = 0 if F.buried(g) else ks                            # heat grid: from the surface (a buried window keeps its overlayer rows)
     ids = ids_pad[top:]
-    k, cv, ratio = H.props(g.mats)
+    k, cv, ratio = H.props(g.mats, probe)
     Fq = (flu if flu is not None else 1.0) * 10.0 * 1e9
     T0 = np.asarray(pm['q'][top:], float) * Fq / np.where(cv[ids] > 0, cv[ids], np.inf)
     dV = g.hx * g.hy * g.hz

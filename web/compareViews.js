@@ -90,6 +90,21 @@ export const chip = g => h('span', { style: `display:inline-block;padding:2px 8p
 const need = msg => h('div', { class: 'muted' }, msg);
 const staleNote = p => (p.fresh ? null : h('div', { class: 'note', style: 'margin-bottom:8px' }, '보이는 비교는 이전 설정의 결과입니다 — 다시 계산하세요.'));
 
+// Which materials carry the detection at the probe wavelength and how sure their photo-elastic coefficients are
+// (optics.sens from jobs._sens_info): a verdict % only cancels the coefficient when one material carries the signal.
+const SRC_SHORT = { model: '스펙트럼 계산 ±2배', lit: '문헌값', est: '추정 ±3배' };
+const cf = v => `${v[0].toFixed(2)}${Math.abs(v[1]) >= 0.005 ? `${v[1] < 0 ? '−' : '+'}${Math.abs(v[1]).toFixed(2)}i` : ''}`.replace(/^-/, '−');
+export function sensNote(app, optics) {
+  const s = optics?.sens;
+  if (!s?.mats?.length) return null;
+  const name = id => app.P.materials.find(m => m.id === id)?.name || id;
+  const top = s.mats[0], unsure = s.mats.filter(r => r.share >= 0.05 && r.src !== 'lit');
+  const list = s.mats.filter(r => r.share >= 0.02).map(r => `${name(r.mat)} ${(100 * r.share).toFixed(0)}% (dn/dη ${r.dndeta ? cf(r.dndeta) : '—'}, ${SRC_SHORT[r.src] || r.src})`).join(' · ');
+  const msg = top.share >= 0.9 ? '감지가 거의 한 재료에서 일어나 판정 %(정상 대비 비율)는 그 계수의 크기와 거의 무관합니다 (위상은 신호 모양에 영향).'
+      : `여러 재료가 감지에 기여해 판정 %가 재료끼리의 계수 비에 따라 달라질 수 있습니다${unsure.length ? ` (${unsure.map(r => name(r.mat)).join(', ')}: ${Math.max(...unsure.map(r => r.unc))}배 범위)` : ''}.`;
+  return h('div', { class: 'small muted', style: 'margin-top:6px' }, `감지 재료 (프로브 ${s.lam?.toFixed?.(0) ?? ''} nm): ${list}. ${msg}`);
+}
+
 export function verdictView(app) {
   const p = pairOf(app);
   if (!p) return need('3단계에서 정상 · 불량을 계산하면 판정이 나옵니다.');
@@ -113,6 +128,7 @@ export function verdictView(app) {
         h('td', { class: 'mono', style: 'padding:6px' }, x.val == null ? '—' : (x.val / x.noise).toPrecision(2)),
         h('td', { style: 'padding:6px' }, x.g ? chip(x.g) : '—'),
         h('td', { class: 'small muted', style: 'padding:6px' }, x.note)))),
+    sensNote(app, p.A.optics),
     h('div', { class: 'small muted', style: 'margin-top:10px' },
       jtxt + '. 판정: 신호가 잡음의 3배 이상이면 "보임", 1–3배면 "경계", 그보다 작으면 "안 보임". 잡음 수준은 왼쪽 판정 기준의 가정값입니다. 음향 신호의 절대 크기는 재료 계수(대략값)에 따르므로 정상 신호 대비 비율로 판정합니다. 1D는 홀 산란이 없어 3D보다 차이를 크게 보는 경향이 있습니다 — 최종 판단은 3D로 하세요. 이 판정은 모든 홀이 같은 불량인 경우(상한)이고, 콘택 하나만 불량인 경우는 아래 "단일 콘택"에서 봅니다.'));
 }

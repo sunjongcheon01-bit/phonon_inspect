@@ -22,11 +22,22 @@ from . import materials as M
 GROW, DT0 = 1.04, 0.05e-12
 
 
-def props(mats):
+def props(mats, probe_wl=400.0):
+    """k, rho c, and the thermoreflectance / photo-elastic ratio per material index: Wpe (built with d eps / d eta =
+    materials.pe at the probe wavelength) times ratio = 2 n dn/dT / (d eps / d eta) gives the dR/R per K."""
     ms = [M.get(m) for m in mats]
     k = np.array([0.0] + [m.kth for m in ms])
     cv = np.array([0.0] + [m.cv for m in ms])
-    ratio = np.array([0j] + [complex(m.dndT) / complex(m.dndeta) if m.dndeta else 0j for m in ms])
+    try:
+        from .optics_rcwa import pe_table, eps_of
+        pe = pe_table(mats, probe_wl)
+        n = np.array([1.0 + 0j] + [np.sqrt(complex(eps_of(m, probe_wl))) for m in mats])
+    except Exception:
+        pe = np.array([0j] + [M.pe(m, probe_wl) for m in ms])
+        n = np.array([1.0 + 0j] + [complex(m.n(probe_wl)) for m in ms])
+    dndT = np.array([0j] + [complex(m.dndT) for m in ms])
+    ratio = np.where(np.abs(pe) > 0, 2 * n * dndT / np.where(np.abs(pe) > 0, pe, 1), 0j)
+    ratio[0] = 0j
     return k, cv, ratio
 
 

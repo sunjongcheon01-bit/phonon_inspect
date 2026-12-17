@@ -6,8 +6,22 @@ Thermo-elastic source: gamma = 3*B*beta [Pa/K] (relative strength of the photo-t
 Optics: complex index n+ik at the pump/probe wavelength, and dn/deta (photo-elastic, complex, d(n+ik)/d strain_zz).
 
 ELASTIC values come from handbook/thin-film literature (approximate for films).
-gamma and dn/deta are ROUGH PLACEHOLDERS: they set relative signal strengths, not absolute ΔR/R.
-Si/poly-Si electronic deformation-potential generation (often dominant in Si) is NOT included.
+gamma is a ROUGH PLACEHOLDER (sets relative source strengths, not absolute ΔR/R). Electronic (deformation-potential)
+generation in Si-type layers: ELEC below.
+
+Photo-elastic coefficient (detection) - pe(m, wl) = d eps / d eta_zz seen by a normal-incidence probe (in-plane field),
+per wavelength (added 2026-12-17; before, one dn/deta per material for every wavelength):
+  Si, poly-Si, a-Si, SiGe ('model'): strain shifts the interband transitions, d eps / d eta = -XI d eps / dE, the
+      slope taken from the optical DB spectrum of that material at the probe wavelength. XI = 1.9 eV fixed by
+      crystalline Si far below the gap: p12 = 0.017 (3.39 um, Biegelsen; nearly constant down to 1.5 um) ->
+      d eps_xx / d eta_zz = -eps^2 p12 = -2.5 at 1550 nm, where the DB slope is 1.3 /eV. Result for Si: dn/deta
+      ~ -8 - 3i at 400 nm (near the E1 resonance at ~365 nm: large, and its phase turns quickly with the wavelength),
+      ~ -0.7 at 800 nm (12x smaller). Uncertainty ~2x (the E1 shear splitting and its own deformation potentials are
+      not modelled separately); cf. Devos & Cote, PRB 70, 125208 (2004): very strong detection in Si near 400 nm.
+  SiO2 ('lit'): -n^3 p12 / 2 with p12 = 0.270 (fused silica) -> -0.43, nearly wavelength independent (transparent).
+  metals, SiN, high-k, carbon ('est'): the table value dndeta, the same at every wavelength (no measured spectra
+      found; a rigid-shift model is not reliable for the free-electron part). Uncertainty ~3x.
+PE_SRC gives the source and UNC its factor; the page shows them and how much each material carries of the signal.
 
 alpha100 (AMPLITUDE attenuation at 100 GHz, scaled as f^2) - updated 2026-12-02 from picosecond-ultrasonics
 measurements where they exist (a100src: 'lit' = measured value, 'est' = estimate):
@@ -35,6 +49,8 @@ independent here (Si near 400 nm ~ 3e-4; dielectrics 1e-5 - 3e-5; metals ~ 1e-4)
 """
 from dataclasses import dataclass
 
+import numpy as np
+
 
 @dataclass(frozen=True)
 class Mat:
@@ -50,6 +66,7 @@ class Mat:
     kth: float = 10.0            # thermal conductivity [W/(m K)] (thin-film value)
     dndT: complex = 1e-5         # thermo-optic d(n+ik)/dT [1/K] (rough)
     a100src: str = 'est'         # 'lit' (measured, see the module notes) or 'est' (estimate)
+    fam: str = ''                # base table key (kept when a Studio material id is mapped onto this entry)
 
     @property
     def lam(self):               # Lame lambda
@@ -71,7 +88,7 @@ _T = {}
 
 
 def _add(key, rho, vL, vT, gamma, n400, n800, dn, aliases=(), a100=0.0, cv=1.8e6, kth=10.0, dndT=1e-5, src='est'):
-    m = Mat(key, rho, vL, vT, gamma, {400: n400, 800: n800}, dn, a100, cv, kth, dndT, src)
+    m = Mat(key, rho, vL, vT, gamma, {400: n400, 800: n800}, dn, a100, cv, kth, dndT, src, key)
     _T[key] = m
     for a in aliases:
         _T[a] = m
@@ -80,7 +97,7 @@ def _add(key, rho, vL, vT, gamma, n400, n800, dn, aliases=(), a100=0.0, cv=1.8e6
 #     key     rho     vL      vT     3B*beta  n(400nm)        n(800nm)        dn/deta
 _add('si',   2329, 8433, 5843, 0.76e6, 5.57 + 0.387j, 3.69 + 0.0065j, -2.0 + 1.0j, a100=1.2e4, cv=1.63e6, kth=148, dndT=3e-4 + 1e-4j, src='lit')
 _add('poly', 2330, 8400, 5700, 0.76e6, 4.90 + 0.60j,  3.72 + 0.02j,   -2.0 + 1.0j, ('polysi',), a100=5e5, cv=1.63e6, kth=30, dndT=3e-4 + 1e-4j, src='lit')
-_add('ox',   2200, 5968, 3764, 0.05e6, 1.47 + 0j,     1.45 + 0j,      0.20 + 0j, ('sio2', 'mold', 'gox', 'tox', 'box'), a100=2e5, cv=1.6e6, kth=1.4, dndT=1e-5, src='lit')
+_add('ox',   2200, 5968, 3764, 0.05e6, 1.47 + 0j,     1.45 + 0j,     -0.43 + 0j, ('sio2', 'mold', 'gox', 'tox', 'box'), a100=2e5, cv=1.6e6, kth=1.4, dndT=1e-5, src='lit')
 _add('sin',  3100, 10300, 6000, 0.6e6, 2.08 + 0j,     2.00 + 0j,      0.30 + 0j, ('ctn', 'sacn', 'si3n4'), a100=4e5, cv=2.2e6, kth=15, dndT=2.5e-5)
 _add('w',   19300, 5220, 2890, 4.2e6,  3.40 + 2.70j,  3.70 + 2.90j,   1.0 + 1.0j, a100=3e5, cv=2.55e6, kth=100, dndT=1e-4 + 1e-4j)
 _add('tin',  5200, 9500, 5800, 8.0e6,  1.60 + 1.50j,  1.30 + 3.20j,   1.0 + 1.0j, ('be', 'te'), a100=3e5, cv=3.1e6, kth=20, dndT=1e-4 + 1e-4j)
@@ -129,12 +146,38 @@ HOT_NM = {'cu': 70.0, 'al': 40.0, 'w': 15.0, 'tin': 10.0}
 
 def hot(m):
     """Effective hot-electron energy-deposition depth of a metal (nm), 0 = none."""
-    return HOT_NM.get(m.key, 0.0)
+    return HOT_NM.get(m.fam or m.key, 0.0)
 
 
 def elec(m):
     """(Eg eV, Deh eV, D cm^2/s) of a material, or (0, 0, 0) (no carrier generation)."""
-    return ELEC.get(m.key, (0.0, 0.0, 0.0))
+    return ELEC.get(m.fam or m.key, (0.0, 0.0, 0.0))
+
+
+# photo-elastic detection per wavelength (see the module notes)
+XI = {'si': 1.9, 'poly': 1.9, 'asi': 1.9, 'sige': 1.9}       # eV: d eps / d eta = -XI d eps / dE
+PE_SRC = {'ox': 'lit', **{k: 'model' for k in XI}}            # others: 'est'
+UNC = {'model': 2.0, 'lit': 1.3, 'est': 3.0}                  # rough factor of uncertainty
+
+
+def pe_src(m):
+    return PE_SRC.get(m.fam or m.key, 'est')
+
+
+def pe(m, wl, eps_fn=None):
+    """d eps / d eta_zz (complex) of material m at wavelength wl (nm). eps_fn(wl) -> complex permittivity of m (the
+    optical DB, see optics_rcwa.eps_of); without it, or for non-model materials, 2 n dndeta of the table."""
+    xi = XI.get(m.fam or m.key)
+    if xi and eps_fn is not None:
+        try:
+            d = 3.0
+            e1, e2 = complex(eps_fn(wl - d)), complex(eps_fn(wl + d))
+            dE = 1239.84193 / (wl - d) - 1239.84193 / (wl + d)
+            return -xi * (e1 - e2) / dE
+        except Exception:
+            pass
+    n = complex(np.sqrt(complex(eps_fn(wl)))) if eps_fn is not None else complex(m.n(wl))
+    return 2 * n * complex(m.dndeta)
 
 
 def get(key):

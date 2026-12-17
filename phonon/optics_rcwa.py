@@ -45,6 +45,11 @@ def eps_of(mat, lam):
     return complex(M.get(mat).n(lam)) ** 2
 
 
+def pe_table(mats, lam):
+    """d eps / d eta per material index (0 = void) at wavelength lam: materials.pe with the optical DB."""
+    return np.array([0j] + [M.pe(M.get(m), lam, lambda w, m=m: eps_of(m, w)) for m in mats])
+
+
 # Optical layer grouping: 0 = one RCWA layer per distinct voxel row (exact for the voxel structure); > 0 = consecutive
 # rows whose pattern differs from the first row of the group in at most this fraction of the cells are solved as ONE
 # layer (its middle row's pattern). A tapered contact makes every row distinct (hundreds of eigen-solves); grouping
@@ -179,7 +184,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     ev = _grid_eval(sol, nx, ny, hx, hy)
     epsv = np.array([1.0 + 0j] + [(extra_eps or {}).get(m) or eps_of(m, lam) for m in mats])
     if pe_tab is None:
-        pe_tab = np.array([0j] + [2 * np.sqrt(eps_of(m, lam)) * M.get(m).dndeta for m in mats])
+        pe_tab = pe_table(mats, lam)
     full, nm1, jm = mode == '3d', len(mats) + 1, ny // 2
     out = dict(mode=mode, nx=nx, ny=ny, nz=nz)
     if full:
@@ -194,6 +199,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     qsec, ssec = np.zeros((nz, nx)), np.zeros((nz, nx))
     qprof, sprof = np.zeros(nz), np.zeros(nz)
     qmax = smax = 0.0
+    share = np.zeros(nm1)                                      # |detection weight| per material (sensShare)
     for k in range(nz):
         if progress and k % 20 == 0:
             progress(k / nz)
@@ -206,6 +212,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
         Wk = Gk * pe_tab[idk]
         aW = np.abs(Wk)
         qsec[k], ssec[k], qprof[k], sprof[k] = qk[jm], aW[jm], qk.mean(), aW.sum()
+        share += np.bincount(idk.ravel(), weights=aW.ravel(), minlength=nm1)
         qmax, smax = max(qmax, float(qk.max())), max(smax, float(aW.max()))
         if full:
             q[k], Wpe[k] = qk, Wk
@@ -236,7 +243,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     if verbose:
         print(f'  RCWA λ={lam:.0f} nm, {len(mn)} harmonics, {len(st.layers)} layers ({len(st.rasters)} distinct), '
               f'{mode}: R={Rm:.3f}, absorbed in stack+sub={Am:.3f}, sum q dV/A on grid={qsum:.3f}', flush=True)
-    out.update(R=Rm, A=Am, qsum=qsum, r=rp, sol=sol, qsec=qsec, ssec=ssec, qprof=qprof, sprof=sprof, qmax=qmax, smax=smax)
+    out.update(lam=float(lam), mats=list(mats), sshare=share / (share[1:].sum() or 1.0), R=Rm, A=Am, qsum=qsum, r=rp, sol=sol, qsec=qsec, ssec=ssec, qprof=qprof, sprof=sprof, qmax=qmax, smax=smax)
     if full:
         out.update(q=q, Wpe=Wpe, Wif=Wif, G=G)
     else:

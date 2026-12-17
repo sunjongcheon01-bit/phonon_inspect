@@ -56,7 +56,12 @@ def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=Tru
     return dict(mode='3d', local=True, nx=nx, ny=ny, nz=nz, q=q, Wpe=Wpe, Wif=Wif, G=None, R=R, A=A, qsum=qsum,
                 r=None, sol=None, qsec=q[:, jm, :].astype(float), ssec=aW[:, jm, :].astype(float),
                 qprof=q.mean(axis=(1, 2)).astype(float), sprof=aW.sum(axis=(1, 2)).astype(float),
-                qmax=float(q.max()), smax=float(aW.max()), ncols=len(uniq))
+                qmax=float(q.max()), smax=float(aW.max()), ncols=len(uniq), lam=float(lam), mats=list(mats), sshare=_share(ids_pad, aW, len(mats)))
+
+
+def _share(ids_pad, aW, nm):
+    s = np.bincount(ids_pad.ravel(), weights=aW.ravel().astype(float), minlength=nm + 1)
+    return s / (s[1:].sum() or 1.0)
 
 
 def local_R_map(ids_pad, n_air, mats, hx, hy, hz, lam, ambient=None):
