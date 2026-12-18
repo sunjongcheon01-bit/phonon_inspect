@@ -48,6 +48,33 @@ export function metrics(optA, optB, A, B, opt = {}) {
   return out;
 }
 
+// Range of the acoustic verdict % over the photo-elastic coefficients' uncertainty (1D runs only: the job sends each
+// detecting material's share of dRac, peParts, and the part a 90 deg phase turn adds, dRacI; dR is linear in each
+// coefficient). Materials holding >= 5 % of the detection in either structure are varied: each by 1/unc, 1 and unc,
+// and (spectrum-model / estimated values) turned by -30, 0, +30 deg, alone and all together (the same factor in both
+// structures: same material, same coefficient). The nominal value is always inside. -> [min, max, materials] or null
+const PHASE = 30 * Math.PI / 180;
+export function acRange(A, B, jo) {
+  if (!A?.peParts?.length || !B?.peParts?.length) return null;
+  const mats = [...new Set([...A.peParts, ...B.peParts].filter(p => p.share >= 0.05).map(p => p.mat))]
+    .map(m => ({ m, a: A.peParts.find(x => x.mat === m), b: B.peParts.find(x => x.mat === m) })).filter(x => x.a && x.b);
+  if (!mats.length) return null;
+  const apply = (R, sel, key, f, ph) => {
+    const d = Float32Array.from(R.dRac), c = f * Math.cos(ph) - 1, s = f * Math.sin(ph);
+    for (const x of sel) { const P = x[key]; for (let i = 0; i < Math.min(d.length, P.dRac.length); i++) d[i] += c * P.dRac[i] + (P.dRacI ? s * P.dRacI[i] : 0); }
+    return { ...R, dRac: d };
+  };
+  const vals = [metrics(null, null, A, B, jo).ac];
+  const sets = [...mats.map(x => [x]), ...(mats.length > 1 ? [mats] : [])];
+  for (const sel of sets) {
+    const u = Math.max(...sel.map(x => x.a.unc)), turn = sel.some(x => x.a.src !== 'lit');
+    for (const f of [1 / u, 1, u]) for (const ph of turn ? [-PHASE, 0, PHASE] : [0])
+      if (f !== 1 || ph !== 0) vals.push(metrics(null, null, apply(A, sel, 'a', f, ph), apply(B, sel, 'b', f, ph), jo).ac);
+  }
+  return [Math.min(...vals), Math.max(...vals), mats.map(x => x.a)];
+}
+export const rangeTxt = rg => (rg ? `${rg[0].toPrecision(2)}–${rg[1].toPrecision(2)}` : '');
+
 // echoes offered for the 'echo' window: expected arrivals in the reference and the defect structure
 export function echoChoices(app, ref, def) {
   const out = [];
@@ -74,9 +101,9 @@ export function verdict(app, p) {
   const I = defOf(app.P), rows = [];
   const jo = judgeOpts(app, p.A, p.B);
   const m1 = metrics(p.A.optics, p.B.optics, p.A.r1, p.B.r1, jo), m3 = p.A.r3 && p.B.r3 ? metrics(p.A.optics, p.B.optics, p.A.r3, p.B.r3, jo) : null;
-  const mk = (kind, name, val, noise, note) => { const g = grade(val, noise); rows.push({ kind, name, val, noise, note, g, ok: g?.[1] === 'ok' }); };
+  const mk = (kind, name, val, noise, note, range = null) => { const g = grade(val, noise); rows.push({ kind, name, val, noise, note, g, ok: g?.[1] === 'ok', range }); };
   mk('opt', '광학: 정적 반사율 변화 |R불량/R정상 − 1|', m1.dR, I.noiseR, `측정 레이저 ${calcOf(app.P).probe} nm, RCWA`);
-  mk('1d', '음향 1D 층별 평균: 차이 신호 최대 ÷ 정상 신호 최대', m1.ac, I.noiseA, m1.tWin ? `판정 구간 ${m1.tWin[0].toFixed(0)}–${m1.tWin[1].toFixed(0)} ps (최대 ${m1.tMax.toFixed(0)} ps)${m1.inRange ? '' : ' — 계산 시간 밖'}` : '');
+  mk('1d', '음향 1D 층별 평균: 차이 신호 최대 ÷ 정상 신호 최대', m1.ac, I.noiseA, m1.tWin ? `판정 구간 ${m1.tWin[0].toFixed(0)}–${m1.tWin[1].toFixed(0)} ps (최대 ${m1.tMax.toFixed(0)} ps)${m1.inRange ? '' : ' — 계산 시간 밖'}` : '', acRange(p.A.r1, p.B.r1, jo));
   const HA = app.res3heat?.ref, HB = app.res3heat?.def;
   if (HA && HB) {
     let pk = 0, dmax = 0, ti = 0;
@@ -98,10 +125,11 @@ export function sensNote(app, optics) {
   const s = optics?.sens;
   if (!s?.mats?.length) return null;
   const name = id => app.P.materials.find(m => m.id === id)?.name || id;
-  const top = s.mats[0], unsure = s.mats.filter(r => r.share >= 0.05 && r.src !== 'lit');
+  const unsure = s.mats.filter(r => r.share >= 0.05 && r.src !== 'lit');
   const list = s.mats.filter(r => r.share >= 0.02).map(r => `${name(r.mat)} ${(100 * r.share).toFixed(0)}% (dn/dη ${r.dndeta ? cf(r.dndeta) : '—'}, ${SRC_SHORT[r.src] || r.src})`).join(' · ');
-  const msg = top.share >= 0.9 ? '감지가 거의 한 재료에서 일어나 판정 %(정상 대비 비율)는 그 계수의 크기와 거의 무관합니다 (위상은 신호 모양에 영향).'
-      : `여러 재료가 감지에 기여해 판정 %가 재료끼리의 계수 비에 따라 달라질 수 있습니다${unsure.length ? ` (${unsure.map(r => name(r.mat)).join(', ')}: ${Math.max(...unsure.map(r => r.unc))}배 범위)` : ''}.`;
+  // the share is of the whole detection; the defect echo can be read in a different layer than the reference peak, so
+  // a dominant share does not by itself make the verdict % independent of the coefficient (1D shows the actual range)
+  const msg = `실제 신호 크기는 이 계수에 비례합니다${unsure.length ? ` (${unsure.map(r => name(r.mat)).join(', ')}: ${Math.max(...unsure.map(r => r.unc))}배 범위)` : ''}. 판정 %(정상 대비)가 계수에 얼마나 흔들리는지는 1D 판정 줄의 "계수 범위"에 나옵니다 — 불량 메아리를 읽는 층과 정상 신호 최대를 만드는 층이 다르면 크게 흔들립니다.`;
   return h('div', { class: 'small muted', style: 'margin-top:6px' }, `감지 재료 (프로브 ${s.lam?.toFixed?.(0) ?? ''} nm): ${list}. ${msg}`);
 }
 
@@ -123,10 +151,11 @@ export function verdictView(app) {
       h('tr', {}, ...['검사 방식', '불량 신호', '가정한 잡음', '신호 ÷ 잡음', '판정', '비고'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
       ...v.rows.map(x => h('tr', {},
         h('td', { style: 'padding:6px' }, x.name),
-        h('td', { class: 'mono', style: 'padding:6px' }, x.val == null ? '—' : x.val < 0.01 ? x.val.toExponential(1) + ' %' : x.val.toPrecision(3) + ' %'),
+        h('td', { class: 'mono', style: 'padding:6px' }, x.val == null ? '—' : x.val < 0.01 ? x.val.toExponential(1) + ' %' : x.val.toPrecision(3) + ' %',
+          x.range ? h('div', { class: 'small muted', title: `감지 재료의 광탄성 계수(dn/dη)를 불확실성 범위(${x.range[2].map(r => `${r.mat} ×1/${r.unc}–×${r.unc}${r.src !== 'lit' ? ', 위상 ±30°' : ''}`).join(', ')})로, 하나씩 또 함께 바꿨을 때 이 %의 범위 (1D, 다시 계산 없이)` }, `계수 범위 ${rangeTxt(x.range)} %`) : null),
         h('td', { class: 'mono', style: 'padding:6px' }, x.noise + ' %'),
         h('td', { class: 'mono', style: 'padding:6px' }, x.val == null ? '—' : (x.val / x.noise).toPrecision(2)),
-        h('td', { style: 'padding:6px' }, x.g ? chip(x.g) : '—'),
+        h('td', { style: 'padding:6px' }, x.g ? chip(x.g) : '—', x.range && grade(x.range[0], x.noise)[0] !== grade(x.range[1], x.noise)[0] ? h('div', { class: 'small muted' }, `계수에 따라 ${grade(x.range[0], x.noise)[0]}–${grade(x.range[1], x.noise)[0]}`) : null),
         h('td', { class: 'small muted', style: 'padding:6px' }, x.note)))),
     sensNote(app, p.A.optics),
     h('div', { class: 'small muted', style: 'margin-top:10px' },

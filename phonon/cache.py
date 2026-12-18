@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-CACHE_VERSION = 2      # 2: photo-elastic coefficient per wavelength (materials.pe)
+CACHE_VERSION = 5      # 2: pe per wavelength; 3: SpeM; 4: XI 2.2, carbon DB; 5: no RCWA solution object (was up to 0.5 GB)
 MAX_BYTES = 1.5e9
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOTE = None          # callable(msg): a job shows "optics reused" in its progress line (set by jobs.worker)
@@ -36,8 +36,27 @@ def _dir():
     return d
 
 
+_ENGINE = None
+
+
+def engine_version():
+    """Fingerprint of the optic_RCWA_inspect engine code (aos/*.py size + mtime): a changed or pulled engine does not
+    reuse maps computed by the old one."""
+    global _ENGINE
+    if _ENGINE is None:
+        try:
+            import aos
+            d = os.path.dirname(aos.__file__)
+            _ENGINE = str(sorted((f, os.path.getsize(os.path.join(d, f)), int(os.path.getmtime(os.path.join(d, f))))
+                                 for f in os.listdir(d) if f.endswith('.py')))
+        except Exception:
+            _ENGINE = '?'
+    return _ENGINE
+
+
 def key(ids_pad, n_air, grid, eps, *rest):
     h = hashlib.sha256()
+    h.update(engine_version().encode())
     h.update(str((CACHE_VERSION, ids_pad.shape, str(ids_pad.dtype), n_air, list(grid.mats), float(grid.hx), float(grid.hy),
                   float(grid.hz), dict(grid.info or {}), [(complex(a), complex(b)) for a, b in eps], rest)).encode())
     h.update(np.ascontiguousarray(ids_pad).tobytes())

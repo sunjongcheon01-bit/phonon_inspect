@@ -7,7 +7,7 @@
 //   time          mechanical delay line: N n dwell;   ASOPS: N / scan rate
 import { h, hashOf } from '/optic/web/core/util.js';
 import { defOf, calcOf, setDef, resultKey } from './settings.js';
-import { metrics, judgeOpts, grade, chip } from './compareViews.js';
+import { metrics, judgeOpts, grade, chip, acRange, rangeTxt } from './compareViews.js';
 import { spectrum } from './calcViews.js';
 import { download, dlButton, fileBase } from './export.js';
 
@@ -31,7 +31,7 @@ export function condRow(app, c, res, g) {
   const [fs, S] = spectrum(RA.t.subarray(0, n), d, { t0: m.tWin[0], t1: m.tWin[1], fmax: 400 });
   let tot = 0; for (const v of S) tot += v * v;
   let acc = 0, fmax = fs[fs.length - 1]; for (let i = 0; i < S.length; i++) { acc += S[i] * S[i]; if (acc >= 0.95 * tot) { fmax = fs[i]; break; } }
-  return { ...c, R: res.optA.R, dR: m.dR, ac: m.ac, tWin: m.tWin, fmax, dims: use3 ? '3D' : '1D', sens: res.optA.sens || null };
+  return { ...c, R: res.optA.R, dR: m.dR, ac: m.ac, tWin: m.tWin, fmax, dims: use3 ? '3D' : '1D', sens: res.optA.sens || null, range: use3 ? null : acRange(RA, RB, jo) };
 }
 
 function timing(row, I) {
@@ -89,7 +89,8 @@ export function condView(app, run) {
           const tm = timing(r, I), g = grade(r.ac, I.noiseA);
           return h('tr', { style: r === best ? 'background:var(--ok-bg,#e8f6ee)' : '' },
             ...[`${r.pump} / ${r.probe}`, r.fluence, `${(100 * r.R).toFixed(1)}%`, r.dR == null ? '—' : r.dR.toExponential(1),
-              r.ac.toPrecision(3)].map(x => h('td', { class: 'mono', style: 'padding:3px 8px' }, String(x))),
+              ].map(x => h('td', { class: 'mono', style: 'padding:3px 8px' }, String(x))),
+            h('td', { class: 'mono', style: 'padding:3px 8px', title: r.range ? '괄호: 감지 재료 광탄성 계수의 불확실성 범위에서 이 %의 범위' : '' }, r.ac.toPrecision(3), r.range ? h('span', { class: 'muted' }, ` (${rangeTxt(r.range)})`) : null),
             h('td', { style: 'padding:3px 8px' }, g ? chip(g) : '—'),
             h('td', { class: 'mono small', style: 'padding:3px 8px', title: '프로브 파장에서 감지를 가장 많이 맡는 재료와 그 광탄성 계수 (측정 신호의 크기 · 부호)' }, sensCell(app, r.sens)),
             ...[`${r.tWin[0].toFixed(0)}–${r.tWin[1].toFixed(0)}${r.tWin[0] < 40 ? ' ★' : ''}`, `${r.fmax} GHz`, isFinite(tm.N) ? tm.N.toLocaleString() : '—', `${tm.pts} (${tm.step.toFixed(1)} ps)`, dur(tm.mech), dur(tm.asops)]

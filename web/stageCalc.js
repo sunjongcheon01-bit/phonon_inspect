@@ -11,10 +11,11 @@ import { renderCenter } from './calcViews.js';
 import { acKey, missingMats } from './stageCell.js';
 import { voxFile } from './voxel.js';
 import { runJob, pollJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
-import { calcOf, defOf, setCalc, setDef, defectDef, hasDefect, resultKey, speed } from './settings.js';
+import { calcOf, defOf, setCalc, setDef, defectDef, hasDefect, resultKey, speed, timeStep } from './settings.js';
 import { pairOf, metrics, verdict, judgeOpts, echoChoices } from './compareViews.js';
 import { heatKey, decodeHeat } from './heatViews.js';
 import { parseConds, condRow, condKey } from './condViews.js';
+import { checkPanel } from './checks.js';
 
 export function matsCfg(app) {
   const c = app.cell, out = {};
@@ -34,7 +35,7 @@ export const dur = s => (s < 90 ? `${Math.max(1, s).toFixed(0)}초` : s < 5400 ?
 export const bytes = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixed(1)} GB`);
 
 // Rough cost of a run on this PC class (measured 2026-11): 1D = light optics per voxel row + a tiny FDTD; 3D = full
-// optical maps + the 3D FDTD (settings.speed: compiled kernels or numpy per cell-step, ~140 B per cell). A pair
+// optical maps + the 3D FDTD (settings.speed: compiled kernels or numpy per cell-step, ~180 B per cell held, measured 2026-12-18). A pair
 // doubles memory and takes ~2.2-2.6x the time. RCWA (1D and 3D alike): one eigen-solve per distinct patterned voxel
 // row, ~0.7 s at 121 orders (measured 2026-11-28, ∝ orders^3) - a tapered contact makes every row distinct, so a
 // DRAM cell with 400+ rows spends minutes here; uniform rows are free.
@@ -70,11 +71,11 @@ export function estimates(app) {
   const tOpt = k * layers * speed(app).rcwa * (C.nharm / 121) ** 3 * (C.pump === C.probe ? 1 : 2);
   const t1 = tOpt + k * rows * (0.004 + nxy * 0.6e-6) + 0.5 * k;
   const cells = nxy * (g.nz + Math.round(300 / g.hz) + 3);
-  const vmax = Math.max(1000, ...Object.values(matsCfg(app)).map(m => (m.key && app.server?.materials[m.key]?.vL) || 0));
-  const dt = 0.8 / (vmax * Math.sqrt(2 / (g.hx * 1e-9) ** 2 + 1 / (g.hz * 1e-9) ** 2));
+  const ms = Object.values(matsCfg(app)).map(m => m.key && app.server?.materials[m.key]).filter(Boolean);
+  const dt = timeStep(ms, 1 / (g.hx * 1e-9) ** 2 + 1 / (g.hy * 1e-9) ** 2 + 1 / (g.hz * 1e-9) ** 2, C.atten);
   const steps = C.tEnd * 1e-12 / dt;
   const tFd = cells * steps * speed(app).cs * (pair ? speed(app).pair : 1), t3 = tFd + tOpt + 3 * (t1 - tOpt);
-  return { pair, t1, t3, tOpt, tFd, layers, mem3: cells * 140 * k, cells, steps, vox: g.nx * g.ny * g.nz };
+  return { pair, t1, t3, tOpt, tFd, layers, mem3: cells * 180 * k, cells, steps, vox: g.nx * g.ny * g.nz };
 }
 const WARN_T = 1800, WARN_M = 6e9;
 
@@ -286,7 +287,8 @@ export function rcwaAdvice(app) {
   const g = app.cell?.ref;
   if (!g) return null;
   const C = calcOf(app.P), lam = Math.min(C.pump, C.probe), Lx = g.nx * g.hx, Ly = g.ny * g.hy;
-  const prop = (2 * Math.floor(Lx / lam) + 1) * (2 * Math.floor(Ly / lam) + 1);
+  let prop = 0;                                       // propagating orders: inside the circle (m lam / Lx)^2 + (n lam / Ly)^2 <= 1
+  for (let m = -Math.floor(Lx / lam); m <= Math.floor(Lx / lam); m++) for (let n = -Math.floor(Ly / lam); n <= Math.floor(Ly / lam); n++) if ((m * lam / Lx) ** 2 + (n * lam / Ly) ** 2 <= 1) prop++;
   const Mx = Math.ceil(1.5 * Lx / lam) + 2, My = Math.ceil(1.5 * Ly / lam) + 2;
   const rec = Math.min(g.nx * g.ny, Math.max(81, (2 * Mx + 1) * (2 * My + 1)));
   const warn = [];
@@ -415,7 +417,9 @@ function renderLeft(app) {
   const estEl = h('div', { class: 'small muted', style: 'margin-top:6px' });
   const stale = h('div', { class: 'note', style: 'margin-top:8px' }, '보이는 결과는 이전 설정의 결과입니다 — 다시 계산하세요');
   const advEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' });
+  const chkEl = h('div');
   const refresh = () => {
+    chkEl.replaceChildren(checkPanel(app, [], { busy }));
     const adv = rcwaAdvice(app);
     if (adv?.local) advEl.replaceChildren(h('div', { class: 'muted' }, `국소 박막 근사: 가로 위치마다 아래 막들을 평평한 박막으로 계산합니다 (셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 파장 ${adv.lam} nm${adv.wide ? ' — 적합' : ' — 셀이 파장에 비해 좁아 홀 가장자리 회절이 빠집니다. RCWA를 권합니다'}). RCWA 차수는 쓰지 않습니다.`));
     else if (adv) advEl.replaceChildren(
@@ -466,6 +470,7 @@ function renderLeft(app) {
         h('button', { class: (C.optGroup || 0) === v ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'optGroup', v) }, l)))) : null,
     advEl,
     h('h3', {}, '계산'),
+    chkEl,
     h('div', { style: 'display:grid;gap:6px' },
       h('button', { disabled: busy, onclick: () => runCalc(app, 'optics') }, `빛 흡수 · 측정 감도만 (RCWA)${hasDefect(app) ? ` — ${whichOf(app) === 'def' ? '불량' : '정상'} 구조` : ''}`),
       btn1, btn3),

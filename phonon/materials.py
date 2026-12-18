@@ -1,7 +1,7 @@
 """Material table for picosecond ultrasonics.
 
 Keys follow Cell Stack Studio / optic_RCWA_inspect raster keys (si, ox, sin, poly, w, tin, ...).
-Elastic values: rho [kg/m^3], vL, vT [m/s] (isotropic; Si uses an average, not [100]).
+Elastic values: rho [kg/m^3], vL, vT [m/s] (isotropic; Si uses the [100] values).
 Thermo-elastic source: gamma = 3*B*beta [Pa/K] (relative strength of the photo-thermal stress).
 Optics: complex index n+ik at the pump/probe wavelength, and dn/deta (photo-elastic, complex, d(n+ik)/d strain_zz).
 
@@ -12,12 +12,16 @@ generation in Si-type layers: ELEC below.
 Photo-elastic coefficient (detection) - pe(m, wl) = d eps / d eta_zz seen by a normal-incidence probe (in-plane field),
 per wavelength (added 2026-12-17; before, one dn/deta per material for every wavelength):
   Si, poly-Si, a-Si, SiGe ('model'): strain shifts the interband transitions, d eps / d eta = -XI d eps / dE, the
-      slope taken from the optical DB spectrum of that material at the probe wavelength. XI = 1.9 eV fixed by
+      slope taken from the optical DB spectrum of that material at the probe wavelength. XI = 2.2 eV fixed by
       crystalline Si far below the gap: p12 = 0.017 (3.39 um, Biegelsen; nearly constant down to 1.5 um) ->
-      d eps_xx / d eta_zz = -eps^2 p12 = -2.5 at 1550 nm, where the DB slope is 1.3 /eV. Result for Si: dn/deta
+      d eps_xx / d eta_zz = -eps^2 p12 = -2.49 at 1550 nm, where the DB slope is 1.12 /eV (1.9 eV before
+      2026-12-18 gave -2.13). Beyond the DB (> 1.7 um, where the spectrum is held constant and its slope is zero)
+      the IR value -eps^2 p12 is used. Result for Si: dn/deta
       ~ -8 - 3i at 400 nm (near the E1 resonance at ~365 nm: large, and its phase turns quickly with the wavelength),
       ~ -0.7 at 800 nm (12x smaller). Uncertainty ~2x (the E1 shear splitting and its own deformation potentials are
       not modelled separately); cf. Devos & Cote, PRB 70, 125208 (2004): very strong detection in Si near 400 nm.
+  poly-Si ('est', 3x): the optical DB's poly-Si is the crystalline-Si spectrum (Franta), so its E1 resonance and
+      slope are those of c-Si; real poly has a broader, weaker E1 -> likely smaller |pe| near 400 nm.
   SiO2 ('lit'): -n^3 p12 / 2 with p12 = 0.270 (fused silica) -> -0.43, nearly wavelength independent (transparent).
   metals, SiN, high-k, carbon ('est'): the table value dndeta, the same at every wavelength (no measured spectra
       found; a rigid-shift model is not reliable for the free-electron part). Uncertainty ~3x.
@@ -115,7 +119,7 @@ _add('hk',   5680, 7000, 3800, 1.0e6,  2.20 + 0j,     2.15 + 0j,      0.30 + 0j,
 # picosecond ultrasonics (Onto Innovation, 3D NAND ACL). Chosen: rho 1900, E 120 GPa, Poisson 0.25 ->
 # vL = sqrt(E(1-v)/((1+v)(1-2v))/rho) = 8700 m/s, vT = sqrt(E/(2(1+v))/rho) = 5030 m/s. E 60 / 250 GPa -> vL 6.2 / 12.5
 # km/s: edit vL, vT in the cell stage for a given process. gamma = 3 B beta with B = 80 GPa, beta ~3e-6 /K.
-# n, k: ROUGH (sp2-rich ACL absorbs in the visible, n ~1.9-2.2; k ~0.4 at 400 nm, ~0.15 at 800 nm), no optical DB
+# n, k: ROUGH (sp2-rich ACL absorbs in the visible, n ~1.9-2.2; k ~0.4 at 400 nm, ~0.15 at 800 nm); RCWA uses the optical DB entry c (Hagemann) since 2026-12-18
 # entry in optic_RCWA_inspect, so this table's n + ik is used. kth ~1 W/mK (amorphous carbon films 0.5-2),
 # cv = 1.9 g/cm^3 x 0.75 J/gK. alpha100, dn/deta, dndT: guesses like the others.
 _add('c',    1900, 8700, 5030, 0.7e6,  1.95 + 0.45j,  2.10 + 0.15j,   0.50 + 0.20j, ('carbon', 'acl', 'ac', 'a-c', 'amc', 'apf'),
@@ -155,8 +159,8 @@ def elec(m):
 
 
 # photo-elastic detection per wavelength (see the module notes)
-XI = {'si': 1.9, 'poly': 1.9, 'asi': 1.9, 'sige': 1.9}       # eV: d eps / d eta = -XI d eps / dE
-PE_SRC = {'ox': 'lit', **{k: 'model' for k in XI}}            # others: 'est'
+XI = {'si': 2.2, 'poly': 2.2, 'asi': 2.2, 'sige': 2.2}       # eV: d eps / d eta = -XI d eps / dE
+PE_SRC = {'ox': 'lit', **{k: 'model' for k in XI}, 'poly': 'est'}            # others: 'est'
 UNC = {'model': 2.0, 'lit': 1.3, 'est': 3.0}                  # rough factor of uncertainty
 
 
@@ -168,6 +172,8 @@ def pe(m, wl, eps_fn=None):
     """d eps / d eta_zz (complex) of material m at wavelength wl (nm). eps_fn(wl) -> complex permittivity of m (the
     optical DB, see optics_rcwa.eps_of); without it, or for non-model materials, 2 n dndeta of the table."""
     xi = XI.get(m.fam or m.key)
+    if xi and eps_fn is not None and wl + 3.0 > 1700:            # beyond the optical DB: infrared p12 = 0.017
+        return -complex(eps_fn(wl)) ** 2 * 0.017
     if xi and eps_fn is not None:
         try:
             d = 3.0

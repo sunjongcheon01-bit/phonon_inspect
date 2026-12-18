@@ -4,12 +4,15 @@ Velocity-stress staggered grid (Virieux), 2nd order, isotropic, in SI units (len
   * x, y periodic (the grid is one period / supercell of the array)
   * top: void cells (air) above the surface -> stress-free surface (vacuum formalism; also inside open holes)
   * bottom: substrate extended and damped by a sponge layer (absorbing)
-Generation: instantaneous photo-thermal stress sigma_ii = -gamma * q at t = 0, q = absorbed pump energy density
-(Beer-Lambert per column, relative units).
-Detection (Thomsen-type, Born approximation, laterally averaged):
-  dR(t) ~ Re[ i k0 * sum_z  < 2 n dn/deta * eta_zz >_xy (z, t) * E^2(z) * dz ],  E^2 = exp(2 i k0 int n_avg dz)
-plus the mean surface displacement u_s(t) (interferometric / beam-distortion detection).
-Absolute dR/R is not meaningful (gamma, dn/deta are placeholders); shapes and timing are.
+Generation: instantaneous photo-thermal stress sigma_ii = -gamma * dT (dT from the absorbed pump energy per incident
+fluence, RCWA or local thin-film optics), plus electronic (deformation-potential) stress in Si-type layers and hot-
+electron spreading in metals when ELECTRONIC is on. 'simple' optics (Beer-Lambert per column) is kept for tests.
+Detection (optics='rcwa'): dR/R = Re[ sum Dpe * eta_zz + sum Dif * u_z ], Dpe from the probe field and the
+photo-elastic coefficient per wavelength (materials.pe), Dif from moving interfaces. Only eta_zz enters (in-plane
+strain and sidewall motion are not detected yet). gamma, the deformation potentials and dn/deta are approximate,
+so absolute dR/R carries their uncertainty; shapes and timing are reliable.
+Stability: the viscous (Kelvin-Voigt) update is explicit; large attenuation with small dz can diverge - the run stops
+with FloatingPointError when the signal is no longer finite.
 
 A 1D effective-medium run is the same solver on a 1 x 1 lateral grid with laterally averaged properties.
 """
@@ -25,18 +28,23 @@ NM = 1e-9
 # Electronic (deformation-potential) generation in Si-type semiconductors (materials.ELEC): set per job from
 # settings['elec'] (jobs.worker; each job is its own process). Off keeps the purely thermal source.
 ELECTRONIC = False
+SPONGE_RATE = 5e11       # 1/s, absorbing-layer damping rate at its deepest cell (see _setup)
 CARRIER_T = 10e-12        # carrier diffusion during the generation: depth smoothing over sqrt(D * CARRIER_T)
 
 
 def _smooth_rows(a, mask, L_rows):
-    """Gaussian smoothing of a (nz, ...) along axis 0 over L_rows (sigma), within mask (the carriers' material)."""
+    """Gaussian smoothing of a (nz, ...) along axis 0 over L_rows (sigma), within mask (the carriers' material).
+    Normalised convolution keeps the shape inside the material; each column is then rescaled to its original integral
+    so the energy (carriers) is conserved (without it up to 20 % was lost at surfaces and interfaces, audit 2026-12-18)."""
     if L_rows < 0.3:
         return a
     from scipy.ndimage import gaussian_filter1d
     m = mask.astype(float)
     num = gaussian_filter1d(a * m, L_rows, axis=0, mode='nearest')
     den = gaussian_filter1d(m, L_rows, axis=0, mode='nearest')
-    return np.where(mask, num / np.maximum(den, 1e-12), 0.0)
+    out = np.where(mask, num / np.maximum(den, 1e-12), 0.0)
+    s0, s1 = (a * m).sum(axis=0), out.sum(axis=0)
+    return out * np.where(np.abs(s1) > 0, s0 / np.where(np.abs(s1) > 0, s1, 1.0), 1.0)
 
 
 def _pe_tab(mats, wl):
@@ -44,8 +52,16 @@ def _pe_tab(mats, wl):
     try:
         from .optics_rcwa import pe_table
         return pe_table(mats, wl)
-    except Exception:
+    except Exception as e:                       # without the optical DB: the table constants (Si family off by ~4x)
+        import warnings
+        warnings.warn(f'photo-elastic coefficients from the material table (optical DB unavailable: {e})')
         return np.array([0j] + [M.pe(M.get(m), wl) for m in mats])
+
+
+def _check_finite(v, t):
+    if not np.isfinite(v):
+        raise FloatingPointError(f'계산이 발산했습니다 ({t * 1e12:.0f} ps에서 신호가 무한대/NaN). 감쇠 배율을 줄이거나 '
+                                 '깊이 복셀 dz를 키우세요 (감쇠가 큰 재료에서 dz가 작으면 시간 간격이 불안정해집니다).')
 
 
 def _props(grid, wl, probe_wl=None):
@@ -113,7 +129,7 @@ def _scale_buried(grid, maps, wl, role):
         maps['qmax'] *= k; maps['qsum'] *= k; maps['A'] *= k
     if role in ('probe', 'both'):
         k = f['det']
-        for key in ('Wpe', 'Wif', 'Spe', 'Sif', 'ssec', 'sprof'):
+        for key in ('Wpe', 'Wif', 'Spe', 'SpeM', 'Sif', 'ssec', 'sprof'):
             if maps.get(key) is not None:
                 maps[key] = maps[key] * k
         maps['smax'] *= k
@@ -133,9 +149,18 @@ def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None,
     k = None
     try:
         eps = [(O.eps_of(m, pump_wl), O.eps_of(m, probe_wl)) for m in grid.mats]
-        k = Ca.key(ids_pad, n_air, grid, eps, float(pump_wl), float(probe_wl), int(nharm), mode, bool(local),
-                   float(O.GROUP_TOL), float(O.GROUP_SKIP_NM), [complex(v) for v in O.pe_table(grid.mats, probe_wl)])
+        kf = lambda md: Ca.key(ids_pad, n_air, grid, eps, float(pump_wl), float(probe_wl), int(nharm), md, bool(local),
+                               float(O.GROUP_TOL), float(O.GROUP_SKIP_NM), [complex(v) for v in O.pe_table(grid.mats, probe_wl)])
+        k = kf(mode)
         hit = Ca.load(k)
+        if hit is None and mode == '1d':
+            # the full 3D maps of the same structure and settings (e.g. from "optics only" or a 3D run) give the row
+            # summaries exactly (optics_local.summarize) - no second RCWA solve
+            h3 = Ca.load(kf('3d'))
+            if h3 is not None:
+                from .optics_local import summarize
+                s0 = summarize(h3[0], ids_pad, len(grid.mats))
+                hit = (s0, s0) if h3[1] is h3[0] else (s0, summarize(h3[1], ids_pad, len(grid.mats)))
         if hit is not None:
             Ca.HITS += 1
             if Ca.NOTE:
@@ -233,6 +258,7 @@ class Sim:
             nidx, pe = col(f @ P['nidx']), col(f @ P['pe'])
             dV, dA = grid.hx * grid.hy * hz, grid.hx * grid.hy
             self.Dpe = col(probe['Spe'] * dV).astype(np.complex64)
+            self.DpeM = probe['SpeM'] * dV if probe.get('SpeM') is not None else None   # (nz, nmats+1), per material
             self.Dif = col(probe['Sif'] * dA).astype(np.complex64)
             self.dT = None
             k0 = 2 * np.pi / (wl * NM)
@@ -261,6 +287,11 @@ class Sim:
             dV, dA = grid.hx * grid.hy * hz, grid.hx * grid.hy       # nm^3, nm^2
             Dpe, Dif = probe['Wpe'] * dV, probe['Wif'] * dA          # dR/R per eta, per nm of u_z
             if effective_1d:
+                if ids.shape == Dpe.shape:
+                    nm1 = len(grid.mats) + 1
+                    self.DpeM = np.stack([np.bincount(ids[k].ravel(), weights=Dpe[k].real.ravel().astype(float), minlength=nm1)
+                                          + 1j * np.bincount(ids[k].ravel(), weights=Dpe[k].imag.ravel().astype(float), minlength=nm1)
+                                          for k in range(ids.shape[0])])
                 Dpe, Dif = Dpe.sum(axis=(1, 2), keepdims=True), Dif.sum(axis=(1, 2), keepdims=True)
             self.Dpe, self.Dif = Dpe.astype(np.complex64), Dif.astype(np.complex64)
         elif optics != 'simple':
@@ -348,9 +379,25 @@ class Sim:
         self.myz = hmean(mu, r(mu, -1, 1), mzn, r(mzn, -1, 1)).astype(dt_)
         self.lam = lam.astype(dt_)
         self.l2m = (lam + 2 * mu).astype(dt_)
-        vmax = float(np.sqrt(np.max((lam + 2 * mu) / np.where(rho > 0, rho, np.inf))))
+        # fastest speed: of the cells, and of every material on the grid's list (a depth-cut grid that lost the
+        # substrate keeps the uncut grid's clock; cell values - averaged rows - never exceed their materials')
+        vmax = max(float(np.sqrt(np.max((lam + 2 * mu) / np.where(rho > 0, rho, np.inf)))),
+                   max((M.get(m).vL for m in grid.mats if M.get(m).rho > 0), default=0.0))
         inv = 1 / self.dz ** 2 + (0 if self.nx == 1 else 1 / self.dx ** 2) + (0 if self.ny == 1 else 1 / self.dy ** 2)
         self.dt = cfl / (vmax * np.sqrt(inv))
+        # explicit Kelvin-Voigt viscosity: a cell with speed v and relaxation time tau is stable for
+        # (dt v sqrt(inv))^2 (1 + 2 tau / dt) <= 1; with the same cfl margin: dt <= sqrt(tau^2 + dtc^2) - tau,
+        # dtc = cfl / (v sqrt(inv)). Without it large attenuation or a fine dz diverged (verification 2026-12-18).
+        # Taken per MATERIAL of grid.mats (not per cell): a depth-cut or tiled grid with the same material list gets the
+        # same time step, so runs that are compared or stepped together stay on one clock (cell values - averaged
+        # rows and faces - never exceed their materials' tau).
+        if atten and float(np.max(tauv)) > 0:
+            w2 = (2 * np.pi * 100e9) ** 2
+            for m in map(M.get, grid.mats):
+                if m.rho > 0 and m.vL > 0:
+                    tau_m = 2 * m.vL * m.alpha100 / w2 * atten
+                    dtc = cfl / (m.vL * np.sqrt(inv))
+                    self.dt = min(self.dt, float(np.sqrt(tau_m ** 2 + dtc ** 2) - tau_m))
         self.vmax = vmax
         sh = rho.shape
         z = lambda: np.zeros(sh, dt_)
@@ -375,7 +422,10 @@ class Sim:
         rr = np.clip((np.arange(self.nz) - (self.nz - self.nsp)) / max(self.nsp, 1), 0, 1)
         if self.nsp_top:
             rr = np.maximum(rr, np.clip((self.nsp_top - np.arange(self.nz)) / self.nsp_top, 0, 1))
-        d[:] = 1 - 0.06 * rr ** 2
+        # damping per unit TIME (it was 0.06 per step: with a coarse dz the time step is longer, fewer steps fall in the
+        # layer and up to 8 % came back at dz 5 nm; 2026-12-18). Measured (1D W/Si, surface signal vs a 4 um substrate):
+        # dz 5 / 2.5 / 1 / 0.5 nm -> 0.46 / 0.16 / 0.05 / 0.03 % (before: 6.5 / 0.55 / 0.06 %).
+        d[:] = np.exp(-SPONGE_RATE * self.dt * rr ** 2)
         self.damp = d[:, None, None]
         self.k0 = k0
         # E^2(z) with the laterally averaged index, z at cell centres measured from the top of the grid
@@ -489,6 +539,21 @@ class Sim:
             inv = np.where(M > 0, 1.0 / (2 * np.where(M > 0, M, 1)), 0.0)
         return (sig - Z * vc) * inv, (sig + Z * vc) * inv
 
+    def comps_at(self, iy, ix):
+        """(eta_zz, down part, up part) on the columns iy x ix only (nz, len(iy), len(ix)): the same values as
+        strain() / split_strain() there (both are local in z), without computing the whole grid (frame storage)."""
+        sel = np.ix_(np.arange(self.nz), iy, ix)
+        uz, vz, M, bz = self.uz[sel], self.vz[sel], self.l2m[sel], self.bz[sel]
+        eta = self._dzm(uz) / self.dz
+        rho = np.where(bz > 0, 1.0 / np.where(bz > 0, bz, 1), 0.0)
+        vc = vz.copy()
+        vc[1:] = 0.5 * (vz[1:] + vz[:-1])
+        Z = np.sqrt(np.maximum(M, 0) * rho)
+        sig = self.szz[sel]
+        with np.errstate(divide='ignore', invalid='ignore'):
+            inv = np.where(M > 0, 1.0 / (2 * np.where(M > 0, M, 1)), 0.0)
+        return eta, (sig - Z * vc) * inv, (sig + Z * vc) * inv
+
     def column_signal(self):
         """Each surface position's share of dR/R (sum over depth of Re(Dpe) eta + Re(Dif) uz), (ny, nx); None without
         3D RCWA sensitivity maps. Summed over the surface it is the measured dR/R under uniform illumination."""
@@ -531,6 +596,7 @@ class Sim:
         for n in range(nsteps + 1):
             if n % every == 0:
                 self._record(T, dR, us, etaz)
+                _check_finite(dR[-1], self.t)
                 if on_rec:
                     on_rec(self.t * 1e12, self)
             if n in snaps_at:
@@ -567,6 +633,7 @@ def run_lockstep(sims, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), on_snap=None, cb=
         if n % every == 0:
             for s, rc in zip(sims, recs):
                 s._record(*rc)
+                _check_finite(rc[1][-1], s.t)
             if on_rec:
                 on_rec(sims[0].t * 1e12, sims)
         if n in snaps_at and on_snap:

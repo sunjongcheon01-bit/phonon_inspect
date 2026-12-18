@@ -1,0 +1,131 @@
+// Pre-calculation check ("계산 전 점검"): the things that make a result quietly wrong, gathered in one place on the
+// stage-3 and stage-4 panels, each with a traffic light and, where there is an obvious fix, a button that applies it.
+//   structure / cell   the area does not wrap (seam at the periodic boundary), no repeat found
+//   materials          a material without acoustic properties
+//   thin films         thinner than 3 depth voxels (they vanish or alias)
+//   optics             RCWA orders below the diffracted orders / the recommendation, cell much wider than the light
+//   time               the echo of the deepest interface arrives after the calculation time
+//   time step          the viscous limit shortens the time step with large attenuation / fine dz (stable, slower)
+//   resolution         the probe's Brillouin frequency 2 n v / lambda needs dz <= lambda / (20 n) (10 cells per wave)
+//   detection          most of the detection in materials whose photo-elastic coefficient is only estimated
+//   size               a 3D run that is very large, no compiled kernels
+// Extra items (stage 4: supercell vs spot) are passed in by the caller.
+import { h } from '/optic/web/core/util.js';
+import { missingMats, matProps } from './stageCell.js';
+import { thinFilms } from './voxel.js';
+import { calcOf, defectDef, setCalc, resultKey, timeStep } from './settings.js';
+import { rcwaAdvice, estimates } from './stageCalc.js';
+
+const LV = { ok: ['✓', 'var(--ok-ink,#11734b)'], warn: ['!', 'var(--warn-ink,#8a5a00)'], bad: ['✕', 'var(--bad-ink,#a82424)'], info: ['·', 'var(--muted,#888)'] };
+const nameOf = (app, id) => app.P.materials.find(m => m.id === id)?.name || id;
+const half = x => Math.max(0.5, Math.floor(x * 2) / 2);
+
+// depth (nm) of the deepest interface (a uniform substrate below it gives no echo), sampled on a few columns
+function deepest(g) {
+  const step = Math.max(1, Math.floor(Math.min(g.nx, g.ny) / 8));
+  let kmax = -1;
+  for (let j = 0; j < g.ny; j += step) for (let i = 0; i < g.nx; i += step)
+    for (let k = g.nz - 2; k > kmax; k--) if (g.ids[(k * g.ny + j) * g.nx + i] !== g.ids[((k + 1) * g.ny + j) * g.nx + i]) { kmax = k; break; }
+  return (kmax + 1) * g.hz;
+}
+// how much the viscous limit shortens the 3D time step (fdtd: dt <= sqrt(tau^2 + dtc^2) - tau): 1 = not at all
+export function dtCost(app, g, dz = g.hz) {
+  const ms = g.mats.map(id => matProps(app, id)).filter(Boolean), at = calcOf(app.P).atten;
+  const inv = (1 / dz ** 2 + 1 / g.hx ** 2 + 1 / g.hy ** 2) * 1e18;
+  return ms.length ? timeStep(ms, inv, 0) / timeStep(ms, inv, at) : 1;
+}
+const nAt = (m, wl) => { const n = m.n || {}, a = n['400'], b = n['800']; if (!a || !b) return 1.5; const f = Math.min(1, Math.max(0, (wl - 400) / 400)); return a[0] + f * (b[0] - a[0]); };
+
+// mean slowness (s/m) of the grid's solid voxels, cached on the grid: the deepest echo returns at ~2 D x slowness
+function slowness(app, g) {
+  const key = `_slow_${JSON.stringify(app.P.phonon.matKey)}_${JSON.stringify(app.P.phonon.matEdit)}`;
+  if (g[key] != null) return g[key];
+  const cnt = new Float64Array(g.mats.length + 1), n = g.ids.length, step = Math.max(1, Math.floor(n / 2e6));
+  for (let i = 0; i < n; i += step) cnt[g.ids[i]]++;
+  let s = 0, w = 0;
+  g.mats.forEach((id, i) => { const v = matProps(app, id)?.vL; if (v > 0) { s += cnt[i + 1] / v; w += cnt[i + 1]; } });
+  return (g[key] = w ? s / w : 1 / 6000);
+}
+
+export function checks(app, extra = []) {
+  const out = [];
+  if (!app.server) return [{ lv: 'bad', area: '서버', text: '계산 서버에 연결되지 않았습니다' }];
+  const c = app.cell, g = c?.ref;
+  if (!g) return [{ lv: 'info', area: '셀', text: '복셀을 나누면 점검합니다' }];
+  const C = calcOf(app.P), cellC = app.P.phonon.cell;
+  // structure / cell
+  const Lx = g.nx * g.hx, Ly = g.ny * g.hy;
+  if (c.note) out.push({ lv: 'warn', area: '셀', text: c.note });
+  else out.push({ lv: 'ok', area: '셀', text: `${c.region?.mode === 'unit' ? '단위셀' : '영역 전체'} ${Lx.toFixed(0)} × ${Ly.toFixed(0)} nm${c.nonPeriodic ? ' (영역 자체가 반복 단위)' : ''}` });
+  // materials
+  const miss = missingMats(app);
+  out.push(miss.length ? { lv: 'bad', area: '재료', text: `음향 물성이 없는 재료: ${miss.map(id => nameOf(app, id)).join(', ')} — 셀 · 복셀 단계 오른쪽에서 고르세요` }
+    : { lv: 'ok', area: '재료', text: `재료 ${g.mats.length}개 모두 음향 물성 있음` });
+  // thin films
+  const thin = g._thin ??= thinFilms(g);
+  const dzFix = dz => (dz < g.hz ? [`dz ${dz} nm로 (3D 약 ${Math.max(2, Math.round((g.hz / dz) ** 2 * dtCost(app, g, dz) / dtCost(app, g)))}배 느림)`, () => { cellC.dz = dz; app.changed('cell'); }] : null);
+  if (thin.size) {
+    const tmin = Math.min(...thin.values()), dz = half(tmin / 3 * 2);
+    const fx = dzFix(dz);
+    out.push({ lv: 'warn', area: '얇은 막', text: `깊이 복셀 3칸보다 얇음: ${[...thin].map(([m, t]) => `${nameOf(app, m)} ${t.toFixed(1)} nm`).join(', ')} (dz ${g.hz} nm)`, fix: fx });
+  } else out.push({ lv: 'ok', area: '얇은 막', text: `모든 막이 깊이 복셀 3칸 이상 (dz ${g.hz} nm)` });
+  // the viscous limit on the time step (stable, but slower)
+  const dc = dtCost(app, g);
+  if (dc > 1.3) out.push({ lv: 'warn', area: '시간 간격', text: `감쇠(배율 ${C.atten})가 커서 시간 간격이 ${dc.toFixed(1)}배 짧아집니다 (안정하지만 그만큼 느림) — 감쇠 배율 범위를 보는 것이 아니면 1 근처를 권함` });
+  else if (dc > 1.02) out.push({ lv: 'ok', area: '시간 간격', text: `감쇠 때문에 시간 간격 ${Math.round(100 * (1 - 1 / dc))}% 짧음 (안정 조건)` });
+  // optics
+  const adv = rcwaAdvice(app);
+  if (adv?.local) out.push(adv.wide ? { lv: 'ok', area: '광학', text: `국소 박막 근사 (셀이 파장의 ${(Math.min(adv.Lx, adv.Ly) / adv.lam).toFixed(0)}배)` }
+    : { lv: 'warn', area: '광학', text: '국소 박막 근사인데 셀이 파장에 비해 좁아 회절이 빠집니다', fix: ['RCWA로', () => setCalc(app, 'optMode', 'rcwa')] });
+  else if (adv) {
+    const low = C.nharm < adv.prop || C.nharm < adv.rec * 0.6;
+    const conv = app.res3conv?.rows?.length;
+    out.push(low ? { lv: C.nharm < adv.prop ? 'bad' : 'warn', area: '광학', text: `RCWA 차수 ${C.nharm} — ${C.nharm < adv.prop ? `셀 밖으로 나가는 회절 차수(${adv.prop}개)보다 적음` : `추천(약 ${adv.rec})보다 적음`}`, fix: [`${adv.rec} 쓰기`, () => setCalc(app, 'nharm', adv.rec)] }
+      : adv.wide ? { lv: 'warn', area: '광학', text: `셀이 파장의 ${(Math.min(adv.Lx, adv.Ly) / adv.lam).toFixed(0)}배 — RCWA가 무겁고 정반사만 받음`, fix: ['국소 박막 근사로', () => setCalc(app, 'optMode', 'local')] }
+        : { lv: 'ok', area: '광학', text: `RCWA 차수 ${C.nharm} (추천 약 ${adv.rec})${conv ? ' · 수렴 확인함' : ''}` });
+  }
+  // time: the echo of the deepest interface
+  // x 1.15: in thin repeated films a short pulse travels up to ~15 % slower than the long-wave average (OP: 677 vs 606 ps)
+  const D = g._deep ??= deepest(g), tEcho = 2 * D * 1e-9 * slowness(app, g) * 1e12 * 1.15;
+  if (D > 0 && C.tEnd < tEcho) {
+    const t = Math.ceil(tEcho * 1.05 / 50) * 50;
+    out.push({ lv: 'warn', area: '시간', text: `맨 아래 경계(깊이 ${D.toFixed(0)} nm) 메아리 약 ${tEcho.toFixed(0)} ps가 계산 시간 ${C.tEnd} ps 밖`, fix: [`${t} ps로`, () => setCalc(app, 'tEnd', t)] });
+  } else out.push({ lv: 'ok', area: '시간', text: D > 0 ? `계산 시간 ${C.tEnd} ps ≥ 맨 아래 경계 메아리 약 ${tEcho.toFixed(0)} ps` : '경계 없음 (기판만)' });
+  // detection coefficients (from the last optics of this structure)
+  const r0 = app.res3s?.ref, sens = r0 && r0.key === resultKey(app, 'ref') ? r0.optics?.sens : null;   // only for these settings
+  if (sens?.mats?.length) {
+    // depth resolution of the probe's Brillouin wave in the detecting materials: dz <= lambda / (20 n)
+    const need = Math.min(...sens.mats.filter(r => r.share >= 0.05).map(r => { const m = matProps(app, r.mat); return m ? C.probe / (20 * nAt(m, C.probe)) : Infinity; }));
+    if (isFinite(need) && g.hz > need * 1.1) {
+      const dz = half(need);
+      out.push({ lv: 'warn', area: '깊이 해상', text: `측정 레이저 ${C.probe} nm의 Brillouin 파(감지 재료)를 dz ${g.hz} nm로는 덜 풉니다 — 신호 모양이 수십 % 틀릴 수 있음, dz ≤ ${need.toFixed(1)} nm 권장`, fix: dzFix(dz) });
+    } else if (isFinite(need)) out.push({ lv: 'ok', area: '깊이 해상', text: `dz ${g.hz} nm ≤ Brillouin 파 기준 ${need.toFixed(1)} nm` });
+    const est = sens.mats.filter(r => r.src === 'est'), share = est.reduce((a, r) => a + r.share, 0), top = sens.mats[0];
+    out.push(share > 0.3 ? { lv: 'warn', area: '감지 계수', text: `감지의 ${(100 * share).toFixed(0)}%가 계수 추정값 재료(${est.map(r => nameOf(app, r.mat)).join(', ')}) — 신호 크기 ±3배` }
+      : { lv: 'ok', area: '감지 계수', text: `감지 ${nameOf(app, top.mat)} ${(100 * top.share).toFixed(0)}% (${top.src === 'lit' ? '문헌값' : top.src === 'model' ? '스펙트럼 계산 ±2배' : '추정 ±3배'})` });
+  }
+  // defect
+  const d = defectDef(app);
+  if (d?.error) out.push({ lv: 'bad', area: '불량', text: d.error });
+  // size / engine
+  const e = estimates(app);
+  if (e && (e.t3 > 1800 || e.mem3 > 6e9)) out.push({ lv: 'warn', area: '3D 크기', text: `3D가 큼 (메모리 약 ${(e.mem3 / 1e9).toFixed(1)} GB) — 복셀을 키우거나 1D로` });
+  if (!app.server.caps?.includes('numba')) out.push({ lv: 'warn', area: '엔진', text: '빠른 계산 엔진(numba) 없음 — 3D가 약 60배 느림' });
+  return [...out, ...extra];
+}
+
+// The panel: one summary line (counts), the rows below it; opens by itself when something needs attention.
+export function checkPanel(app, extra = [], { busy = false } = {}) {
+  const items = checks(app, extra), n = k => items.filter(i => i.lv === k).length;
+  const worst = n('bad') ? 'bad' : n('warn') ? 'warn' : 'ok';
+  const det = h('details', { class: 'panel', style: 'padding:6px 8px;margin:6px 0 10px' });
+  if (worst !== 'ok') det.open = true;
+  det.append(
+    h('summary', { style: 'cursor:pointer;font-weight:600' }, h('span', { style: `color:${LV[worst][1]}` }, worst === 'ok' ? '✓ ' : worst === 'warn' ? '! ' : '✕ '),
+      '계산 전 점검', h('span', { class: 'small muted', style: 'font-weight:400' }, `  확인 ${n('ok')} · 주의 ${n('warn')} · 문제 ${n('bad')}`)),
+    ...items.map(i => h('div', { class: 'small', style: 'display:flex;gap:6px;align-items:baseline;margin-top:4px' },
+      h('b', { style: `color:${LV[i.lv][1]};width:10px;flex:none;text-align:center` }, LV[i.lv][0]),
+      h('span', { class: 'muted', style: 'flex:none;width:52px' }, i.area),
+      h('span', { style: 'flex:1' }, i.text, i.fix ? h('button', { class: 'ghost small', disabled: busy, style: 'margin-left:6px', onclick: i.fix[1] }, i.fix[0]) : null))));
+  return det;
+}

@@ -83,7 +83,7 @@ def super_maps(mA, mB, N, g, spot, offset=(0.0, 0.0)):
     pump = dict(mode='3d', nx=NX, ny=NY, nz=nz, q=q, qsum=float(q.sum() * dV / A), R=pA['R'], A=pA['A'],
                 qsec=q[:, jm, :].copy(), qprof=q.mean(axis=(1, 2)), qmax=float(q.max()),
                 Wpe=Wpe, Wif=Wif, ssec=aW[:, jm, :].copy(), sprof=aW.sum(axis=(1, 2)), smax=float(aW.max()),
-                Ip=Ip, Iq=Iq, lam=sA.get('lam'), mats=sA.get('mats'), sshare=sA.get('sshare'))   # (detection share: unit cell)
+                Ip=Ip, Iq=Iq, lam=sA.get('lam'), mats=sA.get('mats'), sshare=sA.get('sshare'), buried=pA.get('buried'))   # (detection share: unit cell)
     return pump, pump if sA is pA else dict(pump, R=sA['R'])
 
 
@@ -99,6 +99,10 @@ class Tiled:
 
     def _t(self, a):
         return np.tile(a, (1, self.N, self.N)) if a.ndim == 3 else np.tile(a, (self.N, self.N))
+
+    def index_maps(self):
+        """Unit-cell column of every supercell row / column (y, x)."""
+        return np.arange(self.ny) % self.sim.ny, np.arange(self.nx) % self.sim.nx
 
     @property
     def uz(self):
@@ -216,6 +220,13 @@ class Mirrored:
 
     def _u(self, a):
         return unfold(a, *self.m)
+
+    def index_maps(self):
+        """Kept-part column of every full-supercell row / column (y, x), as unfold places them."""
+        mx, my, X0, Y0 = self.m
+        ix = unfold(np.arange(self.sim.nx)[None, :], mx, False, X0, 0)[0]
+        iy = unfold(np.arange(self.sim.ny)[:, None], False, my, 0, Y0)[:, 0]
+        return iy, ix
 
     @property
     def uz(self):

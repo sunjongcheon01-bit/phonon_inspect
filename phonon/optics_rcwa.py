@@ -34,7 +34,8 @@ from aos import rcwa as _rcwa, materials as _omat, lattice as _lat  # noqa: E402
 # Studio material id -> optical DB id (same as optic_RCWA_inspect web/model/materials.js DEFAULT_MAP)
 OPT_MAP = {'si': 'si', 'ox': 'sio2', 'sin': 'sin', 'gox': 'sio2', 'tin': 'tin', 'w': 'w', 'poly': 'psi', 'mold': 'sio2',
            'hk': 'hfo2', 'be': 'tin', 'te': 'tin', 'sige': 'sige', 'sacn': 'sin', 'ctn': 'sin', 'cu': 'cu',
-           'sio2': 'sio2', 'polysi': 'psi', 'zro2': 'zro2', 'hfo2': 'hfo2', 'asi': 'asi', 'a-si': 'asi', 'asih': 'asi'}
+           'sio2': 'sio2', 'polysi': 'psi', 'zro2': 'zro2', 'hfo2': 'hfo2', 'asi': 'asi', 'a-si': 'asi', 'asih': 'asi',
+           'c': 'c', 'carbon': 'c', 'acl': 'c'}
 
 
 def eps_of(mat, lam):
@@ -195,6 +196,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     else:
         qm = np.zeros((nz, nm1))
         Spe = np.zeros(nz, complex)
+        SpeM = np.zeros((nz, nm1), complex)                   # Spe split by material (coefficient-range estimate)
         Sif = np.zeros(nz, complex)
     qsec, ssec = np.zeros((nz, nx)), np.zeros((nz, nx))
     qprof, sprof = np.zeros(nz), np.zeros(nz)
@@ -221,6 +223,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
         else:
             qm[k] = np.bincount(idk.ravel(), weights=qk.ravel(), minlength=nm1)
             Spe[k] = Wk.sum()
+            SpeM[k] = np.bincount(idk.ravel(), weights=Wk.real.ravel(), minlength=nm1) + 1j * np.bincount(idk.ravel(), weights=Wk.imag.ravel(), minlength=nm1)
     # faces between k and k+1 moving down by u (shifting-boundary perturbation, Johnson et al. PRE 65 066611):
     #   integral d_eps E.E dV -> u dA [ (eps_a - eps_b) E_t.E_t  -  (1/eps_a - 1/eps_b) D_z D_z ]
     # E_t and D_z = eps E_z are continuous; both are taken as the mean of the values just above and just below.
@@ -243,9 +246,9 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     if verbose:
         print(f'  RCWA λ={lam:.0f} nm, {len(mn)} harmonics, {len(st.layers)} layers ({len(st.rasters)} distinct), '
               f'{mode}: R={Rm:.3f}, absorbed in stack+sub={Am:.3f}, sum q dV/A on grid={qsum:.3f}', flush=True)
-    out.update(lam=float(lam), mats=list(mats), sshare=share / (share[1:].sum() or 1.0), R=Rm, A=Am, qsum=qsum, r=rp, sol=sol, qsec=qsec, ssec=ssec, qprof=qprof, sprof=sprof, qmax=qmax, smax=smax)
+    out.update(lam=float(lam), mats=list(mats), sshare=share / (share[1:].sum() or 1.0), R=Rm, A=Am, qsum=qsum, r=rp, qsec=qsec, ssec=ssec, qprof=qprof, sprof=sprof, qmax=qmax, smax=smax)
     if full:
         out.update(q=q, Wpe=Wpe, Wif=Wif, G=G)
     else:
-        out.update(qm=qm, Spe=Spe, Sif=Sif)
+        out.update(qm=qm, Spe=Spe, SpeM=SpeM, Sif=Sif)
     return out

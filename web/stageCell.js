@@ -4,7 +4,7 @@
 import { h } from '/optic/web/core/util.js';
 import { thinFilms } from './voxel.js';
 import { framed, hline } from './axes.js';
-import { speed, calcOf } from './settings.js';
+import { speed, calcOf, timeStep } from './settings.js';
 import { estimates } from './stageCalc.js';
 
 const PROPS = [['rho', 'ρ (kg/m³)', 1], ['vL', 'vL (m/s)', 1], ['vT', 'vT (m/s)', 1], ['alpha100', 'α₁₀₀ (1/m)', 1e4], ['gamma', '3Bβ (Pa/K)', 1e5], ['kth', 'k 열전도 (W/m·K)', 1], ['cv', 'ρc (J/m³K)', 1e5]];
@@ -49,7 +49,7 @@ function estimate(app) {
   if (!mats.length) return null;
   const vLmin = Math.min(...mats.map(m => m.vL)), vTmin = Math.min(...mats.map(m => m.vT)), vmax = Math.max(...mats.map(m => m.vL));
   const dx = g.hx * 1e-9, dy = g.hy * 1e-9, dz = g.hz * 1e-9;
-  const dt3 = 0.8 / (vmax * Math.sqrt(1 / dx ** 2 + 1 / dy ** 2 + 1 / dz ** 2)), dt1 = 0.8 * dz / vmax;
+  const at = calcOf(app.P).atten, dt3 = timeStep(mats, 1 / dx ** 2 + 1 / dy ** 2 + 1 / dz ** 2, at), dt1 = timeStep(mats, 1 / dz ** 2, at);
   const cells = g.nx * g.ny * (g.nz + Math.round(300 / g.hz) + 3);
   const t = 800e-12, steps3 = t / dt3;
   return { f1: vLmin / (10 * dz) / 1e9, f3: vTmin / (10 * Math.max(dx, dy, dz)) / 1e9, cells, steps3: Math.round(steps3),

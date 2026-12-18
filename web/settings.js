@@ -65,3 +65,17 @@ export const speed = app => {
   // measured on this PC by the last jobs (phonon/cache.py): FDTD per cell-step, RCWA per distinct layer at 121 orders
   return { cs: nb ? (m.fdtd || 6e-9) : 2.7e-7, pair: nb ? 2.2 : 2.6, rcwa: m.rcwa || 0.7, measured: !!(m.fdtd || m.rcwa) };
 };
+
+// FDTD time step (s) as fdtd.Sim._setup: CFL 0.8 with the fastest material, and with attenuation the explicit
+// viscous limit per material dt <= sqrt(tau^2 + dtc^2) - tau (tau = 2 vL alpha100 / (2 pi 100 GHz)^2 x atten).
+// ms: material properties [{ vL, alpha100 }], inv = sum 1/h^2 over the directions used (1/m^2).
+export function timeStep(ms, inv, atten) {
+  const vmax = Math.max(1000, ...ms.map(m => m.vL || 0)), w = 2 * Math.PI * 1e11;
+  let dt = 0.8 / (vmax * Math.sqrt(inv));
+  if (atten > 0) for (const m of ms) {
+    if (!(m.vL > 0)) continue;
+    const tau = 2 * m.vL * (m.alpha100 || 0) / w ** 2 * atten, dtc = 0.8 / (m.vL * Math.sqrt(inv));
+    dt = Math.min(dt, Math.sqrt(tau * tau + dtc * dtc) - tau);
+  }
+  return dt;
+}

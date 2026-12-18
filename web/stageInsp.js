@@ -24,6 +24,7 @@ import { runJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
 import { download, csvColumns, dlButton, fileBase } from './export.js';
 import { decodeHeat } from './heatViews.js';
 import { topView, cscanSpot } from './topViews.js';
+import { checkPanel } from './checks.js';
 
 const singleOf = P => {
   const s = (P.phonon.single ??= {});
@@ -32,6 +33,7 @@ const singleOf = P => {
   if (s.tiles % 2 === 0) s.tiles += 1;           // odd: the defect sits in the middle
   return s;
 };
+const nOdd = x => { const n = Math.max(3, Math.ceil(x)); return n % 2 ? n : n + 1; };
 const dur = s => (s < 90 ? `${Math.max(1, s).toFixed(0)}초` : s < 5400 ? `${(s / 60).toFixed(0)}분` : `${(s / 3600).toFixed(1)}시간`);
 const bytes = b => (b < 1e9 ? `${(b / 1e6).toFixed(0)} MB` : `${(b / 1e9).toFixed(1)} GB`);
 
@@ -210,8 +212,12 @@ function renderLeft(app) {
   const el = document.getElementById('iLeft'), S = singleOf(app.P), I = defOf(app.P), P = app.P, busy = !!app.busy, d = defectDef(app), ok = hasDefect(app);
   const costEl = h('div', { class: 'small muted', style: 'margin-top:6px' }), btn = h('button', { class: 'pri', disabled: busy || !ok, style: 'width:100%', onclick: () => runSuper(app) });
   const sweepBtn = h('button', { disabled: busy || !ok, style: 'width:100%', onclick: () => runSweep(app) });
+  const chkEl = h('div');
   const refresh = () => {
-    const S = singleOf(app.P), c = cost(app, S), A = cellArea(app), L = A ? Math.sqrt(A) * S.tiles : null, e = estimates(app);
+    const S = singleOf(app.P), c = cost(app, S), A = cellArea(app), g0 = app.cell?.ref, L = g0 ? Math.min(g0.nx * g0.hx, g0.ny * g0.hy) * S.tiles : null, e = estimates(app);
+    chkEl.replaceChildren(checkPanel(app, !ok || !S.direct ? [] : [L && L < 1.5 * S.spot
+      ? { lv: 'warn', area: '슈퍼셀', text: `슈퍼셀 폭 약 ${L.toFixed(0)} nm < spot size ${S.spot} nm의 1.5배 — spot이 이웃 슈퍼셀과 겹침`, fix: [`${nOdd(1.5 * S.spot * S.tiles / L)} × ${nOdd(1.5 * S.spot * S.tiles / L)}로`, () => { singleOf(app.P).tiles = nOdd(1.5 * S.spot * S.tiles / L); app.changed('single'); }] }
+      : L ? { lv: 'ok', area: '슈퍼셀', text: `슈퍼셀 폭 약 ${L.toFixed(0)} nm ≥ spot size의 1.5배` } : null].filter(Boolean), { busy }));
     btn.textContent = `슈퍼셀 ${S.tiles} × ${S.tiles} 3D 계산 (정상 + 가운데 불량)${c ? ` — 약 ${dur(c.t)}` : ''}`;
     sweepBtn.textContent = `불량 스윕 실행 (${parseVals(defOf(app.P).sweepVals).length}개 × 약 ${dur(e?.t1 || 5)})`;
     costEl.replaceChildren(c ? `${(c.cells / 1e6).toFixed(1)}백만 칸 × 2 구조 · 메모리 약 ${bytes(c.mem)}${c.sym[0] || c.sym[1] ? ` · 대칭이라 ${c.sym[0] && c.sym[1] ? '1/4' : '1/2'}만 계산 (결과는 전체와 같음)` : ''}${c.optReused ? ' · 광학은 3단계 결과 재사용' : ''}` : '',
@@ -226,6 +232,7 @@ function renderLeft(app) {
   el.replaceChildren(
     h('h2', {}, '불량 검사'),
     h('div', { class: d && !d.error ? 'small' : 'note err', style: 'margin-bottom:8px' }, d ? d.error || d.desc : '불량 구조 없음 — 1단계 결함 케이스에서 불량을 그리세요'),
+    chkEl,
     h('h3', {}, '판정 기준 (가정)'),
     h('div', { class: 'pair' },
       dnum('noiseR', '반사율 반복성 (%)', 0.05, '정적 반사율 측정의 반복 정밀도. 이보다 3배 이상 크면 "보임"'),

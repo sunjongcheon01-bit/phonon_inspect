@@ -72,6 +72,9 @@ def pack_run(r, sim, dims, frame_every):
            'dRac': b64f(highpass(t, r['dR'])), 'usac': b64f(highpass(t, np.array(r['us']) * 1e12)),
            'kSurf': int(r['k_surf']), 'dz': float(r['dz'] * 1e9), 'dt': float(r['dt'] * 1e12), 'steps': int(r['steps']),
            'wall': float(r['wall'])}
+    pp = _pe_parts(r, sim) if dims == '1d' else None
+    if pp:
+        out['peParts'] = pp
     eta = r['eta'][::2]                                       # every 1 ps (records are 0.5 ps)
     out.update(etaNt=int(eta.shape[0]), etaNz=int(eta.shape[1]), eta=b64f(eta), etaT0=float(t[0]), etaDt=float(t[2] - t[0]))
     if r['snaps']:
@@ -80,6 +83,29 @@ def pack_run(r, sim, dims, frame_every):
         q = np.clip(np.round(fr / sc * 127), -127, 127).astype(np.int8)
         out.update(frames=base64.b64encode(q.tobytes()).decode(), frameT=[float(s[0]) for s in r['snaps']],
                    frameShape=list(fr.shape[1:]), frameScale=sc)
+    return out
+
+
+def _pe_parts(r, sim):
+    """1D: the photo-elastic part of dR/R carried by each material that holds >= 1 % of the detection, high-passed
+    as dRac (real part of the weight) and dRacI (with the weight times -i, i.e. what a 90 deg phase turn adds).
+    dR is linear in each material's dn/deta, so the page rescales and turns these to show what the coefficient's
+    uncertainty (materials.UNC, and a phase spread for spectrum-model / estimated values) does to the verdict."""
+    from . import materials as M
+    D = getattr(sim, 'DpeM', None)
+    probe = (getattr(sim, 'optmaps', None) or (None, None))[1]
+    if D is None or probe is None or probe.get('sshare') is None:
+        return None
+    eta = np.asarray(r['eta'], float)
+    if eta.shape[1] != D.shape[0]:
+        return None
+    mats, sh, out = probe['mats'], probe['sshare'], []
+    for i, m in enumerate(mats):
+        if sh[i + 1] < 0.01:
+            continue
+        src = M.pe_src(M.get(m))
+        out.append({'mat': m, 'share': float(sh[i + 1]), 'src': src, 'unc': M.UNC[src],
+                    'dRac': b64f(highpass(r['t'], eta @ D[:, i + 1].real)), 'dRacI': b64f(highpass(r['t'], -(eta @ D[:, i + 1].imag)))})
     return out
 
 
@@ -172,10 +198,14 @@ def _structure(F, g, cond, q, w0, w1, label, ox=None, maps3d=False):
         return opt, s1, sim3
     if dims == '3d':
         sim3 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, atten=atten, progress=prog, fluence=flu, optlocal=ox['local'])
-        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', effective_1d=True, optmaps=sim3.optmaps, atten=atten, fluence=flu)
+        # the 1D run from row summaries of the 3D maps: the light path (no 3D float64 arrays; same result to 1e-6)
+        from .optics_local import summarize
+        m3, nm = sim3.optmaps, len(g.mats)
+        sm = (summarize(m3[0], sim3.ids, nm),) * 2 if m3[0] is m3[1] else tuple(summarize(m, sim3.ids, nm) for m in m3)
+        s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', effective_1d=True, optmaps=sm, atten=atten, fluence=flu)
     else:
         s1 = F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', nharm=nharm, effective_1d=True, atten=atten, progress=prog, fluence=flu, optlocal=ox['local'])
-    opt = pack_optics(s1.optmaps, s1.k_surf)
+    opt = pack_optics((sim3 or s1).optmaps, s1.k_surf)
     opt['fluence'], opt['dTpeak'], opt['dTmean'], opt['local'] = flu, (sim3 or s1).dTpeak, (sim3 or s1).dTmean, ox['local']
     if sim3 is not None:
         _add_rmap(F, g, opt, probe)
@@ -262,12 +292,31 @@ def worker(req, q):
         q.put(('error', f'{type(e).__name__}: {e}', traceback.format_exc()))
 
 
-def pair_comps(sims):
-    """Defect minus reference: eta_zz and its down / up parts (the scattered wave of the defect)."""
-    A, B = sims
-    dA, uA = A.split_strain()
-    dB, uB = B.split_strain()
-    return B.strain() - A.strain(), dB - dA, uB - uA
+def frame_parts(view, s):
+    """(eta_zz, down, up) of a sim or a supercell view (Tiled / Mirrored) on every s-th row and column, and the
+    surface displacement there (pm): computed on those columns of the underlying sim only - the same numbers as
+    computing the full fields and decimating (z-local operations), several times less work (verification 2026-12-18:
+    frame storage was 21 % of an OP pair and 33 % of a 5 x 5 supercell run)."""
+    base = getattr(view, 'sim', view)
+    iy, ix = view.index_maps() if hasattr(view, 'index_maps') else (np.arange(view.ny), np.arange(view.nx))
+    uy, ry = np.unique(iy[::s], return_inverse=True)
+    ux, rx = np.unique(ix[::s], return_inverse=True)
+    pick = lambda a: a[:, ry][:, :, rx] if a.ndim == 3 else a[ry][:, rx]
+    parts = tuple(pick(a) for a in base.comps_at(uy, ux))
+    surf = pick(base.uz[base.k_surf][np.ix_(uy, ux)] * 1e12)
+    return parts, surf
+
+
+def pair_snap(stores, vA, vB):
+    """on_snap for a pair: reference, defect and defect - reference (the scattered wave) from one pass."""
+    s = stores[0].s
+
+    def snap(t, _ss=None):
+        (pa, sa), (pb, sb) = frame_parts(vA, s), frame_parts(vB, s)
+        stores[0].add_parts(t, pa, sa)
+        stores[1].add_parts(t, pb, sb)
+        stores[2].add_parts(t, tuple(b - a for a, b in zip(pa, pb)))
+    return snap
 
 
 def worker_pair(req, q):
@@ -293,12 +342,8 @@ def worker_pair(req, q):
         return
     q.put(('partial', dict(out)))
     base = req.get('_store')
-    stores = [FrameStore(base + '_A', sims[0]), FrameStore(base + '_B', sims[1]), FrameStore(base, sims[0], pair_comps)] if base else None
-
-    def snap(t, ss):
-        stores[0].add(t, ss[0])
-        stores[1].add(t, ss[1])
-        stores[2].add(t, ss)
+    stores = [FrameStore(base + '_A', sims[0]), FrameStore(base + '_B', sims[1]), FrameStore(base, sims[0])] if base else None
+    snap = pair_snap(stores, sims[0], sims[1]) if base else None
     crs = [ColRec(base + '_A', sims[0]), ColRec(base + '_B', sims[1])] if base else None
     rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
                         cb=lambda f: q.put(('progress', w + (1 - w) * f, '3D 계산 (정상 · 불량 함께)')),
@@ -459,9 +504,7 @@ def worker_super(req, q):
         viewB = viewB or simB
         mult = (2 if mx else 1) * (2 if my else 1)                    # signal of the kept part x mult = whole supercell
         sims = [simA, simB]
-        if cut and vmax_full:            # keep the uncut grid's time step (the cut may remove the fastest material)
-            for s_ in sims:
-                s_.dt = min(s_.dt, s_.dt * s_.vmax / vmax_full)
+        # the cut grids keep the uncut material list, so the time step is the uncut one (fdtd.Sim._setup)
         viewA = S.Tiled(simA, N) if unitRef else (mviewA or simA)     # what the stores / records of the reference see
         out = {}
         for s, tag, o in zip(sims, 'AB', (oA, oB)):
@@ -473,11 +516,8 @@ def worker_super(req, q):
                        'sym': [bool(mx), bool(my)]}
         q.put(('partial', dict(out)))
         base = req.get('_store')
-        stores = [FrameStore(base + '_A', viewA), FrameStore(base + '_B', viewB), FrameStore(base, viewA, pair_comps)] if base else None
-
-        def snap(t, ss):
-            for st_, x in zip(stores, (viewA, viewB, (viewA, viewB))):
-                st_.add(t, x)
+        stores = [FrameStore(base + '_A', viewA), FrameStore(base + '_B', viewB), FrameStore(base, viewA)] if base else None
+        snap = pair_snap(stores, viewA, viewB) if base else None
         crs = [ColRec(base + '_A', viewA), ColRec(base + '_B', viewB)] if base else None
         rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
                             cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}{", 정상은 단위셀로" if unitRef else ", 정상 · 불량 함께"}{", 대칭 1/" + str(mult) if mult > 1 else ""})')),
@@ -621,18 +661,21 @@ class FrameStore:
     wave: scaling by it left the wave on the levels 0 / +-1, which looked binarised). Hot voxels beyond the scale
     saturate (as they do on screen anyway); the square root keeps ~60 levels for the wave."""
 
-    def __init__(self, path, sim, comps=None):
-        """comps(sims) -> three 3D arrays (default: eta_zz, down part, up part of one sim)."""
+    def __init__(self, path, sim):
         self.path, self.sim = path, sim
-        self.single = comps is None
-        self.comps = comps or (lambda s: (s.strain(), *s.split_strain()))
         self.s = max(1, int(np.ceil(np.sqrt(sim.nx * sim.ny / 4096))))
         self.q, self.sc, self.t, self.surf = [], [], [], []
 
-    def add(self, t, sims):
+    def add(self, t, view):
+        """on_snap of a single run: the view's own fields."""
+        parts, surf = frame_parts(view, self.s)
+        self.add_parts(t, parts, surf)
+
+    def add_parts(self, t, parts, surf=None):
+        """parts: (eta_zz, down, up) already decimated by self.s; surf: surface u_z (pm) for the top view."""
         fr, sc = [], []
-        for a in self.comps(sims):
-            a = np.asarray(a[:, ::self.s, ::self.s], np.float32)
+        for a in parts:
+            a = np.asarray(a, np.float32)
             aa = np.abs(a)
             sub = aa.ravel()[::7]
             p = float(np.partition(sub, int(0.9995 * (sub.size - 1)))[int(0.9995 * (sub.size - 1))]) if sub.size else 0.0
@@ -643,8 +686,8 @@ class FrameStore:
         self.q.append(np.stack(fr))
         self.sc.append(sc)
         self.t.append(float(t))
-        if self.single:                                       # surface displacement u_z (pm), for the top view
-            self.surf.append((sims.uz[sims.k_surf, ::self.s, ::self.s] * 1e12).astype(np.float32))
+        if surf is not None:                                  # surface displacement u_z (pm), for the top view
+            self.surf.append(np.asarray(surf, np.float32))
 
     def save(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)

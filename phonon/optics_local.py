@@ -54,7 +54,7 @@ def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=Tru
         print(f'  local thin-film optics λ={lam:.0f} nm: {len(uniq)} different columns of {ncol}, R={R:.3f}, '
               f'absorbed={A:.3f}, sum q dV/A={qsum:.3f}', flush=True)
     return dict(mode='3d', local=True, nx=nx, ny=ny, nz=nz, q=q, Wpe=Wpe, Wif=Wif, G=None, R=R, A=A, qsum=qsum,
-                r=None, sol=None, qsec=q[:, jm, :].astype(float), ssec=aW[:, jm, :].astype(float),
+                r=None, qsec=q[:, jm, :].astype(float), ssec=aW[:, jm, :].astype(float),
                 qprof=q.mean(axis=(1, 2)).astype(float), sprof=aW.sum(axis=(1, 2)).astype(float),
                 qmax=float(q.max()), smax=float(aW.max()), ncols=len(uniq), lam=float(lam), mats=list(mats), sshare=_share(ids_pad, aW, len(mats)))
 
@@ -81,5 +81,8 @@ def summarize(maps, ids_pad, nmats):
     qm = np.stack([np.bincount(ids_pad[k].ravel(), weights=maps['q'][k].ravel().astype(float), minlength=nmats + 1)
                    for k in range(nz)])
     out = {k: v for k, v in maps.items() if k not in ('q', 'Wpe', 'Wif', 'G')}
-    out.update(mode='1d', qm=qm, Spe=maps['Wpe'].sum(axis=(1, 2)).astype(complex), Sif=maps['Wif'].sum(axis=(1, 2)).astype(complex))
+    W = maps['Wpe']
+    SpeM = np.stack([np.bincount(ids_pad[k].ravel(), weights=W[k].real.ravel().astype(float), minlength=nmats + 1)
+                     + 1j * np.bincount(ids_pad[k].ravel(), weights=W[k].imag.ravel().astype(float), minlength=nmats + 1) for k in range(nz)])
+    out.update(mode='1d', qm=qm, Spe=W.sum(axis=(1, 2)).astype(complex), SpeM=SpeM, Sif=maps['Wif'].sum(axis=(1, 2)).astype(complex))
     return out
