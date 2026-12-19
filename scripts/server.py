@@ -166,6 +166,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json({'error': f'{type(e).__name__}: {e}'}, 500)
 
 
+class Server(http.server.ThreadingHTTPServer):
+    # a page load asks for dozens of ES modules at once (this app's and the optic app's): the default backlog of 5
+    # made Windows refuse some of them on the first load (WinError 10061 / ERR_CONNECTION_REFUSED)
+    request_queue_size = 128
+    daemon_threads = True
+    # Windows lets a second process bind a port in use when SO_REUSEADDR is set, and requests then go to either
+    # server; refuse instead so only one server runs on a port
+    allow_reuse_address = os.name != 'nt'
+
+
 def main():
     global JOBS
     from phonon.jobs import Jobs
@@ -173,7 +183,7 @@ def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
     if not os.path.isdir(os.path.join(OPTIC, 'web', 'geom')):
         print(f'optic_RCWA_inspect 폴더를 찾지 못했습니다. phonon_inspect 폴더 옆에 optic_RCWA_inspect 폴더를 두거나, 환경변수 OPTIC_REPO에 경로를 넣으세요. (찾아본 곳: {OPTIC})', flush=True)
-    srv = http.server.ThreadingHTTPServer(('127.0.0.1', port), functools.partial(Handler, directory=ROOT))
+    srv = Server(('127.0.0.1', port), functools.partial(Handler, directory=ROOT))
     print(f'phonon_inspect: http://127.0.0.1:{port}/   (optic repo: {OPTIC})', flush=True)
     try:
         srv.serve_forever()
