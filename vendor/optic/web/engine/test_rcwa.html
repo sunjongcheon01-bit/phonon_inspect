@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Lite RCWA vs Python</title>
+<pre id="out">running…</pre>
+<script type="module">
+import * as W from './rcwa.js';
+const out = [];
+const log = s => { out.push(s); document.getElementById('out').textContent = out.join('\n'); };
+const cases = await (await fetch('./ref.json')).json();
+window.rcwaResults = [];
+const rel = (a, b) => Math.abs(a - b) / Math.max(1e-6, Math.abs(b));
+for (const c of cases) {
+  try {
+    const rasters = {};
+    for (const [k, v] of Object.entries(c.rasters)) {
+      const f = Object.values(v)[0];
+      rasters[k] = { nu: f.nu, nv: f.nv, cov: Object.fromEntries(Object.entries(v).map(([m, r]) => [m, Float64Array.from(r.c)])) };
+    }
+    const st = new W.Stack(c.a1, c.a2, c.layers, c.substrate, rasters, c.eps, c.oneD, c.ambient);
+    const mn = W.harmonics(c.a1, c.a2, c.nharm, c.oneD);
+    const mnOk = mn.length === c.mn.length && mn.every((p, i) => p[0] === c.mn[i][0] && p[1] === c.mn[i][1]);
+    let t = performance.now();
+    const s = W.solve(st, c.lam, c.kx, c.ky, mn, c.factor);
+    const en = s.energy();
+    const ms = performance.now() - t;
+    t = performance.now();
+    const f = W.fastRT(st, c.lam, c.kx, c.ky, mn, c.factor);
+    const msf = performance.now() - t;
+    let dR = 0, dA = 0, dF = 0, dE = 0;
+    for (let p = 0; p < 2; p++) {
+      dR = Math.max(dR, Math.abs(en.R[p] - c.energy.R[p]), Math.abs(en.T[p] - c.energy.T[p]));
+      en.A.forEach((a, i) => { dA = Math.max(dA, Math.abs(a[p] - c.energy.A[i][p])); });
+      dF = Math.max(dF, Math.abs(f.R[p] - c.fastR[p]), Math.abs(f.T[p] - c.fastT[p]));
+    }
+    const xs = [0, 0.3 * c.a1[0] + 0.2 * c.a2[0], 0.5 * c.a1[0] + 0.5 * c.a2[0]], ys = [0, 0.3 * c.a1[1] + 0.2 * c.a2[1], 0.5 * c.a1[1] + 0.5 * c.a2[1]];
+    let emax = 0;
+    for (const F of c.fields) {
+      const E = s.fieldsAt(F.z, xs, ys, ['E']).E;
+      for (let P = 0; P < 3; P++) for (let q = 0; q < 3; q++) for (let p = 0; p < 2; p++) {
+        const k = (P * 3 + q) * 2 + p, ar = F.re[k], ai = F.im[k];
+        emax = Math.max(emax, Math.hypot(ar, ai));
+        dE = Math.max(dE, Math.hypot(E[p][q].re[P] - ar, E[p][q].im[P] - ai));
+      }
+    }
+    dE /= Math.max(1e-12, emax);
+    const r = { name: c.name, N: mn.length, mnOk, dRT: dR, dA, dFast: dF, dField: dE, ms, msFast: msf, msPy: c.ms };
+    window.rcwaResults.push(r);
+    log(`${c.name} (N ${mn.length}${mnOk ? '' : ' MN MISMATCH'}): |dR,dT| ${dR.toExponential(1)}  |dA| ${dA.toExponential(1)}  fast ${dF.toExponential(1)}  field ${dE.toExponential(1)}  | JS ${ms.toFixed(0)} ms (fast ${msf.toFixed(0)}) vs Py ${c.ms.toFixed(0)} ms  R=${en.R.map(v => v.toFixed(5))}`);
+  } catch (e) { log(`${c.name}: ERROR ${e.stack}`); window.rcwaResults.push({ name: c.name, error: String(e) }); }
+}
+log('done'); window.rcwaDone = true;
+</script>

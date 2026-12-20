@@ -8,7 +8,7 @@
 // Usage:
 //   node studio/studio2vox.mjs --project my.json [--case <name|index|none>] [--dx 5] [--dz 5] --out out/x.vox.json
 //   node studio/studio2vox.mjs --template chh [--set P=160,NX=2] --out out/chh.vox.json
-// Env OPTIC_REPO overrides the optical repo path (default C:/Github/optic_RCWA_inspect).
+// Env OPTIC_REPO overrides the optical repo path (default: this repository's vendor/optic copy).
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -20,10 +20,10 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((a, x, i, all) => {
   if (x.startsWith('--')) a.push([x.slice(2), all[i + 1] && !all[i + 1].startsWith('--') ? all[i + 1] : true]);
   return a;
 }, []));
-// same search as phonon/paths.py: OPTIC_REPO, a sibling folder (also -main / -master), C:/Github
+// same search as phonon/paths.py: OPTIC_REPO, vendor/optic, a sibling folder (also -main / -master), C:/Github
 const REPO = (() => {
   const here = path.dirname(path.dirname(fileURLToPath(import.meta.url))), parent = path.dirname(here);
-  const cands = [process.env.OPTIC_REPO, ...['optic_RCWA_inspect', 'optic_RCWA_inspect-main', 'optic_RCWA_inspect-master'].map(n => path.join(parent, n)), 'C:/Github/optic_RCWA_inspect'];
+  const cands = [process.env.OPTIC_REPO, path.join(here, 'vendor', 'optic'), ...['optic_RCWA_inspect', 'optic_RCWA_inspect-main', 'optic_RCWA_inspect-master'].map(n => path.join(parent, n)), 'C:/Github/optic_RCWA_inspect'];
   return cands.find(p => p && fs.existsSync(path.join(p, 'web', 'geom'))) || cands.find(Boolean);
 })();
 const imp = p => import(pathToFileURL(path.join(REPO, p)).href);

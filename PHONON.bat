@@ -1,7 +1,7 @@
 @echo off
 rem phonon_inspect: starts the local server and opens the page. Close this window to stop the server.
-rem Needs Python 3 with numpy and scipy (numba recommended: ~60x faster 3D) and the optic_RCWA_inspect folder, found next to this
-rem folder (also as optic_RCWA_inspect-main / -master from a ZIP), at C:\Github\optic_RCWA_inspect, or via OPTIC_REPO.
+rem Needs Python 3 with numpy and scipy (numba recommended: ~60x faster 3D). The optic_RCWA_inspect parts it uses are in
+rem vendor\optic (scripts\sync_optic.py copies them); OPTIC_REPO points it at another optic folder instead.
 rem Missing packages are offered for installation (pip, needs internet) on start.
 set PY=%LOCALAPPDATA%\Programs\Python\Python313\python.exe
 if exist "%PY%" goto havepy

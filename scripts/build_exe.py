@@ -15,7 +15,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from phonon.paths import optic_repo  # noqa: E402
+from phonon.paths import optic_repo, optic_version  # noqa: E402
 
 OPTIC = optic_repo()
 BUILD = os.path.join(ROOT, 'build')
@@ -47,10 +47,7 @@ def stage():
     copytree(os.path.join(OPTIC, 'vendor'), os.path.join(opt, 'vendor'))
     os.makedirs(os.path.join(STAGE, 'data'))
     shutil.copy2(os.path.join(OPTIC, 'data', 'nk.json'), os.path.join(STAGE, 'data'))   # aos.materials reads _MEIPASS/data
-    try:              # which optic_RCWA_inspect commit is bundled (app/optic/VERSION)
-        rev = subprocess.run(['git', '-C', OPTIC, 'log', '-1', '--format=%h %cs %s'], capture_output=True, text=True).stdout.strip()
-    except Exception:
-        rev = ''
+    rev = optic_version(OPTIC)          # which optic_RCWA_inspect commit is bundled (app/optic/VERSION)
     with open(os.path.join(opt, 'VERSION'), 'w', encoding='utf-8') as f:
         f.write((rev or 'unknown') + '\n')
     print('optic_RCWA_inspect:', rev or 'unknown', flush=True)

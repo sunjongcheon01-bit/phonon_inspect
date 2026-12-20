@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Lite analysis vs Python</title>
+<pre id="out">running…</pre>
+<script type="module">
+import { decodeRasters, makeStack } from './model.js';
+import { report, quick, solveCondition, incidence } from './analysis.js';
+import { buildDrawn, fieldGram, defectStrength, directionMaps, drawnMask } from './drawn.js';
+import { harmonics, solve } from './rcwa.js';
+const out = [];
+const log = s => { out.push(s); document.getElementById('out').textContent = out.join('\n'); };
+const R = await (await fetch('./ref2.json')).json(), m = R.model, rasters = decodeRasters(m);
+const md = (a, b) => { let d = 0, s = 0; for (let i = 0; i < b.length; i++) { d = Math.max(d, Math.abs(a[i] - b[i])); s = Math.max(s, Math.abs(b[i])); } return d / Math.max(s, 1e-30); };
+const flat = A => A.flat(Infinity);
+window.liteResults = {};
+const t0 = performance.now();
+const st = makeStack(m, 450, rasters), S = R.solve.settings, sol = solveCondition(st, S), rep = report(m, sol, S);
+const res = {
+  energy: md(flat([rep.energy.R, rep.energy.T, rep.energy.A]), flat([R.solve.energy.R, R.solve.energy.T, R.solve.energy.A])),
+  orders: rep.orders.length === R.solve.orders.length ? md(rep.orders.flatMap(o => [...(o.R || []), ...(o.T || [])]), R.solve.orders.flatMap(o => [...(o.R || []), ...(o.T || [])])) : 'count ' + rep.orders.length + ' vs ' + R.solve.orders.length,
+  flux: md(flat(rep.flux.S), flat(R.solve.flux.S)),
+  absorption: md(Object.keys(R.solve.absorption.materials).flatMap(k => rep.absorption.materials[k]), Object.values(R.solve.absorption.materials).flat()),
+  mapE2: md(rep.maps[0].E2[1], R.solve.map0.E2), mapSu: md(rep.maps[0].Su[1], R.solve.map0.Su), mapSz: md(rep.maps[0].Sz[1], R.solve.map0.Sz), mapAb: md(rep.maps[0].Ab[1], R.solve.map0.Ab),
+  mat: md(rep.maps[0].mat, R.solve.mat0) + ' ' + rep.maps[0].mats.join(',') + ' / ' + R.solve.mats0.join(','),
+  plan: md(flat(rep.plan.maps.map(p => Array.from(p.E2[0]))), flat(R.solve.plan)),
+  modes: md(flat(rep.modes.map(L => L.modes.map(x => [x.neff, x.kappa, ...x.P]))), flat(R.solve.modes)),
+};
+const q = quick(st, 450, 12, 30, 49, 'nv');
+res.quick = md(flat([q.R, q.T, q.R0]), flat([R.quick.R, R.quick.T, R.quick.R0]));
+const vox = buildDrawn(st, m, 450), [kx, ky] = incidence(450, 12, 30);
+const G = fieldGram(solve(st, 450, kx, ky, harmonics(st.a1, st.a2, 49, false), 'nv'), vox);
+res.reach = md([G[0][0][0], G[1][1][0], defectStrength(vox, 450), ...vox.center], [...R.reach.reach, R.reach.Sd, ...R.reach.center]);
+res.nvox = vox.groups.reduce((a, g) => a + g.x.length * g.zs.length, 0) + ' vs ' + R.reach.nvox;
+const P = R.path, r = directionMaps(st, vox, 450, P.kx, P.ky, 49, 'nv', P.states, P.cut, 150, true);
+const mask = drawnMask(m.defect, r.d, r.c, Array.from(r.s), Array.from(r.z));
+res.path = md([...r.maps.E2, ...r.maps.E2u, ...r.maps.Su], [...P.E2, ...P.E2u, ...P.Su]);
+res.pathProfile = md(flat([r.profile.all, r.profile.down, r.profile.up]), flat([P.profile.all, P.profile.down, P.profile.up]));
+res.pathReach = md([r.reach, r.budget.R, r.budget.T, r.budget.R_nosub, ...Object.keys(P.budget.materials).map(k => r.budget.materials[k])], [P.reach, P.budget.R, P.budget.T, P.budget.R_nosub, ...Object.values(P.budget.materials)]);
+res.mask = md(mask, P.mask) + ` (${mask.reduce((a, v) => a + v, 0)} vs ${P.mask.reduce((a, v) => a + v, 0)})`;
+res.ms = performance.now() - t0;
+window.liteResults = res;
+for (const [k, v] of Object.entries(res)) log(`${k}: ${typeof v === 'number' ? v.toExponential(2) : v}`);
+log('done'); window.liteDone = true;
+</script>

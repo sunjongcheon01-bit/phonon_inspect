@@ -10,9 +10,9 @@ optic_RCWA_inspect model_*.json ────────────────
 ```
 
 - `studio/studio2vox.mjs`: Studio 프로젝트를 빌드해 복셀로 바꿉니다.
-  - 빌드는 optic_RCWA_inspect에 복사된 Studio 공정 엔진(`web/geom/studio.js`, `build.js`, `defects.js`)과 manifold-3d WASM을 **import만 해서** 씁니다. 그래서 Studio에서 보는 것과 같은 형상이 나옵니다.
+  - 빌드는 optic_RCWA_inspect에 복사된(이 저장소에는 `vendor/optic`으로 다시 복사된) Studio 공정 엔진(`web/geom/studio.js`, `build.js`, `defects.js`)과 manifold-3d WASM을 **import만 해서** 씁니다. 그래서 Studio에서 보는 것과 같은 형상이 나옵니다.
   - 결함 케이스(`--case`)와 변수 덮어쓰기(`--set K=10,U=2`)를 지원합니다.
-  - 광학 저장소 경로는 환경변수 `OPTIC_REPO`로 바꿀 수 있습니다.
+  - 광학 저장소 경로는 기본이 `vendor/optic`이고, 환경변수 `OPTIC_REPO`로 바꿀 수 있습니다.
   - W×D 영역 전체를 주기 슈퍼셀로 씁니다. 영역은 주기의 정수배여야 합니다.
 - `phonon/structure.py`: 복셀 파일을 읽습니다. 광학 모델 JSON은 직사각 주기셀로 재샘플링하며, 육각 격자는 a × √3a 셀로 바꿉니다.
 - `phonon/materials.py`: 재료 표입니다. 밀도, vL, vT, 광열 응력 계수 γ=3Bβ, n+ik(400/800 nm), dn/dη가 들어 있습니다.
@@ -82,7 +82,9 @@ optic_RCWA_inspect model_*.json ────────────────
 
 `PHONON.bat`을 실행하면 서버가 켜지고 브라우저에서 http://127.0.0.1:8791/ 이 열립니다. 서버 창을 닫으면 서버도 꺼집니다.
 
-**다른 PC에서 쓰기:** phonon_inspect와 optic_RCWA_inspect 두 폴더를 **같은 폴더 안에 나란히** 두면 됩니다(GitHub ZIP으로 받아 생긴 `optic_RCWA_inspect-main` 같은 이름도 그대로 찾음). 다른 곳에 두면 환경변수 `OPTIC_REPO`에 그 경로를 넣습니다(`phonon/paths.py`: OPTIC_REPO → 옆 폴더 → `C:\Github\optic_RCWA_inspect` 순으로 찾음). Python 3은 Python 3.13 기본 설치 위치 → `py` → `python` 순으로 찾고, numpy · scipy가 없으면 설치하고 numba는 설치를 묻습니다.
+**다른 PC에서 쓰기:** phonon_inspect 폴더 하나만 있으면 됩니다. 쓰는 optic_RCWA_inspect 부분(RCWA 엔진 `engine/aos`, 광학 상수 `data/nk.json`, 웹 모듈 `web/`, manifold · three.js `vendor/`, 약 3.7 MB)이 `vendor/optic`에 복사돼 함께 커밋되어 있습니다(2026-12-20부터; 복사한 optic 커밋은 `vendor/optic/VERSION`, 서버 시작 줄과 `/api/info`의 `opticVersion`에 나옴).
+  - **optic 고친 것을 가져오기:** `python scripts/sync_optic.py [optic 폴더]`로 다시 복사하고 커밋합니다. 그 전에는 optic을 고쳐도 이 앱은 바뀌지 않습니다. 광학 지도 캐시는 엔진 파일을 지문으로 쓰므로 엔진이 바뀌면 다시 계산합니다.
+  - **복사 없이 최신 optic 써 보기:** 환경변수 `OPTIC_REPO`에 optic 폴더를 넣습니다(`phonon/paths.py`: OPTIC_REPO → `vendor/optic` → 옆 폴더 → `C:\Github\optic_RCWA_inspect` 순으로 찾음). Python 3은 Python 3.13 기본 설치 위치 → `py` → `python` 순으로 찾고, numpy · scipy가 없으면 설치하고 numba는 설치를 묻습니다.
 
 화면은 5단계입니다: **구조 → 셀 · 복셀 → 음향 투과 → 불량 검사 → 열** (1 · 2단계는 optic RCWA inspect · SEM 시뮬레이터와 같은 구조 화면).
 
@@ -212,7 +214,7 @@ optic_RCWA_inspect model_*.json ────────────────
   - **반복 펄스로 쌓이는 열 (추정):** 반복률(기본 80 MHz)과 spot size(4단계 "Spot size")으로 평균 흡수 전력 P를 구하고, 정상 상태 온도 상승 = 가우시안 점이 반무한 기판을 데우는 P / (√(2π) k_기판 w) + 막 세로 열저항 × P ÷ 넓이(점 넓이 + 열이 막을 따라 옆으로 퍼지는 넓이 πL², L = √(k_가로 × 두께 × 열저항)). 예: OP, 1 mJ/cm², 2 µm, 80 MHz → 흡수 1 mW, 약 10 K (가로 퍼짐을 빼면 600 K로 크게 과대평가됨).
   - 4단계 단일 콘택에서도 "슈퍼셀 N × N 열 계산 (3D)"으로 콘택 하나만 불량인 경우의 열반사를 봅니다(판정 줄, 신호 · Top view 탭 아래 열반사 그래프). 3 × 3은 약 1분.
   - 검증 (`tests/test_heat.py`): 반무한 Si, 표면 흡수(80 nm) 정확해와 윗칸 온도 차이 0.2%, 에너지 보존, 1D = 3D(가로로 균일할 때), 계면 열저항이 크면 막에 열이 오래 남음.
-- **서버** (`scripts/server.py`): `/optic/` 경로로 optic_RCWA_inspect 폴더를 읽기 전용으로 내보냅니다. 경로는 `OPTIC_REPO` 환경변수로 바꿀 수 있습니다.
+- **서버** (`scripts/server.py`): `/optic/` 경로로 `vendor/optic`(optic_RCWA_inspect 복사본)을 읽기 전용으로 내보냅니다. 경로는 `OPTIC_REPO` 환경변수로 바꿀 수 있습니다.
 
 ## 단독 실행 파일 (Windows)
 `python scripts/build_exe.py`(PyInstaller 필요; 이 PC에서는 `PYI_SITE=<optic_RCWA_inspect>/.venv/Lib/site-packages`로 그쪽 PyInstaller만 빌려 씀)로 `dist/PHONON/PHONON.exe` + `_internal/` 폴더를 만듭니다(약 250 MB, zip 약 90 MB). Python 설치 없이 폴더째 복사해 `PHONON.exe`를 실행하면 서버가 켜지고 브라우저가 열립니다(포트 8791부터 빈 곳). numba가 들어 있어 3D도 빠르고, 계산 결과와 numba 캐시는 exe 옆 `out/`에 생깁니다(두 번째 실행부터 3D 준비가 빠름). 2026-12-05 확인: 1D 3초, 3D 34초(OP), 애니메이션 정상.

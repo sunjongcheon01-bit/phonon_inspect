@@ -24,7 +24,7 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from phonon.paths import optic_repo  # noqa: E402
+from phonon.paths import optic_repo, optic_version  # noqa: E402
 OPTIC = optic_repo()
 VERSION = 4
 STORE = os.path.join(os.environ.get('PHONON_OUT') or os.path.join(ROOT, 'out'), 'frames')   # PHONON_OUT: the stand-alone program's folder
@@ -118,7 +118,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(Ca.speed())
         if self.path == '/api/info':
             return self._json({'version': VERSION, 'caps': ['optics', 'run', 'slice', 'pair', 'jobs', 'light1d'] + (['numba'] if kernels_ok() else []), 'materials': material_table(), 'optMap': opt_map(),
-                               'optic': os.path.isdir(os.path.join(OPTIC, 'web', 'geom')), 'speed': _speed()})
+                               'optic': os.path.isdir(os.path.join(OPTIC, 'web', 'geom')), 'opticVersion': optic_version(OPTIC), 'speed': _speed()})
         if self.path == '/api/jobs':
             return self._json({'jobs': JOBS.list()})
         if self.path == '/api/storage':
@@ -182,9 +182,9 @@ def main():
     JOBS = Jobs(STORE)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
     if not os.path.isdir(os.path.join(OPTIC, 'web', 'geom')):
-        print(f'optic_RCWA_inspect 폴더를 찾지 못했습니다. phonon_inspect 폴더 옆에 optic_RCWA_inspect 폴더를 두거나, 환경변수 OPTIC_REPO에 경로를 넣으세요. (찾아본 곳: {OPTIC})', flush=True)
+        print(f'optic 파일을 찾지 못했습니다 (vendor/optic가 없음). 저장소를 다시 받거나 python scripts/sync_optic.py로 복사하세요. (찾아본 곳: {OPTIC})', flush=True)
     srv = Server(('127.0.0.1', port), functools.partial(Handler, directory=ROOT))
-    print(f'phonon_inspect: http://127.0.0.1:{port}/   (optic repo: {OPTIC})', flush=True)
+    print(f'phonon_inspect: http://127.0.0.1:{port}/   (optic: {OPTIC} — {optic_version(OPTIC)})', flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
