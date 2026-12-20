@@ -1,5 +1,5 @@
-// Stage 2 — calculation cell and voxels: which cell is computed (the whole drawn area as a periodic supercell, or the
-// smallest rectangular unit cell), the voxel size and what it resolves, the voxel views (top view at a depth, vertical
+// Stage 2 — calculation cell and voxels: the calculation cell (the smallest rectangular cell of the lattice, on the
+// drawn defect), the voxel size and what it resolves, the voxel views (top view at a depth, vertical
 // section; reference / defect / difference), and the acoustic + optical properties of every material.
 import { h } from '/optic/web/core/util.js';
 import { thinFilms } from './voxel.js';
@@ -57,6 +57,35 @@ function estimate(app) {
 }
 const dur = s => (s < 90 ? `${s.toFixed(0)}초` : s < 5400 ? `${(s / 60).toFixed(0)}분` : `${(s / 3600).toFixed(1)}시간`);
 
+// Lattice source, as in the optical app (P.cell, shared by both apps): found in the picture, from the process pitches,
+// or typed. The calculation cell is always the smallest rectangular cell of that lattice.
+function latEl(app) {
+  const L = app.P.cell, src = L.latSrc || 'auto', c = app.cell;
+  const setL = (k, v) => { L[k] = v; app.changed('cell'); };
+  const numL = (k, label) => h('div', { class: 'field' }, h('label', {}, label),
+    h('input', { type: 'number', step: 0.1, value: L[k], onchange: e => setL(k, +e.target.value) }));
+  const vecIn = (k, label) => h('div', { class: 'field' }, h('label', {}, label),
+    h('div', { class: 'pair' }, ...[0, 1].map(i => h('input', { type: 'number', step: 0.1, value: (L[k] || [0, 0])[i],
+      onchange: e => { const v = (L[k] || [0, 0]).slice(); v[i] = +e.target.value; setL(k, v); } }))));
+  const type = L.latType || 'hex';
+  return h('div', {},
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '가장 작은 직사각 반복 단위를 계산합니다 (모든 셀이 같은 구조 = 배열 전체). 불량을 그렸으면 셀을 그 불량 자리에 맞춥니다. 콘택 하나만 불량인 경우는 4단계 "단일 콘택"(N × N 슈퍼셀)에서 N을 정해 봅니다.'),
+    h('div', { class: 'field' }, h('label', { title: '광학 앱과 같은 프로젝트 설정을 씁니다 (한쪽에서 바꾸면 다른 쪽도 같은 셀)' }, '반복 간격 (격자)'),
+      h('div', { class: 'seg' }, ...[['auto', '자동'], ['pitch', '공정 피치'], ['manual', '직접']].map(([k, l]) =>
+        h('button', { class: src === k ? 'on' : '', title: { auto: '그린 구조에서 찾음 (못 찾으면 공정 단계 피치)', pitch: '패턴 식각 · 형상 배치 단계의 피치로 정함', manual: '격자를 직접 입력 (광학 앱에서 홀을 클릭해 정한 벡터도 여기 들어옴)' }[k],
+          onclick: () => { if (k === 'manual' && !L.latType) L.latType = 'hex'; setL('latSrc', k); } }, l)))),
+    src === 'manual' ? h('div', {},
+      h('div', { class: 'field' }, h('label', {}, '배열'), h('select', { onchange: e => setL('latType', e.target.value) },
+        ...[['hex', '육각 (피치 p)'], ['square', '정사각 (피치 p)'], ['rect', '직사각 (x 피치 p, y 피치 p2)'], ['oblique', '비스듬 (|a1| p, |a2| p2, 사잇각)'], ['vec', '벡터 a1, a2'], ['line', '라인 · 스페이스 (1D)']].map(([k, l]) =>
+          h('option', { value: k, selected: type === k }, l)))),
+      type === 'vec' ? h('div', {}, vecIn('v1', 'a1 (x, y nm)'), vecIn('v2', 'a2 (x, y nm)')) :
+      type === 'line' ? vecIn('v1', '주기 벡터 (x, y nm — 큰 쪽 성분을 주기로 씀)') :
+      h('div', { class: 'pair' }, numL('p1', 'p (nm)'), ['rect', 'oblique'].includes(type) ? numL('p2', 'p2 (nm)') : null),
+      type === 'oblique' ? numL('ang', '사잇각 (°)') : null) : null,
+    c && app.cellFresh() ? h('div', { class: 'small', style: 'margin:4px 0 8px' }, c.info || '',
+      c.region.mode === 'unit' ? ` → 계산 셀 ${c.region.Lx.toFixed(1)} × ${c.region.Ly.toFixed(1)} nm${c.perCell > 1 ? ` (반복 단위 ${c.perCell}개)` : ''}` : ' → 그린 영역 전체') : null);
+}
+
 function renderLeft(app) {
   const P = app.P, C = P.phonon.cell, c = app.cell, el = document.getElementById('cLeft');
   const set = (k, v) => { C[k] = v; app.changed('cell'); };
@@ -67,12 +96,7 @@ function renderLeft(app) {
   const thin = fresh ? thinFilms(c.ref) : new Map();
   el.replaceChildren(
     h('h2', {}, '계산 셀'),
-    h('div', { class: 'seg', style: 'margin-bottom:6px' }, ...[['area', '그린 영역 전체'], ['unit', '단위셀 (자동)']].map(([k, l]) =>
-      h('button', { class: C.mode === k ? 'on' : '', title: k === 'area' ? '구조 단계의 W × D 영역 전체를 주기 경계로 계산합니다. 결함 케이스(예: 홀 하나 미식각)는 이 영역마다 하나씩 있는 것이 됩니다 — 영역에 홀을 N × N개 넣으면 N²개 중 1개 불량' : '그린 영역에서 찾은 격자의 가장 작은 직사각 반복 단위만 계산합니다 (빠름). 모든 홀이 같으므로 불량은 "모든 홀이 불량"인 경우가 됩니다',
-        onclick: () => set('mode', k) }, l))),
-    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, C.mode === 'area'
-      ? '콘택 하나만 불량인 경우는 4단계 불량 검사의 "단일 콘택"(N × N 슈퍼셀)에서 봅니다.'
-      : '단위셀 계산은 모든 홀이 같은 구조입니다 (배열 전체 불량).'),
+    latEl(app),
     h('h3', {}, '복셀 크기'),
     h('div', { class: 'pair' }, num('dx', '가로 dx (nm)', 0.5, '가로 복셀 크기. 파장의 1/10 이하 권장'), num('dz', '깊이 dz (nm)', 0.5, '깊이 복셀 크기. 가장 얇은 막이 3칸 이상이 되게')),
     h('h3', {}, '깊이 범위 (두꺼운 기판)'),

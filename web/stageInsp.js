@@ -14,7 +14,7 @@
 // condition comparison (P6). The spot size is set here only.
 import { h, hashOf } from '/optic/web/core/util.js';
 import { lineChart, SERIES } from '/optic/web/ui/plot.js';
-import { pairOf, verdict, verdictView as arrayVerdict, sweepView, metrics, grade, chip, judgeOpts } from './compareViews.js';
+import { pairOf, verdict, verdictView as arrayVerdict, sweepView, metrics, grade, judgeOpts, needTxt } from './compareViews.js';
 import { animView } from './calcViews.js';
 import { calcOf, defOf, setDef, defectDef, hasDefect, resultKey, speed } from './settings.js';
 import { estimates, grids, precheck, matsCfg, runCalc, runSweep, runConds, judgeControls, parseVals, stopOrNote, refreshSpeed } from './stageCalc.js';
@@ -182,14 +182,14 @@ export function status(app) {
   if (!hasDefect(app)) return ['stale', '불량 구조 없음 (1단계 결함 케이스)'];
   const p = pairOf(app), a = analysis(app);
   const parts = [];
-  if (p) {
-    const v = verdict(app, p);
-    const best = v.rows.find(x => (x.kind === '1d' || x.kind === '3d') && x.ok) ? '음향으로 보임' : v.rows.find(x => x.kind === 'heat' && x.ok) ? '열반사로 보임' : v.rows.find(x => x.kind === 'opt' && x.ok) ? '광학으로 보임' : '안 보임';
-    parts.push(`배열 ${best}`);
+  const pct = v => (v == null ? '—' : v < 0.01 ? v.toExponential(1) : v >= 10 ? v.toFixed(0) : v.toPrecision(2)) + '%';
+  if (p) {     // the numbers, no grade (2026-12-20): the acoustic difference of the array (3D when computed)
+    const v = verdict(app, p), ac = v.rows.find(x => x.kind === '3d') || v.rows.find(x => x.kind === '1d');
+    if (ac) parts.push(`배열 음향 차이 ${pct(ac.val)}`);
   }
   if (a.rows.length) {
-    const ac = a.rows.filter(x => x.name.startsWith('음향')), best = (ac[ac.length - 1] || a.rows[a.rows.length - 1]).g;
-    parts.push(`단일 콘택 ${best[0]}${a.r ? '' : ' (추정)'}`);
+    const ac = a.rows.filter(x => x.name.startsWith('음향')), x = ac[ac.length - 1] || a.rows[a.rows.length - 1];
+    parts.push(`단일 콘택 ${pct(x.val)}${a.r ? '' : ' (추정)'}`);
   }
   if (!parts.length) return ['stale', '3단계 계산 필요'];
   const fresh = (!p || p.fresh) && (!a.r || a.r.key === superKey(app, a.S));
@@ -233,10 +233,7 @@ function renderLeft(app) {
     h('h2', {}, '불량 검사'),
     h('div', { class: d && !d.error ? 'small' : 'note err', style: 'margin-bottom:8px' }, d ? d.error || d.desc : '불량 구조 없음 — 1단계 결함 케이스에서 불량을 그리세요'),
     chkEl,
-    h('h3', {}, '판정 기준 (가정)'),
-    h('div', { class: 'pair' },
-      dnum('noiseR', '반사율 반복성 (%)', 0.05, '정적 반사율 측정의 반복 정밀도. 이보다 3배 이상 크면 "보임"'),
-      dnum('noiseA', '음향 잡음 (%)', 0.5, '측정 신호 잡음을 정상 신호 최대값에 대한 %로. 이보다 3배 이상 크면 "보임"')),
+    h('h3', {}, '판정 구간'),
     judgeControls(app, (k, label, step, hint, min) => dnum(k, label, step, hint, min), busy),
     h('h3', {}, '배열 불량 (모든 셀)'),
     h('div', { class: 'small muted', style: 'margin-bottom:4px' }, pairOf(app) ? `3단계 결과 사용 (${pairOf(app).B.r3 ? '3D' : '1D'}${pairOf(app).fresh ? '' : ', 이전 설정'})` : '3단계에서 계산하면 나옵니다.',
@@ -247,7 +244,7 @@ function renderLeft(app) {
     h('div', { class: 'pair' },
       num('offX', 'Spot 중심 이동 X (nm)', 20, '불량에서 spot 중심까지 (0 = 불량 위)', -1e6),
       num('offY', 'Spot 중심 이동 Y (nm)', 20, '불량에서 spot 중심까지 (0 = 불량 위)', -1e6)),
-    num('tiles', '슈퍼셀 N (N × N 셀, 홀수)', 2, '가운데 셀 하나만 불량. 결과 × N²이 "불량 셀 하나의 강도"입니다. 3–5면 불량끼리의 상호작용을 볼 수 있습니다', 1,
+    num('tiles', '슈퍼셀 N (N × N 셀, 홀수)', 2, '가운데 셀 하나만 불량. 결과 × N²이 "불량 셀 하나의 강도"입니다. 3–5면 불량끼리의 상호작용을 볼 수 있습니다' + (app.cell?.perCell > 1 ? ` (이 구조의 셀 하나 = 반복 단위 ${app.cell.perCell}개, 불량은 그중 1개)` : ''), 1,
       e => { const v = Math.max(1, Math.round(+e.target.value)); singleOf(app.P).tiles = v % 2 ? v : v + 1; app.changed('single'); }),
     h('div', { class: 'seg', style: 'margin:6px 0' }, ...[[false, '균일 조명 (권장)'], [true, 'Spot 직접 넣기']].map(([k, l]) =>
       h('button', { class: S.direct === k ? 'on' : '', disabled: busy, title: k ? '가우시안 발생 · 측정 레이저를 슈퍼셀에 직접 넣습니다. 슈퍼셀이 spot보다 충분히 넓을 때만 (L ≥ 1.5 d) 단일 불량입니다' : '슈퍼셀을 고르게 비춰 불량 셀 하나의 강도를 구하고, spot 안 몫을 곱합니다 (spot이 셀보다 훨씬 클 때 정확)',
@@ -274,19 +271,19 @@ function renderLeft(app) {
   refresh();
 }
 
-const TABS = [['verdict', '판정'], ['scan', 'Top view'], ['signal', '신호 비교 (단일 콘택)'], ['anim', '음파 애니메이션 (단일 콘택)'], ['sweep', '불량 스윕'], ['cond', '측정 조건 비교'], ['about', '계산 방식']];
+const TABS = [['verdict', '판정'], ['sigtop', '신호 · Top view'], ['anim', '음파 애니메이션 (단일 콘택)'], ['sweep', '불량 스윕'], ['cond', '측정 조건 비교'], ['about', '계산 방식']];
 function renderCenter(app) {
   const el = document.getElementById('iCenter'); if (!el) return;
   const u = (app.ui.insp4 ??= {});
   u.tab ??= 'verdict';
-  if (u.tab === 'top') u.tab = 'scan';
+  if (['top', 'scan', 'signal'].includes(u.tab)) u.tab = 'sigtop';
   if (!TABS.some(([k]) => k === u.tab)) u.tab = 'verdict';
   const tabs = h('div', { class: 'seg', style: 'margin-bottom:10px;flex-wrap:wrap' }, ...TABS.map(([k, l]) => h('button', { class: u.tab === k ? 'on' : '', onclick: () => { u.tab = k; renderCenter(app); } }, l)));
   if (!hasDefect(app)) { el.replaceChildren(h('div', { class: 'panel' }, tabs, h('div', { class: 'muted' }, '1단계 결함 케이스에서 불량을 그리면 정상 구조와 비교해 판정합니다.'))); return; }
   const body = u.tab === 'verdict' ? h('div', {},
       h('h3', { style: 'margin-top:0' }, '배열 불량 (모든 셀이 같은 불량)'), arrayVerdict(app),
       h('h3', {}, '단일 콘택 (가운데 하나만 불량)'), verdictView(app))
-    : u.tab === 'scan' ? scanTab(app) : u.tab === 'signal' ? signalView(app) : u.tab === 'anim' ? animTab(app)
+    : u.tab === 'sigtop' ? sigTopTab(app) : u.tab === 'anim' ? animTab(app)
     : u.tab === 'sweep' ? sweepView(app) : u.tab === 'cond' ? condView(app, () => app.runConds?.()) : aboutView();
   el.replaceChildren(h('div', { class: 'panel' }, tabs, body));
 }
@@ -305,36 +302,16 @@ function verdictView(app) {
     stale ? h('div', { class: 'note', style: 'margin-bottom:8px' }, '슈퍼셀 결과는 이전 설정의 것입니다 — 다시 계산하세요.') : null,
     !a.rows.length ? h('div', { class: 'muted' }, '3단계에서 정상 · 불량을 계산하면 추정이 나오고, 왼쪽 슈퍼셀 계산으로 확인합니다.') :
       h('table', { class: 'kvt', style: 'width:100%;border-collapse:collapse' },
-        h('tr', {}, ...['검사 방식', '단일 콘택 신호', '가정한 잡음', '판정', '비고'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
+        h('tr', {}, ...['검사 방식', '단일 콘택 신호', '보려면 필요한 잡음', '비고'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
         ...a.rows.map(x => h('tr', {},
           h('td', { style: 'padding:6px' }, x.name),
           h('td', { class: 'mono', style: 'padding:6px' }, x.val == null ? '—' : x.val < 0.01 ? x.val.toExponential(1) + ' %' : x.val.toPrecision(3) + ' %'),
-          h('td', { class: 'mono', style: 'padding:6px' }, x.noise + ' %'),
-          h('td', { style: 'padding:6px' }, x.g ? chip(x.g) : '—'),
+          h('td', { class: 'mono', style: 'padding:6px', title: '신호가 잡음의 3배 이상이어야 구분된다고 볼 때, 같은 점으로 잰 정상 신호 대비 측정 잡음이 이 값 이하여야 합니다' }, needTxt(x.val)),
           h('td', { class: 'small muted', style: 'padding:6px' }, x.note)))),
     a.corr ? h('div', { class: 'small', style: 'margin-top:10px' }, `불량끼리의 상호작용: 슈퍼셀에서 구한 콘택 하나 강도가 배열 결과의 ${a.corr.toFixed(3)}배입니다 (1이면 불량끼리 서로 영향 없음 — 그러면 단일 콘택은 배열 × 몫으로 충분).`) : null,
-    h('div', { class: 'small muted', style: 'margin-top:8px' }, `판정 구간: ${(a.jo || judgeOpts(app, a.p?.A || { grid: app.cell?.ref }, a.p?.B)).txt} · % 기준: ${(a.jo || judgeOpts(app, a.p?.A || { grid: app.cell?.ref }, a.p?.B)).normTxt} (같은 점으로 잰 정상 신호). 판정 구간 · 기준 · 잡음은 왼쪽 "판정 기준"에서 바꿉니다. 배열 × 몫 추정 줄은 배열 판정값(같은 구간 · 기준)에서 나옵니다.`));
+    h('div', { class: 'small muted', style: 'margin-top:8px' }, `판정 구간: ${(a.jo || judgeOpts(app, a.p?.A || { grid: app.cell?.ref }, a.p?.B)).txt} · % 기준: ${(a.jo || judgeOpts(app, a.p?.A || { grid: app.cell?.ref }, a.p?.B)).normTxt} (같은 점으로 잰 정상 신호). 판정 구간 · 기준 · 잡음은 왼쪽 "판정 구간"에서 바꿉니다. 배열 × 몫 추정 줄은 배열 판정값(같은 구간 · 기준)에서 나옵니다.`));
 }
 
-function signalView(app) {
-  const r = app.res4, p = pairOf(app);
-  if (!r?.r3A) return h('div', { class: 'muted' }, '왼쪽 "슈퍼셀 3D 계산"을 실행하면 나옵니다.');
-  const A = r.r3A, B = r.r3B, n = Math.min(A.dRac.length, B.dRac.length), k = r.direct ? 1 : r.N * r.N;
-  const ts = Array.from(A.t).slice(0, n), diff = Array.from({ length: n }, (_, i) => (B.dRac[i] - A.dRac[i]) * k);
-  const ser = [{ name: `정상 (슈퍼셀)`, color: SERIES[0], xs: ts, ys: Array.from(A.dRac).slice(0, n) },
-    { name: r.direct ? '불량 − 정상 (점 직접)' : `(불량 − 정상) × ${k} = 콘택 하나 강도`, color: '#d03b3b', xs: ts, ys: diff }];
-  if (p?.A.r3 && p?.B.r3) {
-    const a3 = p.A.r3, b3 = p.B.r3, m = Math.min(a3.dRac.length, b3.dRac.length);
-    ser.push({ name: '배열 불량 (3D) 불량 − 정상', color: SERIES[2], dash: true, xs: Array.from(a3.t).slice(0, m), ys: Array.from({ length: m }, (_, i) => b3.dRac[i] - a3.dRac[i]) });
-  }
-  return h('div', {},
-    dlButton('CSV: 신호', '슈퍼셀 정상 신호와 불량 − 정상 (× N²)', () => download(`${fileBase(app)}_슈퍼셀${r.N}x${r.N}_신호.csv`, csvColumns(ser.map(s => [`${s.name}`, s.ys]).reduce((c, x, i) => [...c, [`${ser[i].name} 시간 (ps)`, ser[i].xs], x], [])))),
-    h('div', { class: 'small muted', style: 'margin:6px 0' }, r.direct ? `슈퍼셀 ${r.N} × ${r.N}에 지름 ${r.spot} nm 점을 직접 넣은 결과.` : `빨간 선이 초록 점선(배열 결과)과 겹치면 불량끼리 영향이 없다는 뜻입니다. 차이가 나면 그만큼 이웃 불량의 영향(다중 산란)이 있습니다.`),
-    lineChart(ser, { height: 300, xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (음파 성분)', legend: true,
-      xband: (() => { const m = metrics(null, null, A, B, judgeOpts(app, p?.A || { grid: app.cell?.ref }, p?.B)); return { x0: m.tWin[0], x1: m.tWin[1], color: 'rgba(150,90,220,.14)' }; })() }),
-    h('div', { class: 'small muted' }, '보라색 띠 = 판정 구간.'),
-    heatCompare(app));
-}
 function heatCompare(app) {
   const HR = app.res4heat;
   if (!HR?.A || !HR?.B) return null;
@@ -373,27 +350,102 @@ function animTab(app) {
   return h('div', {}, bar, view);
 }
 
-function scanTab(app) {
-  const u = app.ui.insp4, R = app.res3s || {}, r = app.res4;
+// Signal and top view in one tab (2026-12-20). The signal chart carries two time marks: a cursor (click; the
+// surface-motion maps show the frame nearest to it, and moving through the frames moves it) and a view window (drag;
+// the echo map and the scan image use it). The view window is not the verdict window (that one feeds the tables,
+// condition comparison and sweeps): "이 구간을 판정 구간으로" copies it there.
+function sigTopTab(app) {
+  const u = app.ui.insp4, R = app.res3s || {}, r = app.res4, p = pairOf(app), T = (app.ui.top ??= {});
   u.scanOf ??= r?.r3A ? 'single' : 'array';
+  T.part ??= 'maps';
   const bar = h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:8px' }, h('span', { class: 'small' }, '어느 계산'),
     h('div', { class: 'seg' }, ...[['array', '배열 불량 (3D)'], ['single', `단일 콘택 (슈퍼셀${r ? ` ${r.N} × ${r.N}` : ''})`]].map(([k, l]) =>
       h('button', { class: u.scanOf === k ? 'on' : '', onclick: () => { u.scanOf = k; renderCenter(app); } }, l))));
-  const redraw = () => { if (app.stage === 'insp' && app.ui.insp4?.tab === 'scan') renderCenter(app); };
+  const redraw = () => { if (app.stage === 'insp' && app.ui.insp4?.tab === 'sigtop') renderCenter(app); };
+  let A, B, k = 1, src, cs, jo, extra = [];
   if (u.scanOf === 'array') {
     if (!R.ref?.r3 || !R.def?.r3) return h('div', {}, bar, h('div', { class: 'muted' }, '정상 · 불량을 3D로 함께 계산하면 나옵니다 (3단계 3D 계산).'));
-    const m = metrics(null, null, R.ref.r3, R.def.r3, judgeOpts(app, R.ref, R.def));
-    const src = { r3: R.ref.r3, r3B: R.def.r3, grid: R.ref.grid || app.cell?.ref, defName: '불량' };
-    const cs = { a: R.ref.r3.cols, b: R.def.r3.cols, spot: cscanSpot(app), gate: m.tWin, tileable: true, tile: app.ui.top?.ctile ?? 3,
-      why: !R.ref.r3.cols ? '이 3D 결과에는 위치별 신호 기록이 없습니다 — 3D를 다시 계산하세요.' : null, label: '배열 불량 (모든 셀이 같은 불량)' };
-    return h('div', {}, bar, topView(app, src, cs, redraw));
+    A = R.ref.r3; B = R.def.r3; jo = judgeOpts(app, R.ref, R.def);
+    src = { r3: A, r3B: B, grid: R.ref.grid || app.cell?.ref, defName: '불량' };
+    cs = { a: A.cols, b: B.cols, spot: cscanSpot(app), gate: null, tileable: true, tile: T.ctile ?? 3,
+      why: !A.cols ? '이 3D 결과에는 위치별 신호 기록이 없습니다 — 3D를 다시 계산하세요.' : null, label: '배열 불량 (모든 셀이 같은 불량)' };
+  } else {
+    if (!r?.r3A) return h('div', {}, bar, h('div', { class: 'muted' }, '왼쪽 "슈퍼셀 3D 계산"을 하면 신호와 표면 움직임 · 스캔 영상(가운데 콘택 하나만 불량)이 나옵니다.'));
+    A = r.r3A; B = r.r3B; k = r.direct ? 1 : r.N * r.N; jo = judgeOpts(app, p?.A || { grid: app.cell?.ref }, p?.B);
+    src = { r3: A, r3B: B, grid: r.gridB, defName: '불량 (가운데 콘택)' };
+    cs = { a: A.cols, b: B.cols, spot: cscanSpot(app), gate: null, tileable: false,
+      why: !A.cols ? '이 결과에는 위치별 신호 기록이 없습니다 — 슈퍼셀 3D를 다시 계산하세요.' : null, label: `슈퍼셀 ${r.N} × ${r.N}, 가운데 콘택 하나만 불량${r.direct ? ' (spot 직접 넣기로 계산한 결과라 다시 고른 조명으로 계산하면 더 정확)' : ''}` };
+    if (p?.A.r3 && p?.B.r3) {
+      const a3 = p.A.r3, b3 = p.B.r3, m3 = Math.min(a3.dRac.length, b3.dRac.length);
+      extra.push({ name: '배열 불량 (3D) 불량 − 정상', color: SERIES[2], dash: true, xs: Array.from(a3.t).slice(0, m3), ys: Array.from({ length: m3 }, (_, i) => b3.dRac[i] - a3.dRac[i]) });
+    }
   }
-  if (!r?.r3A) return h('div', {}, bar, h('div', { class: 'muted' }, '왼쪽 "슈퍼셀 3D 계산"을 하면 표면 움직임과 스캔 영상(가운데 콘택 하나만 불량)이 나옵니다.'));
-  const a = analysis(app);
-  const src = { r3: r.r3A, r3B: r.r3B, grid: r.gridB, defName: '불량 (가운데 콘택)' };
-  const cs = { a: r.r3A.cols, b: r.r3B.cols, spot: cscanSpot(app), gate: a.mSuper?.tWin || null, tileable: false,
-    why: !r.r3A.cols ? '이 결과에는 위치별 신호 기록이 없습니다 — 슈퍼셀 3D를 다시 계산하세요.' : null, label: `슈퍼셀 ${r.N} × ${r.N}, 가운데 콘택 하나만 불량${r.direct ? ' (spot 직접 넣기로 계산한 결과라 다시 고른 조명으로 계산하면 더 정확)' : ''}` };
-  return h('div', {}, bar, topView(app, src, cs, redraw));
+  const n = Math.min(A.dRac.length, B.dRac.length), ts = Array.from(A.t).slice(0, n);
+  const diff = Array.from({ length: n }, (_, i) => (B.dRac[i] - A.dRac[i]) * k);
+  const m = metrics(null, null, A, B, jo), t0 = ts[0], t1 = ts[n - 1];
+  const ser = [{ name: u.scanOf === 'array' ? '정상' : '정상 (슈퍼셀)', color: SERIES[0], xs: ts, ys: Array.from(A.dRac).slice(0, n) },
+    { name: u.scanOf === 'array' ? '불량 − 정상' : r.direct ? '불량 − 정상 (점 직접)' : `(불량 − 정상) × ${k} = 콘택 하나 강도`, color: '#d03b3b', xs: ts, ys: diff },
+    ...extra.map(s => ({ ...s, xs: s.xs.filter(x => x <= t1), ys: s.ys.slice(0, s.xs.filter(x => x <= t1).length) }))];
+  // the marks: cursor (default: the largest difference), view window (default: the verdict window)
+  if (T.curOf !== u.scanOf || T.cur == null || T.cur < t0 || T.cur > t1) {
+    let bi = 0; diff.forEach((v, i) => { if (Math.abs(v) > Math.abs(diff[bi])) bi = i; });
+    T.cur = ts[bi]; T.curSeek = T.cur; T.curOf = u.scanOf;
+  }
+  const own = T.cg0 != null || T.cg1 != null, gate = own ? [T.cg0 ?? t0, T.cg1 ?? t1] : m.tWin;
+  cs.gate = gate;
+  const surf = T.part === 'maps';
+  const chart = lineChart(ser, { height: 260, xRange: [t0, t1], xlabel: '시간 (ps)', ylabel: '반사율 변화 ΔR/R (음파 성분)', legend: true,
+    xband: own ? { x0: m.tWin[0], x1: m.tWin[1], color: 'rgba(150,90,220,.10)' } : null });
+  const marks = timeMarks(chart, t0, t1, 260, { cur: T.cur, gate, active: surf ? 'cur' : 'gate',
+    onCursor: t => { T.cur = t; T.curSeek = t; if (!surf) T.part = 'maps'; redraw(); },
+    onGate: (a, b) => { T.cg0 = Math.round(a); T.cg1 = Math.round(b); if (surf) T.part = 'tof'; redraw(); } });
+  const curTxt = h('span', {}, `${T.cur.toFixed(0)} ps`);
+  T.onFrame = t => { if (!curTxt.isConnected) return; T.cur = t; marks.setCursor(t); curTxt.textContent = `${t.toFixed(0)} ps`; };
+  const I = defOf(app.P), sameAsVerdict = I.winMode === 'manual' && Math.round(I.winT0) === Math.round(gate[0]) && Math.round(I.winT1) === Math.round(gate[1]);
+  const ctrl = h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:4px 0 10px' },
+    h('span', { class: 'small' }, '시각 ', curTxt, ` · 보기 구간 ${gate[0].toFixed(0)}–${gate[1].toFixed(0)} ps${own ? '' : ' (= 판정 구간)'}`),
+    own && !sameAsVerdict ? h('button', { class: 'ghost small', title: '판정 표 · 조건 비교 · 스윕이 쓰는 판정 구간을 이 구간(직접 정하기)으로 바꿉니다', onclick: () => {
+      Object.assign(I, { winMode: 'manual', winT0: Math.round(gate[0]), winT1: Math.round(gate[1]) }); delete T.cg0; delete T.cg1; app.changed('insp'); } }, '이 구간을 판정 구간으로') : null,
+    own ? h('button', { class: 'ghost small', onclick: () => { delete T.cg0; delete T.cg1; redraw(); } }, '판정 구간으로 되돌리기') : null);
+  return h('div', {}, bar,
+    h('div', { class: 'small muted', style: 'margin-bottom:4px' }, '그래프를 클릭하면 그 시각의 표면 움직임, 끌면 그 구간의 메아리 지도 · 스캔 영상을 아래에 그립니다. 세로선 = 시각, 빨간 띠 = 보기 구간' + (own ? ', 보라 띠 = 판정 구간.' : ' (처음엔 판정 구간).')),
+    chart, ctrl,
+    topView(app, src, cs, redraw),
+    u.scanOf === 'single' ? heatCompare(app) : null);
+}
+
+// Cursor line and window band drawn over a lineChart (x range fixed to [x0, x1]; the chart's plot margins 52 / 12 px,
+// top 10, bottom 34). Click: cursor; drag (> 4 px): window. The inactive mark is drawn faint.
+function timeMarks(chart, x0, x1, H, o) {
+  const cv = chart.querySelector('canvas'), box = h('div', { style: 'position:relative' });
+  cv.replaceWith(box); box.append(cv);
+  const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('style', `position:absolute;left:0;top:0;width:100%;height:${H}px;pointer-events:none;overflow:visible`);
+  box.append(svg);
+  const X = t => { const w = cv.clientWidth || 520; return 52 + (t - x0) / (x1 - x0 || 1) * (w - 64); };
+  const T = px => { const w = cv.clientWidth || 520; return Math.min(x1, Math.max(x0, x0 + (px - 52) / (w - 64) * (x1 - x0))); };
+  let cur = o.cur, gate = o.gate, drag = null;
+  const el = (tag, at) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(at)) e.setAttribute(k, v); svg.append(e); return e; };
+  const draw = () => {
+    svg.replaceChildren();
+    const g = drag ? [Math.min(drag.a, drag.b), Math.max(drag.a, drag.b)] : gate, ga = o.active === 'gate' || drag ? 1 : 0.35, ca = o.active === 'cur' && !drag ? 1 : 0.35;
+    el('rect', { x: X(g[0]), y: 10, width: Math.max(1, X(g[1]) - X(g[0])), height: H - 44, fill: `rgba(208,59,59,${0.16 * ga})`, stroke: `rgba(208,59,59,${0.7 * ga})`, 'stroke-width': 1 });
+    el('line', { x1: X(cur), x2: X(cur), y1: 10, y2: H - 34, stroke: `rgba(30,30,30,${ca})`, 'stroke-width': 1.5, 'stroke-dasharray': '4 3' });
+    const tx = el('text', { x: X(cur) + 4, y: 22, 'font-size': 11, fill: `rgba(30,30,30,${ca})` }); tx.textContent = `${cur.toFixed(0)} ps`;
+  };
+  cv.style.cursor = 'crosshair';
+  const pxOf = e => e.clientX - cv.getBoundingClientRect().left;
+  cv.addEventListener('pointerdown', e => { try { cv.setPointerCapture(e.pointerId); } catch {} const px = pxOf(e); drag = { px, a: T(px), b: T(px), moved: false }; });
+  cv.addEventListener('pointermove', e => { if (!drag) return; if (Math.abs(pxOf(e) - drag.px) > 4) drag.moved = true; if (drag.moved) { drag.b = T(pxOf(e)); draw(); } });
+  cv.addEventListener('pointerup', e => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (d.moved && Math.abs(d.b - d.a) > 1) o.onGate(Math.min(d.a, d.b), Math.max(d.a, d.b));
+    else o.onCursor(T(pxOf(e)));
+  });
+  new ResizeObserver(() => draw()).observe(cv);
+  requestAnimationFrame(draw);
+  return { setCursor: t => { if (!box.isConnected) return; cur = t; draw(); } };
 }
 
 function aboutView() {

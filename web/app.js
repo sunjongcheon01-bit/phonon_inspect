@@ -6,7 +6,8 @@ import ManifoldModule from '/optic/vendor/manifold/manifold.js';
 import { $, h } from '/optic/web/core/util.js';
 import { initManifold } from '/optic/web/geom/studio.js';
 import { buildProject, freeBuild } from '/optic/web/geom/build.js';
-import { detectLattice, featureCenter } from '/optic/web/model/cell.js';
+import { detectLattice, featureCenter, manualLattice, reduceBasis, regionNotes, latInfo } from '/optic/web/model/cell.js';
+import { pitchLattice } from '/optic/web/model/pitch.js';
 import { prepareProject, geomKey, buildKey, activeCase } from '/optic/web/core/state.js';
 import { hashOf } from '/optic/web/core/util.js';
 import { BLANK } from '/optic/web/geom/templates.js';
@@ -26,7 +27,7 @@ const STAGES = [
   { id: 'heat', title: '열', mod: SHeat },
 ];
 const KEY = 'phonon.project.v1';
-export const DEFAULT_PHONON = { cell: { mode: 'area', dx: 5, dz: 5 }, matKey: {}, matEdit: {} };
+export const DEFAULT_PHONON = { cell: { mode: 'unit', dx: 5, dz: 5 }, matKey: {}, matEdit: {} };
 
 export const app = {
   P: null, stage: 'structure', ready: false, server: null,
@@ -44,13 +45,18 @@ const store = {
   get() { try { return localStorage.getItem(KEY); } catch { return null; } },
   set(v) { try { localStorage.setItem(KEY, v); } catch {} },
 };
+let areaMigrated = false;
 function preparePhonon(p) {
   p = prepareProject(p);
   const d = structuredClone(DEFAULT_PHONON);
   p.phonon = { ...d, ...(p.phonon || {}), cell: { ...d.cell, ...(p.phonon?.cell || {}) } };
+  // "the whole drawn area" as the cell is gone (2026-12-20): the smallest cell, the supercell in stage 4
+  if (p.phonon.cell.mode === 'area') { p.phonon.cell.mode = 'unit'; areaMigrated = true; }
   return p;
 }
-export const cellKeyOf = P => hashOf([geomKey(P), P.phonon.cell]);
+// the lattice settings are the optical app's (P.cell: source, type, pitches, vectors, centre), shared by both apps
+const latKey = C => (C ? [C.latSrc, C.latType, C.p1, C.p2, C.ang, C.v1, C.v2, C.center] : null);
+export const cellKeyOf = P => hashOf([geomKey(P), P.phonon.cell, latKey(P.cell)]);
 
 /* ---------------- tray ---------------- */
 const fmtDur = s => (s < 90 ? `${Math.max(1, s).toFixed(0)}초` : s < 5400 ? `${(s / 60).toFixed(0)}분` : `${(s / 3600).toFixed(1)}시간`);
@@ -135,17 +141,7 @@ app.ensureCell = async () => {
   app.cellPromise = (async () => {
     try {
       const C = app.P.phonon.cell, st = b.ref[b.ref.length - 1];
-      const det = detectLattice(st, b.W, b.D);
-      const center = featureCenter(st, b.W, b.D, det);
-      let region = { x0: 0, y0: 0, Lx: b.W, Ly: b.D, mode: 'area' }, note = null;
-      if (C.mode === 'unit') {
-        const rc = det.nonPeriodic || det.uniform ? null : rectCell(det.a1, det.oneD ? [0, b.D] : det.a2);
-        if (rc) region = { x0: center[0] - rc.Lx / 2, y0: center[1] - rc.Ly / 2, Lx: rc.Lx, Ly: rc.Ly, mode: 'unit' };
-        else note = '직사각 반복 단위를 찾지 못해 그린 영역 전체를 셀로 씁니다';
-      }
-      if (region.mode === 'area' && !det.nonPeriodic && !det.uniform && det.regionPeriodic === false)
-        note = (note ? note + ' · ' : '') + '그린 영역(W × D)이 찾은 반복 주기의 정수배가 아니라, 주기 경계에서 가장자리가 어긋나게 이어 붙습니다';
-      if (det.nonPeriodic) det.info = '영역 안에서 반복을 찾지 못했습니다 — 영역 W × D 자체를 반복 단위로 계산합니다 (패턴이 하나면 정상)';
+      const { region, det, center, note } = chooseCell(app.P, st, b);
       const half = f => tray.progress(f);
       const win = { from: C.zFrom, to: C.zTo };
       const ref = await voxelize(st, b.W, b.D, region, C.dx, C.dz, f => half(f * (b.def ? 0.5 : 1)), win);
@@ -164,6 +160,70 @@ app.ensureCell = async () => {
   })();
   return app.cellPromise;
 };
+// The calculation cell: the smallest RECTANGULAR cell of the lattice (the acoustic grid is x-y; a hexagonal lattice
+// gives a cell with 2 holes), the lattice as in the optical app (P.cell.latSrc: found in the picture - the process
+// pitches when that finds none -, the process pitches, or typed). Placed on the drawn defect when there is one (the
+// lattice copy of the feature nearest to it), so the defect is in the cell. The whole drawn area only when nothing
+// repeats (one pattern) or the film is flat.
+function chooseCell(P, st, b) {
+  const L = P.cell || {}, src = L.latSrc || 'auto', W = b.W, D = b.D;
+  const det = detectLattice(st, W, D), notes = [];
+  if (areaMigrated) notes.push('이전 설정 "그린 영역 전체"는 더 쓰지 않습니다 — 가장 작은 반복 단위로 계산합니다 (불량 하나는 4단계 슈퍼셀에서 N을 정해 봅니다).');
+  const given = (G, info, how) => {
+    let [a1, a2] = G.oneD ? [G.a1, G.a2] : reduceBasis(G.a1, G.a2);
+    const ax = [a1, a2].find(v => Math.abs(v[1]) < 1e-9), ay = [a1, a2].find(v => Math.abs(v[0]) < 1e-9);
+    if (!G.oneD && ax && ay) { a1 = [Math.abs(ax[0]), 0]; a2 = [0, Math.abs(ay[1])]; }
+    const lat = { ...det, a1, a2, oneD: !!G.oneD, uniform: false, nonPeriodic: false, note: null, suggest: null, how };
+    lat.info = info + ' · ' + latInfo(lat);
+    regionNotes(lat, W, D);
+    return lat;
+  };
+  let lat = det;
+  if (src === 'pitch' || (src === 'auto' && det.nonPeriodic) || src === 'manual') {
+    const pit = src === 'manual' ? null : pitchLattice(P);
+    const v = (L.v1 || []).map(Number), ln = L.latType === 'line' && v.length === 2 && v.every(isFinite) && Math.hypot(...v) > 1e-6;
+    const B = src !== 'manual' ? null : L.latType === 'line'
+      ? (ln ? (Math.abs(v[0]) >= Math.abs(v[1]) ? [[Math.abs(v[0]), 0], [0, D]] : [[0, Math.abs(v[1])], [-W, 0]]) : null) : manualLattice(L);
+    if (src === 'manual' && B) lat = given({ a1: B[0], a2: B[1], oneD: L.latType === 'line' }, '직접 지정한 격자', 'manual');
+    else if (src === 'manual') notes.push('직접 지정한 격자가 아직 없거나 맞지 않아 자동으로 찾은 격자를 씁니다.');
+    else if (!pit.error) lat = given(pit, src === 'pitch' ? '공정 단계 피치로 정한 격자' : '그림에서 반복을 찾지 못해 공정 단계 피치로 정한 격자', 'pitch');
+    else if (src === 'pitch') throw new Error(pit.error);
+  }
+  const whole = () => ({ region: { x0: 0, y0: 0, Lx: W, Ly: D, mode: 'area' }, det: { ...lat, perCell: 1 }, center: [W / 2, D / 2], note: notes.join(' · ') || null });
+  if (lat.uniform || lat.nonPeriodic) return whole();
+  // a 1D lattice repeats along a1 only: the cell spans the whole area across the lines
+  const alongX = Math.abs(lat.a1[1]) < 1e-9, b2 = lat.oneD ? (alongX ? [0, D] : [W, 0]) : lat.a2;
+  const rc = rectCell(lat.a1, b2);
+  if (!rc || rc.Lx > W + 1e-6 || rc.Ly > D + 1e-6) {
+    notes.push('이 격자의 직사각 반복 단위가 그린 영역보다 커서 그린 영역 전체를 셀로 씁니다 (FDTD 격자는 x · y 직사각형이어야 함).');
+    return whole();
+  }
+  const perCell = lat.oneD ? 1 : Math.max(1, Math.round(rc.Lx * rc.Ly / Math.abs(lat.a1[0] * lat.a2[1] - lat.a1[1] * lat.a2[0])));
+  let center = L.center || featureCenter(st, W, D, lat);
+  // the drawn defect(s): the cell goes to the lattice copy of the feature nearest to their centre
+  const bx = b.def?.boxes || [];
+  if (bx.length) {
+    const x0 = Math.min(...bx.map(q => q[0])), x1 = Math.max(...bx.map(q => q[3])), y0 = Math.min(...bx.map(q => q[1])), y1 = Math.max(...bx.map(q => q[4]));
+    const dc = [(x0 + x1) / 2, (y0 + y1) / 2], [a1, a2] = [lat.a1, b2];
+    const det2 = a1[0] * a2[1] - a1[1] * a2[0], rx = dc[0] - center[0], ry = dc[1] - center[1];
+    const u = (rx * a2[1] - ry * a2[0]) / det2, v = (a1[0] * ry - a1[1] * rx) / det2;
+    let best = center, bd = Infinity;
+    for (const i of [Math.floor(u), Math.ceil(u)]) for (const j of lat.oneD ? [0] : [Math.floor(v), Math.ceil(v)]) {
+      const c = [center[0] + i * a1[0] + j * a2[0], center[1] + i * a1[1] + j * a2[1]], d = Math.hypot(c[0] - dc[0], c[1] - dc[1]);
+      if (d < bd) { bd = d; best = c; }
+    }
+    center = best;
+    if (lat.oneD) { if (alongX) center[1] = D / 2; else center[0] = W / 2; }     // the cell spans the area across the lines
+    const inX = (lat.oneD && !alongX) || (x0 >= center[0] - rc.Lx / 2 - 1e-6 && x1 <= center[0] + rc.Lx / 2 + 1e-6);
+    const inY = (lat.oneD && alongX) || (y0 >= center[1] - rc.Ly / 2 - 1e-6 && y1 <= center[1] + rc.Ly / 2 + 1e-6);
+    if (!inX || !inY) notes.push(`불량(약 ${(x1 - x0).toFixed(0)} × ${(y1 - y0).toFixed(0)} nm)이 계산 셀(${rc.Lx.toFixed(0)} × ${rc.Ly.toFixed(0)} nm) 밖으로 나갑니다 — 셀 밖 부분은 빠지고, 이웃 셀까지 이어지는 불량(브리지 등)은 셀 하나로 나타낼 수 없습니다. 여러 셀에 걸친 불량은 슈퍼셀이 필요합니다 (아직 지원하지 않음).`);
+  }
+  // keep the cell inside the drawn area when the area does not repeat exactly (the voxels wrap into W x D)
+  const x0c = center[0] - rc.Lx / 2, y0c = center[1] - rc.Ly / 2;
+  if (det.regionPeriodic === false && (x0c < -1e-6 || y0c < -1e-6 || x0c + rc.Lx > W + 1e-6 || y0c + rc.Ly > D + 1e-6))
+    notes.push('계산 셀이 그린 영역 가장자리에 걸치는데 영역이 반복 주기의 정수배가 아니라, 셀 안에 이음매가 생길 수 있습니다 — 영역 크기를 주기의 정수배로 맞추세요' + (lat.suggest ? ` (${lat.suggest})` : '') + '.');
+  return { region: { x0: x0c, y0: y0c, Lx: rc.Lx, Ly: rc.Ly, mode: 'unit' }, det: { ...lat, perCell }, center, note: notes.join(' · ') || null };
+}
 app.cellFresh = () => app.cell && app.cellKey === cellKeyOf(app.P) + '|' + app.buildKey;
 
 // Voxel grids of the structure with some variables changed (e.g. { U: 2 } or { K: 12 }), on the same calculation

@@ -64,6 +64,10 @@ export function topMaps(app, src, redraw, only = ['q', 's', 'R', 'u', 'T'], key 
           lay.push({ name: '불량 − 정상', data: D, scale: m || 1, cmap: 'div', own: true });
         }
       }
+      if (u.curSeek != null && A.t?.length) {       // a time picked on the signal chart: the nearest frame
+        let bi = 0; for (let f = 0; f < A.t.length; f++) if (Math.abs(A.t[f] - u.curSeek) < Math.abs(A.t[bi] - u.curSeek)) bi = f;
+        u.mapF = bi; delete u.curSeek;
+      }
       body = timeMaps(app, '표면 움직임 u_z (pm)', lay, A.shape, A.t, A.hx, A.hy, tile, u);
     }
   } else {
@@ -99,7 +103,7 @@ function timeMaps(app, label, layers, shape, ts, hx, hy, tile, u) {
     const m = range(L, i);
     bars[i].replaceChildren(colorbar(L.cmap, L.positive ? 0 : -m, m, `${L.name ? L.name + ' — ' : ''}${label}`));
   };
-  const show = f => { tEl.textContent = `t = ${tl(f)}`; layers.forEach((L, i) => drawOne(L, i, f)); };
+  const show = f => { tEl.textContent = `t = ${tl(f)}`; layers.forEach((L, i) => drawOne(L, i, f)); if (slider.isConnected) u.onFrame?.(ts[f]); };
   // level slider: 0..100 -> 1 % .. 100 % of the full range (log)
   const levelRow = (L, i) => {
     const k = keyOf(L, i), cur = lv[k] ?? 1, out = h('span', { class: 'small mono', style: 'min-width:44px' }, `${Math.round(100 * cur)}%`);
@@ -125,6 +129,7 @@ function timeMaps(app, label, layers, shape, ts, hx, hy, tile, u) {
     }, Math.max(60, Math.round(4000 / nf)));
   };
   show(u.mapF);
+  requestAnimationFrame(() => { if (slider.isConnected) u.onFrame?.(ts[u.mapF]); });   // the frame really shown
   layers.forEach((L, i) => barOne(L, i));
   return h('div', {},
     h('div', { style: 'display:flex;gap:10px;align-items:center;margin-bottom:6px' }, play, slider, tEl),

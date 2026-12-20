@@ -96,6 +96,10 @@ export function judgeOpts(app, ref, def) {
   }
   return { win: null, skip, txt: '자동 (차이가 가장 큰 40 ps)', normTxt };
 }
+// what the measurement noise has to be at most to tell the difference (signal >= 3 x noise)
+const fmt3 = x => (x < 0.01 ? x.toExponential(1) : x >= 10 ? x.toFixed(0) : x.toPrecision(2));
+export const needTxt = v => (v == null ? '—' : `≤ ${fmt3(v / 3)} %`);
+// (kept for old callers; the pages no longer grade, 2026-12-20)
 export const grade = (val, noise) => (val == null ? null : val >= 3 * noise ? ['보임', 'ok'] : val >= noise ? ['경계', 'warn'] : ['안 보임', 'bad']);
 export function verdict(app, p) {
   const I = defOf(app.P), rows = [];
@@ -137,29 +141,28 @@ export function verdictView(app) {
   const p = pairOf(app);
   if (!p) return need('3단계에서 정상 · 불량을 계산하면 판정이 나옵니다.');
   const v = verdict(app, p), desc = p.pair?.desc || '';
-  const jtxt = `판정 구간: ${v.jo.txt} · % 기준: ${v.jo.normTxt} (왼쪽 "판정 기준"에서 바꿈)`;
+  const jtxt = `판정 구간: ${v.jo.txt} · % 기준: ${v.jo.normTxt} (왼쪽 "판정 구간"에서 바꿈)`;
   return h('div', {}, staleNote(p),
     h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px' },
       h('span', { class: 'small muted' }, `배열 불량 (모든 홀이 같은 불량) · ${desc} · 정상 R ${(100 * p.A.optics.R).toFixed(2)}% · 불량 R ${(100 * p.B.optics.R).toFixed(2)}%`),
       dlButton('CSV: 판정', '판정 표', () => {
         const q = x => `"${String(x).replace(/"/g, '""')}"`;
-        const lines = ['검사 방식,불량 신호 (%),가정한 잡음 (%),신호 ÷ 잡음,판정,비고',
-          ...v.rows.map(x => [q(x.name), x.val ?? '', x.noise, x.val == null ? '' : x.val / x.noise, q(x.g?.[0] || ''), q(x.note)].join(','))];
+        const lines = ['검사 방식,불량 신호 (%),보려면 필요한 잡음 (%; 신호의 1/3),비고',
+          ...v.rows.map(x => [q(x.name), x.val ?? '', x.val == null ? '' : x.val / 3, q(x.note)].join(','))];
         download(`${fileBase(app)}_배열불량_판정.csv`, '﻿' + [q(desc), ...lines].join('\r\n'));
       })),
     h('table', { class: 'kvt', style: 'width:100%;border-collapse:collapse' },
-      h('tr', {}, ...['검사 방식', '불량 신호', '가정한 잡음', '신호 ÷ 잡음', '판정', '비고'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
+      h('tr', {}, ...['검사 방식', '불량 신호', '보려면 필요한 잡음', '비고'].map(t => h('th', { style: 'text-align:left;padding:6px;border-bottom:1px solid var(--line)' }, t))),
       ...v.rows.map(x => h('tr', {},
         h('td', { style: 'padding:6px' }, x.name),
         h('td', { class: 'mono', style: 'padding:6px' }, x.val == null ? '—' : x.val < 0.01 ? x.val.toExponential(1) + ' %' : x.val.toPrecision(3) + ' %',
           x.range ? h('div', { class: 'small muted', title: `감지 재료의 광탄성 계수(dn/dη)를 불확실성 범위(${x.range[2].map(r => `${r.mat} ×1/${r.unc}–×${r.unc}${r.src !== 'lit' ? ', 위상 ±30°' : ''}`).join(', ')})로, 하나씩 또 함께 바꿨을 때 이 %의 범위 (1D, 다시 계산 없이)` }, `계수 범위 ${rangeTxt(x.range)} %`) : null),
-        h('td', { class: 'mono', style: 'padding:6px' }, x.noise + ' %'),
-        h('td', { class: 'mono', style: 'padding:6px' }, x.val == null ? '—' : (x.val / x.noise).toPrecision(2)),
-        h('td', { style: 'padding:6px' }, x.g ? chip(x.g) : '—', x.range && grade(x.range[0], x.noise)[0] !== grade(x.range[1], x.noise)[0] ? h('div', { class: 'small muted' }, `계수에 따라 ${grade(x.range[0], x.noise)[0]}–${grade(x.range[1], x.noise)[0]}`) : null),
+        h('td', { class: 'mono', style: 'padding:6px', title: '신호가 잡음의 3배 이상이어야 구분된다고 볼 때, 측정 잡음(정상 신호 최대 대비 %, 광학은 반사율 반복성)이 이 값 이하여야 합니다' }, needTxt(x.val),
+          x.range ? h('div', { class: 'small muted' }, `계수 범위: ≤ ${fmt3(x.range[0] / 3)}–${fmt3(x.range[1] / 3)} %`) : null),
         h('td', { class: 'small muted', style: 'padding:6px' }, x.note)))),
     sensNote(app, p.A.optics),
     h('div', { class: 'small muted', style: 'margin-top:10px' },
-      jtxt + '. 판정: 신호가 잡음의 3배 이상이면 "보임", 1–3배면 "경계", 그보다 작으면 "안 보임". 잡음 수준은 왼쪽 판정 기준의 가정값입니다. 음향 신호의 절대 크기는 재료 계수(대략값)에 따르므로 정상 신호 대비 비율로 판정합니다. 1D는 홀 산란이 없어 3D보다 차이를 크게 보는 경향이 있습니다 — 최종 판단은 3D로 하세요. 이 판정은 모든 홀이 같은 불량인 경우(상한)이고, 콘택 하나만 불량인 경우는 아래 "단일 콘택"에서 봅니다.'));
+      jtxt + '. "보려면 필요한 잡음" = 불량 신호의 1/3 (신호가 잡음의 3배 이상이어야 구분된다고 볼 때). 실제 장비의 잡음을 알면 그 값과 비교하세요 — 이 앱은 보임 / 안 보임을 정하지 않습니다. 음향 신호의 절대 크기는 재료 계수(대략값)에 따르므로 정상 신호 대비 비율로 나타냅니다. 1D는 홀 산란이 없어 3D보다 차이를 크게 보는 경향이 있습니다 — 최종 판단은 3D로 하세요. 이 표는 모든 홀이 같은 불량인 경우(상한)이고, 콘택 하나만 불량인 경우는 아래 "단일 콘택"에서 봅니다.'));
 }
 
 export function scatterEta(app, redraw) {
@@ -211,12 +214,11 @@ export function sweepView(app) {
   const ser = [
     { name: '광학: 정적 반사율 변화 (%)', color: SERIES[3], xs, ys: S.rows.map(x => Math.max(x.dR, 1e-8)), markers: true, r: 3 },
     { name: '음향 1D: 차이 최대 ÷ 정상 최대 (%)', color: SERIES[0], xs, ys: S.rows.map(x => Math.max(x.ac, 1e-8)), markers: true, r: 3 },
-    { name: `반사율 반복성 ${I.noiseR}% × 3`, color: SERIES[3], dash: true, xs: [xs[0], xs[xs.length - 1]], ys: [3 * I.noiseR, 3 * I.noiseR] },
-    { name: `음향 잡음 ${I.noiseA}% × 3`, color: SERIES[0], dash: true, xs: [xs[0], xs[xs.length - 1]], ys: [3 * I.noiseA, 3 * I.noiseA] }];
+  ];
   return h('div', {},
     dlButton('CSV: 스윕', '스윕 결과 표', () => download(`${fileBase(app)}_스윕_${name}.csv`, csvColumns([[name, xs], ['광학 정적 반사율 변화 (%)', S.rows.map(x => x.dR)],
       ['음향 1D 차이 최대 ÷ 정상 최대 (%)', S.rows.map(x => x.ac)], ['가장 큰 차이 시각 (ps)', S.rows.map(x => x.tMax)]]))),
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `${name}을(를) 바꿔 가며 정상 · 불량 비교 (1D 층별 평균, 배열 불량). 점선 위면 "보임". 1D는 3D보다 음향 차이를 크게 보는 경향이 있습니다.`),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `${name}을(를) 바꿔 가며 정상 · 불량 비교 (1D 층별 평균, 배열 불량). 1D는 3D보다 음향 차이를 크게 보는 경향이 있습니다.`),
     lineChart(ser, { height: 320, xlabel: name, ylabel: '불량 신호 (%)', logY: true }),
     lineChart([{ name: '가장 큰 차이가 나는 시각 (ps)', color: SERIES[2], xs, ys: S.rows.map(x => x.tMax), markers: true, r: 3 }], { height: 200, xlabel: name, ylabel: '시각 (ps)', legend: true }),
     h('table', { class: 'kvt small', style: 'margin-top:8px' },

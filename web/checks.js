@@ -56,7 +56,8 @@ export function checks(app, extra = []) {
   // structure / cell
   const Lx = g.nx * g.hx, Ly = g.ny * g.hy;
   if (c.note) out.push({ lv: 'warn', area: '셀', text: c.note });
-  else out.push({ lv: 'ok', area: '셀', text: `${c.region?.mode === 'unit' ? '단위셀' : '영역 전체'} ${Lx.toFixed(0)} × ${Ly.toFixed(0)} nm${c.nonPeriodic ? ' (영역 자체가 반복 단위)' : ''}` });
+  else out.push({ lv: 'ok', area: '셀', text: `${c.region?.mode === 'unit' ? '단위셀' : '영역 전체'} ${Lx.toFixed(0)} × ${Ly.toFixed(0)} nm${c.perCell > 1 ? ` (반복 단위 ${c.perCell}개)` : ''}${c.nonPeriodic ? ' (반복 없음 — 영역 자체가 반복 단위)' : ''}` });
+  if (c.perCell > 1 && c.def) out.push({ lv: 'info', area: '셀', text: `직사각 셀에 반복 단위 ${c.perCell}개 (FDTD 격자는 x · y 직사각형) — 그린 불량은 이 중 1개에만 있어, 3단계 배열은 ${c.perCell}개 중 1개가 불량입니다` });
   // materials
   const miss = missingMats(app);
   out.push(miss.length ? { lv: 'bad', area: '재료', text: `음향 물성이 없는 재료: ${miss.map(id => nameOf(app, id)).join(', ')} — 셀 · 복셀 단계 오른쪽에서 고르세요` }
