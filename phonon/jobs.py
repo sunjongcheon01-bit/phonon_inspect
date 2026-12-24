@@ -335,6 +335,7 @@ def worker_pair(req, q):
         out['opt' + tag] = opt
         s1s.append(s1)
         sims.append(sim3)
+    F.common_clock(s1s)                    # the defect may bring a faster material: both 1D runs on one time axis
     for s1, tag in zip(s1s, 'AB'):
         out['r1' + tag] = pack_run(s1.run(tEnd, progress=False), s1, '1d', 0)
     if dims != '3d':

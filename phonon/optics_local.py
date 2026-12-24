@@ -19,6 +19,7 @@ over the cell give the detected dR/R; R and A as cell averages.
 import numpy as np
 
 from .optics_rcwa import optical_maps
+from .structure import RunSums
 
 
 def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=True, ambient=None):
@@ -76,7 +77,7 @@ def local_R_map(ids_pad, n_air, mats, hx, hy, hz, lam, ambient=None):
 
 
 def summarize(maps, ids_pad, nmats):
-    """Row summaries (as optical_maps mode '1d') from full maps: qm per material, Spe, Sif."""
+    """Row summaries (as optical_maps mode '1d') from full maps: qm per material (and per depth run), Spe, Sif."""
     nz = ids_pad.shape[0]
     qm = np.stack([np.bincount(ids_pad[k].ravel(), weights=maps['q'][k].ravel().astype(float), minlength=nmats + 1)
                    for k in range(nz)])
@@ -84,5 +85,8 @@ def summarize(maps, ids_pad, nmats):
     W = maps['Wpe']
     SpeM = np.stack([np.bincount(ids_pad[k].ravel(), weights=W[k].real.ravel().astype(float), minlength=nmats + 1)
                      + 1j * np.bincount(ids_pad[k].ravel(), weights=W[k].imag.ravel().astype(float), minlength=nmats + 1) for k in range(nz)])
-    out.update(mode='1d', qm=qm, Spe=W.sum(axis=(1, 2)).astype(complex), SpeM=SpeM, Sif=maps['Wif'].sum(axis=(1, 2)).astype(complex))
+    rs = RunSums(ids_pad)
+    for k in range(nz):
+        rs.add(k, maps['q'][k])
+    out.update(rs.result(), mode='1d', qm=qm, Spe=W.sum(axis=(1, 2)).astype(complex), SpeM=SpeM, Sif=maps['Wif'].sum(axis=(1, 2)).astype(complex))
     return out

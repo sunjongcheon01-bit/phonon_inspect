@@ -7,7 +7,7 @@
 //   time          mechanical delay line: N n dwell;   ASOPS: N / scan rate
 import { h, hashOf } from '/optic/web/core/util.js';
 import { defOf, calcOf, setDef, resultKey } from './settings.js';
-import { metrics, judgeOpts, acRange, rangeTxt, needTxt } from './compareViews.js';
+import { metrics, onAxis, judgeOpts, acRange, rangeTxt, needTxt } from './compareViews.js';
 import { spectrum } from './calcViews.js';
 import { download, dlButton, fileBase } from './export.js';
 
@@ -26,8 +26,8 @@ export function condRow(app, c, res, g) {
   const jo = judgeOpts(app, A, B), use3 = res.r3A && res.r3B, RA = use3 ? res.r3A : res.r1A, RB = use3 ? res.r3B : res.r1B;
   const m = metrics(res.optA, res.optB, RA, RB, jo);
   // f_max of the difference inside the window (95 % of its spectral energy)
-  const n = Math.min(RA.dRac.length, RB.dRac.length), d = new Float32Array(n);
-  for (let i = 0; i < n; i++) d[i] = RB.dRac[i] - RA.dRac[i];
+  const yB = onAxis(RA, RB), n = Math.min(RA.dRac.length, yB.length), d = new Float32Array(n);
+  for (let i = 0; i < n; i++) d[i] = yB[i] - RA.dRac[i];
   const [fs, S] = spectrum(RA.t.subarray(0, n), d, { t0: m.tWin[0], t1: m.tWin[1], fmax: 400 });
   let tot = 0; for (const v of S) tot += v * v;
   let acc = 0, fmax = fs[fs.length - 1]; for (let i = 0; i < S.length; i++) { acc += S[i] * S[i]; if (acc >= 0.95 * tot) { fmax = fs[i]; break; } }

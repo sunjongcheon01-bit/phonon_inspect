@@ -24,6 +24,7 @@ import numpy as np
 
 from . import materials as M
 
+from .structure import RunSums
 from .paths import optic_repo  # noqa: E402
 OPTIC_REPO = optic_repo()
 _eng = os.path.join(OPTIC_REPO, 'engine')
@@ -110,6 +111,16 @@ def build_stack(ids, mats, W, D, hz, lam, extra_eps=None, ambient=None):
     return st, runs
 
 
+def orders(nx, ny, W, D, nharm):
+    """Diffraction orders kept for an nx x ny voxel cell. A cell one voxel wide is uniform in that direction: only the
+    orders along the other one exist (2D orders there made the matrices singular), at most what its voxels resolve."""
+    if nx > 1 and ny > 1:
+        return _lat.harmonics([W, 0.0], [0.0, D], int(nharm), False)
+    n = min(int(nharm), 2 * ((max(nx, ny) - 1) // 4) + 1)
+    mn = _lat.harmonics([W, 0.0], [0.0, D], n, True)                # (m, 0)
+    return mn if ny == 1 else mn[:, ::-1].copy()
+
+
 def _grid_eval(sol, nx, ny, hx, hy):
     """Exact field synthesis on the voxel-centre grid of a rectangular cell (a1 = [W, 0], a2 = [0, D]), normal
     incidence: exp(i k0 (Kx x + Ky y)) = exp(2 pi i m x / W) exp(2 pi i n y / D) is separable, so a field with
@@ -154,7 +165,8 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
 
     mode '3d': per-voxel arrays q (absorbed density, 1/nm), Wpe (complex: d(R)/R per unit d eps/d eta * eta, per
                nm^3) and Wif (per face k|k+1: d(R)/R per nm of u_z per nm^2), as the 3D FDTD needs.
-    mode '1d': only what the laterally averaged run needs, per row: qm (absorbed power per material), qmax, Spe
+    mode '1d': only what the laterally averaged run needs, per row: qm (absorbed power per material), runs / runq (the
+               same per uninterrupted depth run, structure.depth_runs), qmax, Spe
                (sum of Wpe), Sif (sum of Wif) - no 3D arrays, so large cells stay light.
     Both: R, A (absorbed fraction), qsum, and for display the y-middle sections qsec, ssec (|Wpe|) and the
     profiles qprof (row mean of q), sprof (row sum of |Wpe|) with qmax, smax.
@@ -162,7 +174,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     nz, ny, nx = ids_pad.shape
     W, D = nx * hx, ny * hy
     st, runs = build_stack(ids_pad[n_air:], mats, W, D, hz, lam, extra_eps, ambient)
-    mn = _lat.harmonics(st.a1, st.a2, int(nharm), False)
+    mn = orders(nx, ny, W, D, nharm)
     import time as _t
     _t0 = _t.time()
     sol = _rcwa.solve(st, lam, 0.0, 0.0, mn, factor='nv')
@@ -195,6 +207,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
         G = np.zeros((nz, ny, nx), np.complex128) if keep_G else None
     else:
         qm = np.zeros((nz, nm1))
+        rs = RunSums(ids_pad)                                 # q summed over the columns of each depth run
         Spe = np.zeros(nz, complex)
         SpeM = np.zeros((nz, nm1), complex)                   # Spe split by material (coefficient-range estimate)
         Sif = np.zeros(nz, complex)
@@ -221,6 +234,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
             if keep_G:
                 G[k] = Gk
         else:
+            rs.add(k, qk)
             qm[k] = np.bincount(idk.ravel(), weights=qk.ravel(), minlength=nm1)
             Spe[k] = Wk.sum()
             SpeM[k] = np.bincount(idk.ravel(), weights=Wk.real.ravel(), minlength=nm1) + 1j * np.bincount(idk.ravel(), weights=Wk.imag.ravel(), minlength=nm1)
@@ -250,5 +264,5 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     if full:
         out.update(q=q, Wpe=Wpe, Wif=Wif, G=G)
     else:
-        out.update(qm=qm, Spe=Spe, SpeM=SpeM, Sif=Sif)
+        out.update(rs.result(), qm=qm, Spe=Spe, SpeM=SpeM, Sif=Sif)
     return out

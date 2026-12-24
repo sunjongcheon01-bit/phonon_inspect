@@ -134,8 +134,8 @@ _add('c',    1900, 8700, 5030, 0.7e6,  1.95 + 0.45j,  2.10 + 0.15j,   0.50 + 0.2
 # larger (Deh / h nu = 0.45 vs gamma (1 - Eg / h nu) / rho c = 0.30 per J/m^3). Values (rough, ~30 %):
 #   Si   Eg 1.12 eV, dEg/dP = -1.41e-11 eV/Pa (indirect gap), B = 98 GPa -> Deh = 1.4 eV; ambipolar D ~ 18 cm^2/s
 #   poly-Si as Si, D ~ 1 cm^2/s (grain boundaries); a-Si:H Eg ~ 1.7 eV, D ~ 0.01; SiGe (~25 % Ge) Eg ~ 0.95, D ~ 10
-# Carrier diffusion during the generation (~10 ps) is taken as a depth smoothing of the carrier profile within the
-# same material over L = sqrt(D * 10 ps) (Si ~130 nm, poly ~30 nm, a-Si ~3 nm, SiGe ~100 nm); not a full
+# Carrier diffusion during the generation (~10 ps) is taken as a depth smoothing of the carrier profile within each
+# uninterrupted layer of the material over L = sqrt(D * 10 ps) (Si ~130 nm, poly ~30 nm, a-Si ~3 nm, SiGe ~100 nm); not a full
 # time-dependent carrier transport.
 ELEC = {'si': (1.12, 1.4, 18.0), 'poly': (1.12, 1.4, 1.0), 'asi': (1.7, 1.4, 0.01), 'sige': (0.95, 1.4, 10.0)}
 

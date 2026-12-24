@@ -32,19 +32,16 @@ SPONGE_RATE = 5e11       # 1/s, absorbing-layer damping rate at its deepest cell
 CARRIER_T = 10e-12        # carrier diffusion during the generation: depth smoothing over sqrt(D * CARRIER_T)
 
 
-def _smooth_rows(a, mask, L_rows):
-    """Gaussian smoothing of a (nz, ...) along axis 0 over L_rows (sigma), within mask (the carriers' material).
-    Normalised convolution keeps the shape inside the material; each column is then rescaled to its original integral
-    so the energy (carriers) is conserved (without it up to 20 % was lost at surfaces and interfaces, audit 2026-12-18)."""
+def _spread(a, L_rows):
+    """Gaussian spreading (sigma L_rows) along axis 0 of ONE uninterrupted depth run of a material. Reflecting ends:
+    diffusion that cannot leave the layer, so energy is conserved and a uniform layer stays uniform. Linear, so columns
+    with the same run may be summed first (the 1D run) and give exactly the mean of the 3D columns.
+    Until 2026-12-24 all rows of a material were smoothed as one body: carriers crossed the oxide between separate
+    poly-Si layers (OP stack: up to 25 % of the signal peak)."""
     if L_rows < 0.3:
         return a
     from scipy.ndimage import gaussian_filter1d
-    m = mask.astype(float)
-    num = gaussian_filter1d(a * m, L_rows, axis=0, mode='nearest')
-    den = gaussian_filter1d(m, L_rows, axis=0, mode='nearest')
-    out = np.where(mask, num / np.maximum(den, 1e-12), 0.0)
-    s0, s1 = (a * m).sum(axis=0), out.sum(axis=0)
-    return out * np.where(np.abs(s1) > 0, s0 / np.where(np.abs(s1) > 0, s1, 1.0), 1.0)
+    return gaussian_filter1d(a, L_rows, axis=0, mode='reflect')
 
 
 def _pe_tab(mats, wl):
@@ -123,7 +120,7 @@ def _scale_buried(grid, maps, wl, role):
     f = buried_factors(grid, wl, maps['R'])
     if role in ('pump', 'both'):
         k = f['pump']
-        for key in ('q', 'qm', 'qsec', 'qprof'):
+        for key in ('q', 'qm', 'runq', 'qsec', 'qprof'):
             if maps.get(key) is not None:
                 maps[key] = maps[key] * k
         maps['qmax'] *= k; maps['qsum'] *= k; maps['A'] *= k
@@ -249,7 +246,7 @@ class Sim:
             else:
                 s0 = col(-(pump['qm'] @ (P['gamma'] * Fq / P['cv'])) / ncell)
                 if ELECTRONIC:
-                    s0 = col((self._elec_1d(pump['qm'], f, P, Fq, wl, hz) - (pump['qm'] * self._fth(P, wl)) @ (P['gamma'] * Fq / P['cv'])) / ncell)
+                    s0 = col((self._elec_1d(pump, P, Fq, wl, hz) - (pump['qm'] * self._fth(P, wl)) @ (P['gamma'] * Fq / P['cv'])) / ncell)
                 pk = np.unravel_index(int(np.argmax(pump['qm'][:, 1:])), pump['qm'][:, 1:].shape)
                 self.dTpeak = float(pump['qmax'] * Fq / P['cv'][pk[1] + 1])
                 cnt = np.maximum(f * ncell, 1e-30)                  # voxels per row and material
@@ -325,35 +322,33 @@ class Sim:
 
     def _elec_3d(self, ids, P, wl, hz):
         """Initial stress with carriers: -gamma dT (1 - Eg / h nu) + n Deh, n = absorbed energy / h nu, the carrier
-        part smoothed in depth within each semiconductor (diffusion during the generation)."""
+        part spread in depth within each uninterrupted semiconductor layer (diffusion during the generation)."""
         hv = 1239.84193 / wl
         E = self.dT * P['cv'][ids]                                   # absorbed energy density J / m^3
         s0 = -P['gamma'][ids] * self.dT * self._fth(P, wl)[ids]
-        for m in range(1, len(P['lhot'])):                           # metals: hot electrons spread the heat deeper
-            if P['lhot'][m] > 0:
-                mask = ids == m
-                s0 = np.where(mask, _smooth_rows(np.where(mask, s0, 0.0), mask, P['lhot'][m] / hz), s0)
-        for m in range(1, len(P['eg'])):
-            if not (P['deh'][m] and hv > P['eg'][m]):
-                continue
-            mask = ids == m
-            se = _smooth_rows(np.where(mask, E * P['deh'][m] / hv, 0.0), mask, P['ldiff'][m] / hz)
-            s0 = s0 + se
-        return s0
+        sh, s0, E = s0.shape, s0.reshape(s0.shape[0], -1), E.reshape(s0.shape[0], -1)
+        from .structure import depth_runs
+        for m, k0, k1, cols in depth_runs(ids):
+            if P['lhot'][m] > 0:                                     # metals: hot electrons spread the heat deeper
+                s0[k0:k1, cols] = _spread(s0[k0:k1, cols], P['lhot'][m] / hz)
+            if P['deh'][m] and hv > P['eg'][m]:
+                s0[k0:k1, cols] += _spread(E[k0:k1, cols] * P['deh'][m] / hv, P['ldiff'][m] / hz)
+        return s0.reshape(sh)
 
-    def _elec_1d(self, qm, f, P, Fq, wl, hz):
-        """Row-summed electronic stress of the laterally averaged run (same model as _elec_3d)."""
+    def _elec_1d(self, pump, P, Fq, wl, hz):
+        """Row-summed electronic stress of the laterally averaged run: what _elec_3d adds to the thermal source, summed
+        over the columns (pump['runs'], pump['runq']: absorbed power summed over the columns that share a depth run)."""
         hv = 1239.84193 / wl
-        out = np.zeros(qm.shape[0])
-        for m in range(1, qm.shape[1]):              # metals: the thermal part spread deeper (replaces the unspread one)
-            if P['lhot'][m] > 0:
-                th = qm[:, m] * Fq * P['gamma'][m] / P['cv'][m]
-                out += th - _smooth_rows(th, f[:, m] > 0, P['lhot'][m] / hz)
-        for m in range(1, qm.shape[1]):
-            if not (P['deh'][m] and hv > P['eg'][m]):
-                continue
-            mask = f[:, m] > 0
-            out += _smooth_rows(qm[:, m] * Fq * P['deh'][m] / hv, mask, P['ldiff'][m] / hz)
+        out = np.zeros(pump['qm'].shape[0])
+        o = 0
+        for m, k0, k1 in pump['runs']:
+            q = pump['runq'][o:o + k1 - k0]
+            o += k1 - k0
+            if P['lhot'][m] > 0:                     # metals: the spread thermal part replaces the unspread one
+                th = q * Fq * P['gamma'][m] / P['cv'][m]
+                out[k0:k1] += th - _spread(th, P['lhot'][m] / hz)
+            if P['deh'][m] and hv > P['eg'][m]:
+                out[k0:k1] += _spread(q * Fq * P['deh'][m] / hv, P['ldiff'][m] / hz)
         return out
 
     def _setup(self, rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0):
@@ -418,15 +413,14 @@ class Sim:
             self.el = {k: getattr(self, k).copy() for k in ('sxx', 'syy', 'szz', 'sxy', 'sxz', 'syz')}
         self.alpha_info = {m: M.get(m).alpha100 * atten for m in grid.mats}
         # sponge: last nsp cells, damping applied every step
-        d = np.ones(self.nz, dt_)
         rr = np.clip((np.arange(self.nz) - (self.nz - self.nsp)) / max(self.nsp, 1), 0, 1)
         if self.nsp_top:
             rr = np.maximum(rr, np.clip((self.nsp_top - np.arange(self.nz)) / self.nsp_top, 0, 1))
         # damping per unit TIME (it was 0.06 per step: with a coarse dz the time step is longer, fewer steps fall in the
         # layer and up to 8 % came back at dz 5 nm; 2026-12-18). Measured (1D W/Si, surface signal vs a 4 um substrate):
         # dz 5 / 2.5 / 1 / 0.5 nm -> 0.46 / 0.16 / 0.05 / 0.03 % (before: 6.5 / 0.55 / 0.06 %).
-        d[:] = np.exp(-SPONGE_RATE * self.dt * rr ** 2)
-        self.damp = d[:, None, None]
+        self._sponge, self._ft = rr ** 2, dt_
+        self.set_dt(self.dt)
         self.k0 = k0
         # E^2(z) with the laterally averaged index, z at cell centres measured from the top of the grid
         self.E2 = np.exp(2j * k0 * (np.cumsum(self.n_avg) - self.n_avg / 2) * self.dz)
@@ -434,13 +428,19 @@ class Sim:
         # compiled 3D kernels (phonon/kernels.py) when numba is there; laterally averaged runs stay on numpy (cheap)
         self._nb = KN.AVAILABLE and (self.nx > 1 or self.ny > 1) and os.environ.get('PHONON_NUMBA', '1') != '0'
         if self._nb:
-            self.damp1 = np.ascontiguousarray(self.damp[:, 0, 0], dtype=np.float64)
             self._rows = np.zeros(self.nz)
             self._rec_nb = (self.optics == 'rcwa' and getattr(self, 'Dpe', None) is not None
                             and self.Dpe.shape == sh and self.Dif.shape == sh)
             if self._rec_nb:
                 self.dpe_re = np.ascontiguousarray(self.Dpe.real, dtype=dt_)
                 self.dif_re = np.ascontiguousarray(self.Dif.real * 1e9, dtype=dt_)
+
+    def set_dt(self, dt):
+        """Time step (not above the stable one) and what depends on it: the absorbing layer's damping per step."""
+        self.dt = dt
+        d = np.exp(-SPONGE_RATE * dt * self._sponge).astype(self._ft)
+        self.damp = d[:, None, None]
+        self.damp1 = np.ascontiguousarray(d, dtype=np.float64)
 
     # ---- finite differences ----
     @staticmethod
@@ -615,15 +615,22 @@ class Sim:
                     dt=self.dt, dz=self.dz, k_surf=ks, nz=self.nz, steps=nsteps, wall=time.time() - t0)
 
 
+def common_clock(sims):
+    """The same (smallest) time step for runs that are compared: signals are then recorded at the same instants and
+    carry the same numerical dispersion."""
+    dt = min(s.dt for s in sims)
+    for s in sims:
+        s.set_dt(dt)
+    return dt
+
+
 def run_lockstep(sims, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), on_snap=None, cb=None, on_rec=None):
     """Steps several sims (e.g. reference and defect) with one common time step, so fields at the same instants can
     be subtracted exactly (on_snap(t_ps, sims) at the snapshot times). Returns one result dict per sim (as Sim.run,
     without the embedded section snapshots)."""
     if len({s.ids.shape[0] for s in sims}) != 1:          # same depth (the lateral size may differ: unit cell + supercell)
         raise ValueError('정상 / 결함 구조의 복셀 격자 크기가 다릅니다 (영역이나 깊이가 바뀌는 결함은 아직 지원하지 않음)')
-    dt = min(s.dt for s in sims)
-    for s in sims:
-        s.dt = dt
+    dt = common_clock(sims)
     nsteps = int(np.ceil(t_end_ps * 1e-12 / dt))
     every = max(1, int(round(rec_ps * 1e-12 / dt)))
     snaps_at = {int(round(t * 1e-12 / dt)): t for t in snap_ps}

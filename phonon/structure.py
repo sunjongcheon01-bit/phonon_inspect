@@ -33,6 +33,54 @@ class Grid:
         return 'void' if m == 0 else self.mats[m - 1]
 
 
+def depth_runs(ids):
+    """Uninterrupted depth runs of one material: [(m, k0, k1, columns)], rows k0..k1-1, columns = flat (y, x) indices of
+    all columns that have exactly this run. Voids are left out."""
+    nz = ids.shape[0]
+    a = ids.reshape(nz, -1)
+    nc = a.shape[1]
+    fk, fc = np.nonzero(a[1:] != a[:-1])
+    col, k0 = np.concatenate([np.arange(nc), fc]), np.concatenate([np.zeros(nc, np.int64), fk + 1])
+    o = np.lexsort((k0, col))
+    col, k0 = col[o], k0[o]
+    k1 = np.append(k0[1:], nz)
+    k1[np.append(col[1:] != col[:-1], True)] = nz                    # the last run of each column
+    m = a[k0, col].astype(np.int64)
+    keep = m > 0
+    col, k0, k1, m = col[keep], k0[keep], k1[keep], m[keep]
+    code = (m * (nz + 1) + k0) * (nz + 1) + k1
+    o = np.argsort(code, kind='stable')
+    cuts = np.flatnonzero(np.diff(code[o])) + 1
+    return [(int(m[g[0]]), int(k0[g[0]]), int(k1[g[0]]), col[g]) for g in np.split(o, cuts) if len(g)]
+
+
+class RunSums:
+    """Row by row, a map summed over the columns of each depth run (for sources that spread within a layer)."""
+
+    def __init__(self, ids):
+        self.runs = depth_runs(ids)
+        self.start, self.cur = {}, np.zeros(ids[0].size, np.int64)   # run number + 1 per column, 0 = void
+        for i, r in enumerate(self.runs):
+            self.start.setdefault(r[1], []).append(i)
+        self.off = np.concatenate([[0], np.cumsum([r[2] - r[1] for r in self.runs])]).astype(np.int64)
+        self.q = np.zeros(int(self.off[-1]))
+        self.k0 = np.array([r[1] for r in self.runs], np.int64)
+        self.ids = ids
+
+    def add(self, k, qk):
+        """Rows must come in order from the top."""
+        self.cur[self.ids[k].ravel() == 0] = 0
+        for i in self.start.get(k, ()):
+            self.cur[self.runs[i][3]] = i + 1
+        s = np.bincount(self.cur, weights=np.asarray(qk, float).ravel())
+        on = np.unique(self.cur)
+        on = on[on > 0]
+        self.q[self.off[on - 1] + k - self.k0[on - 1]] = s[on]
+
+    def result(self):
+        return dict(runs=[r[:3] for r in self.runs], runq=self.q)
+
+
 def load_vox(path):
     with open(path, 'r', encoding='utf-8') as f:
         d = json.load(f)

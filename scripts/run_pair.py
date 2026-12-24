@@ -15,6 +15,7 @@ import matplotlib  # noqa: E402
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 
+from phonon.supercell import merge_mats  # noqa: E402
 from phonon import structure as S, fdtd as F, materials as M  # noqa: E402
 
 plt.rcParams['font.family'] = ['Malgun Gothic', 'DejaVu Sans']
@@ -56,6 +57,8 @@ def main():
     ap.add_argument('--nharm', type=int, default=121)
     a = ap.parse_args()
     gs = [load(a.nominal, a), load(a.defect, a)]
+    mats, _, idsB = merge_mats(*gs)                # one material list -> one time step, so the signals can be subtracted
+    gs[0].mats, gs[1].mats, gs[1].ids = mats, mats, idsB
     labels = ['정상', '결함']
     res3, res1 = [], []
     snaps = (100, 250, 400)

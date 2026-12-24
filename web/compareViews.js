@@ -22,13 +22,21 @@ export function pairOf(app) {
 // Verdict numbers. opt: { win: [t0, t1] (ps) or null = automatic (the `auto` ps with the largest difference),
 // skip: the reference peak is taken after this time (ps; 0 = whole record, incl. the surface spike), k: factor on
 // the difference (N^2 for a supercell) }. ac = max |B - A| in the window * k / reference peak, in %.
+// B on A's time axis. A pair job runs both on one clock (then B itself is returned); older results may not be.
+export function onAxis(A, B) {
+  const T = B.t, t = A.t, n = Math.min(T.length, t.length);
+  if (!n || Math.abs(T[n - 1] - t[n - 1]) < 1e-3 * (t[1] - t[0])) return B.dRac;
+  const m = t.findIndex(v => v > T[T.length - 1] + 1e-6), out = new Float32Array(m < 0 ? t.length : m);
+  for (let i = 0, j = 0; i < out.length; i++) { while (j < T.length - 2 && T[j + 1] < t[i]) j++; const f = Math.max(0, Math.min(1, (t[i] - T[j]) / (T[j + 1] - T[j]))); out[i] = B.dRac[j] + (B.dRac[j + 1] - B.dRac[j]) * f; }
+  return out;
+}
 export function metrics(optA, optB, A, B, opt = {}) {
   const { win = null, skip = 0, k = 1, auto = 40 } = typeof opt === 'number' ? { auto: opt } : opt;
   const out = { dR: optA && optB ? Math.abs(optB.R / optA.R - 1) * 100 : null };
   if (A && B) {
-    const n = Math.min(A.dRac.length, B.dRac.length), dt = A.t[1] - A.t[0];
+    const yB = onAxis(A, B), n = Math.min(A.dRac.length, yB.length), dt = A.t[1] - A.t[0];
     let pk = 0; for (let i = 0; i < n; i++) if (A.t[i] >= skip) pk = Math.max(pk, Math.abs(A.dRac[i]));
-    const d = new Float32Array(n); for (let i = 0; i < n; i++) d[i] = (B.dRac[i] - A.dRac[i]) * k;
+    const d = new Float32Array(n); for (let i = 0; i < n; i++) d[i] = (yB[i] - A.dRac[i]) * k;
     let i0, i1;
     if (win) {
       i0 = 0; while (i0 < n - 1 && A.t[i0] < win[0]) i0++;
