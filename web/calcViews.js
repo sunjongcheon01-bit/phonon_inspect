@@ -76,7 +76,7 @@ export function marksBar(app, echo = true, redraw = () => renderCenter(app)) {
   const cb = (k, label, color) => h('label', { class: 'small', style: `display:inline-flex;gap:4px;align-items:center;margin-right:12px;color:${color}` },
     h('input', { type: 'checkbox', checked: M[k], onchange: e => { M[k] = e.target.checked; redraw(); } }), label);
   return h('span', {}, cb('bounds', '경계 깊이 점선', BOUND_C), echo ? cb('echo', '예상 메아리 점선', ECHO_C) : null,
-    echo ? h('label', { class: 'small', title: '층별 평균 음속(긴 파장 기준)으로 계산한 메아리 경로를 회색으로 함께 그립니다. 초록 선은 계산된 펄스의 실제 도착 시각으로 그린 것입니다 (얇은 막이 반복되는 구조에서는 짧은 펄스가 15%쯤 느림)', style: `display:inline-flex;gap:4px;align-items:center;margin-right:12px;color:${LONG_C}` },
+    echo ? h('label', { class: 'small', title: '층별 평균 음속(긴 파장 기준)으로 계산한 메아리 경로를 회색으로 함께 그립니다. 초록 선은 계산된 펄스의 실제 도착 시간으로 그린 것입니다 (얇은 막이 반복되는 구조에서는 짧은 펄스가 15%쯤 느림)', style: `display:inline-flex;gap:4px;align-items:center;margin-right:12px;color:${LONG_C}` },
       h('input', { type: 'checkbox', checked: !!M.echoLong, onchange: e => { M.echoLong = e.target.checked; redraw(); } }), '장파장 음속 선도') : null);
 }
 export function boundLines(app, r, g, X, Y, x0, x1, z0, z1) {
@@ -325,7 +325,7 @@ function etaView(app, r) {
         const ts = Array.from({ length: nt }, (_, i) => R.etaT0 + i * R.etaDt), zs = Array.from({ length: nz }, (_, k) => (k + 0.5) * dz);
         download(`${fileBase(app)}_음파진행_${{ all: '전체', down: '내려가는파', up: '올라오는파' }[u.etaDir]}_${R === r.r3 ? '3D' : '1D'}.csv`, csvMatrix('깊이 (nm) \\ 시간 (ps)', ts, zs, (k, t) => img[k * nt + t]));
       })),
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '음파가 깊이 방향으로 어떻게 움직이는지 (가로 평균 변형 η_zz). 비스듬한 줄 = 내려가거나 올라오는 음파 펄스, 기울기 = 음속. 빨강 = 늘어남, 파랑 = 눌림. 초록 점선 = 음원 깊이에서 출발해 경계에서 반사되어 표면으로 돌아오는 예상 경로 (1D 계산에서 잰 펄스 도착 시각 기준; 회색 = 층별 평균 음속 기준).'),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '음파가 깊이 방향으로 어떻게 움직이는지 (가로 평균 변형 η_zz). 비스듬한 줄 = 내려가거나 올라오는 음파 펄스, 기울기 = 음속. 빨강 = 늘어남, 파랑 = 눌림. 초록 점선 = 음원 깊이에서 출발해 경계에서 반사되어 표면으로 돌아오는 예상 경로 (1D 계산에서 잰 펄스 도착 시간 기준; 회색 = 층별 평균 음속 기준).'),
     h('div', { style: 'display:flex;align-items:flex-start' }, depthStrip(app, r, D, cssH), fr),
     u.etaSig && R.dRac ? signalStrip(R, R.etaT0, T1, 44 + 48, cssW) : null,
     h('div', { class: 'small muted', style: 'margin:2px 0 4px' }, '왼쪽 띠: 재료(깊이별 막 · 빈 공간 비율, 마우스를 올리면 이름과 음향 임피던스) · 보라 띠: 측정 레이저 감도(진할수록 그 깊이의 변형이 신호에 크게 들어감). 경계 위 숫자: 그 경계에서 반사되는 / 지나가는 에너지 비율(가로 평균 임피던스 기준).'),
@@ -760,5 +760,5 @@ function drView(app, r) {
     h('div', { class: 'small', style: 'margin-top:18px;font-weight:600' }, '주파수 성분'),
     h('div', { class: 'small', style: 'margin-top:2px' }, `주파수 성분 — ${gateTxt} 구간만 변환 (Tukey 창: 구간 대부분은 그대로, 양 끝 10%씩만 부드럽게 줄임). 모든 곡선이 같은 눈금이라 크기를 서로 비교할 수 있습니다${diffs.length ? '; 빨간 선 = 불량 − 정상 신호의 주파수 성분' : ''}.`),
     lineChart(sp, { height: 200, xlabel: '주파수 (GHz)', ylabel: `주파수 성분 (${gateTxt}, 공통 눈금)`, zeroFloor: true, legend: true }),
-    h('div', { class: 'small muted' }, `측정 신호 = 측정 레이저가 본 반사율 변화. 절대 크기는 재료 계수(대략값) 때문에 참고용이고, 모양과 시간(메아리 도착 시각)이 의미 있습니다. 깊이 눈금과 점선은 1D 계산에서 잰 펄스 도착 시각 기준이며(회색 선 = 층별 평균 음속) 첫 메아리에만 맞습니다 (두 번 왕복한 메아리는 두 배 깊게 읽힘, 3D의 횡파 성분은 더 느림). 음원 깊이 ${dm.zs.toFixed(0)} nm (발생 레이저 흡수 최대). 주파수 그래프의 좁은 봉우리는 투명한 막의 브릴루앙 진동(f = 2nv/λ)이나 막 공진입니다.`));
+    h('div', { class: 'small muted' }, `측정 신호 = 측정 레이저가 본 반사율 변화. 절대 크기는 재료 계수(대략값) 때문에 참고용이고, 모양과 시간(메아리 도착 시간)이 의미 있습니다. 깊이 눈금과 점선은 1D 계산에서 잰 펄스 도착 시간 기준이며(회색 선 = 층별 평균 음속) 첫 메아리에만 맞습니다 (두 번 왕복한 메아리는 두 배 깊게 읽힘, 3D의 횡파 성분은 더 느림). 음원 깊이 ${dm.zs.toFixed(0)} nm (발생 레이저 흡수 최대). 주파수 그래프의 좁은 봉우리는 투명한 막의 브릴루앙 진동(f = 2nv/λ)이나 막 공진입니다.`));
 }

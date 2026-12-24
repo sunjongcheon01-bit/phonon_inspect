@@ -176,15 +176,15 @@ function cscanView(app, ctx, redraw, mode = 'scan') {
   const tr = [C.gate[0], C.gate[1]];
   return h('div', {},
     h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `자리마다 그 아래 신호의 메아리 · 구간 ${gateTxt}${ctx.label ? ' · ' + ctx.label : ''}`),
-    h('div', { class: 'small', style: 'font-weight:600' }, '도착 시각 (구간 안 가장 큰 봉우리)'),
+    h('div', { class: 'small', style: 'font-weight:600' }, '도착 시간 (구간 안 가장 큰 봉우리)'),
     h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start' },
       panel('정상', C.TA, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W),
       C.TB ? panel('불량', C.TB, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W) : null,
       C.TD ? panel('불량 − 정상 신호가 큰 시각', C.TD, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W) : null),
-    colorbar('seq', tr[0], tr[1], '도착 시각 (ps)'),
+    colorbar('seq', tr[0], tr[1], '도착 시간 (ps)'),
     h('div', { class: 'small', style: 'font-weight:600;margin-top:10px' }, '세기 (구간 최대)'),
     strength, sBars, csv,
-    h('div', { class: 'small muted', style: 'margin-top:4px' }, '불량 자리는 도착 시각이 다르거나(더 얕은 반사면 → 빨리 옴) 세기가 다르게 나옵니다. 구간을 메아리 하나에 맞추면 또렷합니다.'));
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, '불량 자리는 도착 시간이 다르거나(더 얕은 반사면 → 빨리 옴) 세기가 다르게 나옵니다. 구간을 메아리 하나에 맞추면 또렷합니다.'));
 }
 
 export function topView(app, src, csctx, redraw) {

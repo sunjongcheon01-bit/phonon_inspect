@@ -123,7 +123,7 @@ function renderLeft(app) {
             h('tr', {}, h('td', { title: '3D: 가장 느린 횡파 속도 / (10 × 가장 큰 복셀 변)' }, '정확한 주파수 (3D)'), h('td', { class: 'mono' }, `≤ ${est.f3.toFixed(0)} GHz`)),
             ...(() => {     // the same estimate as the stage-3 buttons (optics + FDTD, the stage-3 time and orders)
               const e = estimates(app), C = calcOf(app.P);
-              return e ? [h('tr', {}, h('td', {}, `3D 계산 (${C.tEnd} ps)`), h('td', { class: 'mono' }, `${Math.round(e.steps).toLocaleString()} 걸음 · 약 ${dur(e.t3)}${e.pair ? ' (정상 + 불량)' : ''}`)),
+              return e ? [h('tr', {}, h('td', {}, `3D 계산 (${C.tEnd} ps)`), h('td', { class: 'mono' }, `${Math.round(e.steps).toLocaleString()} 스텝 · 약 ${dur(e.t3)}${e.pair ? ' (정상 + 불량)' : ''}`)),
                 h('tr', {}, h('td', {}, `1D 계산 (${C.tEnd} ps)`), h('td', { class: 'mono' }, `약 ${dur(e.t1)}`)),
                 e.layers ? h('tr', {}, h('td', {}, '그중 광학 (RCWA)'), h('td', { class: 'mono' }, `약 ${dur(e.tOpt)} — 모양이 다른 층 ${e.layers}개 × 차수 ${C.nharm}`)) : null] : [];
             })())) : null,

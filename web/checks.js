@@ -102,7 +102,8 @@ export function checks(app, extra = []) {
       out.push({ lv: 'warn', area: '깊이 해상', text: `측정 레이저 ${C.probe} nm의 Brillouin 파(감지 재료)를 dz ${g.hz} nm로는 덜 풉니다 — 신호 모양이 수십 % 틀릴 수 있음, dz ≤ ${need.toFixed(1)} nm 권장`, fix: dzFix(dz) });
     } else if (isFinite(need)) out.push({ lv: 'ok', area: '깊이 해상', text: `dz ${g.hz} nm ≤ Brillouin 파 기준 ${need.toFixed(1)} nm` });
     const est = sens.mats.filter(r => r.src === 'est'), share = est.reduce((a, r) => a + r.share, 0), top = sens.mats[0];
-    out.push(share > 0.3 ? { lv: 'warn', area: '감지 계수', text: `감지의 ${(100 * share).toFixed(0)}%가 계수 추정값 재료(${est.map(r => nameOf(app, r.mat)).join(', ')}) — 신호 크기 ±3배` }
+    out.push(share > 0.3 ? { lv: 'warn', area: '감지 계수', text: `측정 신호의 ${(100 * share).toFixed(0)}%가 감지 계수를 추정한 재료(${est.map(r => nameOf(app, r.mat)).join(', ')})에서 나옵니다. 신호 크기는 참고용으로 보세요. 메아리 도착 시간은 거의 영향이 없습니다.`,
+        tip: '감지 계수(광탄성 계수)는 음파가 지나갈 때 굴절률이 얼마나 변하는지 나타내는 값입니다. 이 재료들은 측정 자료를 찾지 못해 어림값을 썼고, 실제 값과 약 3배까지 다를 수 있습니다. 불량과 정상의 차이(%)도 달라질 수 있으니 1D 계산의 판정 범위를 함께 확인하세요.' }
       : { lv: 'ok', area: '감지 계수', text: `감지 ${nameOf(app, top.mat)} ${(100 * top.share).toFixed(0)}% (${top.src === 'lit' ? '문헌값' : top.src === 'model' ? '스펙트럼 계산 ±2배' : '추정 ±3배'})` });
   }
   // defect
@@ -127,6 +128,6 @@ export function checkPanel(app, extra = [], { busy = false } = {}) {
     ...items.map(i => h('div', { class: 'small', style: 'display:flex;gap:6px;align-items:baseline;margin-top:4px' },
       h('b', { style: `color:${LV[i.lv][1]};width:10px;flex:none;text-align:center` }, LV[i.lv][0]),
       h('span', { class: 'muted', style: 'flex:none;width:52px' }, i.area),
-      h('span', { style: 'flex:1' }, i.text, i.fix ? h('button', { class: 'ghost small', disabled: busy, style: 'margin-left:6px', onclick: i.fix[1] }, i.fix[0]) : null))));
+      h('span', { style: 'flex:1', title: i.tip || '' }, i.text, i.tip ? ' ⓘ' : '', i.fix ? h('button', { class: 'ghost small', disabled: busy, style: 'margin-left:6px', onclick: i.fix[1] }, i.fix[0]) : null))));
   return det;
 }

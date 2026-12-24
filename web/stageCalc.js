@@ -125,7 +125,7 @@ export async function runCalc(app, kind, dims = '1d') {
   const which = pair ? null : kind === 'optics' && hasDefect(app) ? whichOf(app) : 'ref';
   const C = calcOf(app.P), est = estimates(app);
   if (kind === 'run' && dims === '3d' && est && (est.t3 > WARN_T || est.mem3 > WARN_M)
-    && !confirm(`3D 계산이 큽니다: 약 ${dur(est.t3)}, 메모리 약 ${bytes(est.mem3)} (${(est.cells / 1e6).toFixed(1)}백만 칸 × ${Math.round(est.steps)} 걸음${pair ? ', 정상 · 불량 두 구조' : ''}).\n복셀을 키우거나(셀 · 복셀 단계) 계산 시간을 줄이면 빨라집니다.\n그래도 시작할까요?`)) return;
+    && !confirm(`3D 계산이 큽니다: 약 ${dur(est.t3)}, 메모리 약 ${bytes(est.mem3)} (${(est.cells / 1e6).toFixed(1)}백만 칸 × ${Math.round(est.steps)} 스텝${pair ? ', 정상 · 불량 두 구조' : ''}).\n복셀을 키우거나(셀 · 복셀 단계) 계산 시간을 줄이면 빨라집니다.\n그래도 시작할까요?`)) return;
   await checkOrphans();
   const label = kind === 'optics' ? `빛 흡수 · 측정 감도 (${which === 'def' ? '불량' : '정상'})` : `${dims.toUpperCase()} 계산${pair ? ' (정상 · 불량)' : ''}`;
   const job = app.job = { cancelled: false };
@@ -363,7 +363,7 @@ export function judgeControls(app, dnum, busy) {
       h('div', { class: 'field' }, h('label', { title: '층별 평균 음속으로 계산한 예상 메아리 도착 (측정 신호의 점선과 같음). 불량 쪽 메아리는 불량 구조를 계산해야 나옵니다' }, '메아리'),
         h('select', { disabled: busy, onchange: e => set('echoKey', e.target.value) },
           ...(ch.length ? ch.map(x => h('option', { value: x.key, selected: I.echoKey === x.key }, x.label)) : [h('option', {}, '계산 후 고를 수 있음')]))),
-      dnum('echoHalf', '± 폭 (ps)', 5, '메아리 도착 시각 앞뒤로 이만큼', 1)) : null,
+      dnum('echoHalf', '± 폭 (ps)', 5, '메아리 도착 시간 앞뒤로 이만큼', 1)) : null,
     h('div', { class: 'field' }, h('label', { title: '불량 신호를 무엇으로 나눠 %로 만들지. 처음 표면 신호는 구조에 따라 크기가 크게 달라, 메아리끼리 비교하려면 "처음 N ps 빼고"가 공정합니다' }, '% 기준 (정상 신호 최대)'),
       h('select', { disabled: busy, onchange: e => set('norm', e.target.value) },
         ...[['all', '전체 (처음 표면 신호 포함)'], ['skip', '처음 N ps 빼고 (메아리 크기 기준)']].map(([k, l]) => h('option', { value: k, selected: I.norm === k }, l)))),
@@ -436,7 +436,7 @@ function renderLeft(app) {
     btn3.textContent = `3D 계산 — 실제 형상${tag}${est ? ` (약 ${dur(est.t3)})` : ''}`;
     if (est) {
       const big = est.t3 > WARN_T || est.mem3 > WARN_M;
-      estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}칸 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 칸 × ${Math.round(est.steps).toLocaleString()} 걸음 · 3D 메모리 약 ${bytes(est.mem3)}`,
+      estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}칸 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 칸 × ${Math.round(est.steps).toLocaleString()} 스텝 · 3D 메모리 약 ${bytes(est.mem3)}`,
         est.layers ? h('div', {}, `시간 내역: 광학(RCWA) 약 ${dur(est.tOpt)} — 모양이 다른 층 ${est.layers}개${calcOf(app.P).optGroup ? ` (묶음, 정확히는 ${patternedRows(app.cell.ref, 0)}개)` : ''} × 차수 ${calcOf(app.P).nharm} (1D · 3D 공통) · 3D 음파 약 ${dur(est.tFd)}. ${speed(app).measured ? '이 PC에서 최근 잰 속도 기준.' : '전원을 연결하지 않으면 2~3배 걸립니다.'}`) : '',
         big ? h('div', { class: 'note', style: 'margin-top:4px' }, '3D가 큽니다 — 셀 · 복셀 단계에서 복셀을 키우거나(가로 dx, 깊이 dz) 계산 시간을 줄이세요. 1D는 빠릅니다.') : '',
         app.server && !app.server.caps?.includes('numba') ? h('div', { class: 'note', style: 'margin-top:4px' }, '빠른 계산 엔진(numba)이 없어 3D가 약 60배 느립니다. PHONON.bat을 다시 실행해 설치를 고르거나, 명령 창에서 "python -m pip install numba" 후 서버를 다시 켜세요.') : '');
