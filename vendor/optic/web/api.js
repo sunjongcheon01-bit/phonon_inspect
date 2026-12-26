@@ -5,7 +5,7 @@ import { LITE_INFO, runLiteJob } from './engine/lite.js';
 let LITE = typeof window !== 'undefined' && !!window.AOS_LITE;
 
 // Message for features the browser engine does not have.
-export const LITE_MISSING = '이 기능은 Lite(브라우저 계산) 판에는 없습니다 — 전체 프로그램(OPTIC_RCWA_INSPECTION.exe 또는 AOS.bat)에서 쓰세요';
+export const LITE_MISSING = '이 기능은 Lite(브라우저 계산) 판에는 없습니다 — 전체 프로그램(OPTIC_RCWA_INSPECTION.exe 또는 OPTIC_SIMULATOR.bat)에서 쓰세요';
 
 export async function serverInfo() {
   if (LITE) return LITE_INFO;
@@ -39,7 +39,7 @@ export async function runJob(kind, model, settings, { onProgress, cancelled } = 
     // instead of calling it a lost connection
     try { s = await resp.json(); unreadable = 0; }
     catch (e) {
-      if (++unreadable > 3) throw new Error(`계산 서버의 응답을 읽을 수 없습니다 (HTTP ${resp.status}: ${e.message}) — 서버 창을 닫고 AOS.bat를 다시 실행한 뒤 다시 계산하세요`);
+      if (++unreadable > 3) throw new Error(`계산 서버의 응답을 읽을 수 없습니다 (HTTP ${resp.status}: ${e.message}) — 서버 창을 닫고 OPTIC_SIMULATOR.bat를 다시 실행한 뒤 다시 계산하세요`);
       continue;
     }
     if (s.status === 'missing') throw new Error('서버에 작업이 없습니다 (서버가 다시 시작되었을 수 있음) — 다시 계산하세요');

@@ -1,6 +1,6 @@
 // Defect steps: local changes inserted between process steps. Each kind edits the build context with the same
 // helpers the Studio engine uses, so later process steps (fill, etch, CMP, coat, ...) act on the defect too.
-import { ev, mf, R, box, addSolid, voidMinus, voidPlus, subtractFrom, ZC } from './studio.js';
+import { ev, mf, R, box, addSolid, voidMinus, voidPlus, subtractFrom, pushBand, buildBands, ZC } from './studio.js';
 
 export const DEFECT_KINDS = {
   particle: { label: '파티클', desc: '표면 위(또는 지정 높이)에 놓인 구/박스. 이후 막이 덮으면 매립 파티클이 됩니다.' },
@@ -125,6 +125,7 @@ function skipStep(ctx, p, E) {
   subtractFrom(ctx, G, []);
   for (const s of prev.solids) addSolid(ctx, s.mat, R(s.m.intersect(G)));
   ctx.void = R(R(ctx.void.subtract(G)).add(R(prev.void.intersect(G))));
+  ctx.sealed = [...(ctx.sealed || []).map(m => R(m.subtract(G))), ...(prev.sealed || []).map(m => R(m.intersect(G)))].filter(m => !m.isEmpty());
   const b = C.boundingBox();
   return [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]];
 }
@@ -191,9 +192,46 @@ function holeMaterial(ctx, cs, z, target) {
   return best;
 }
 
+// Closed cavities (a buried void, a cut under later films, the hole below a plugged mouth) are kept in ctx.sealed, apart
+// from the empty space films, fills and wet etches reach (ctx.void). As soon as a step opens one (a hole etched into it,
+// a CMP down to it) it joins that space. trim: solids may have been put into the cavities (particles, placed shapes).
+const T_OPEN = 0.05;                                            // nm: closer than this counts as open to each other
+function touchesVoid(ctx, m) {
+  const b = m.boundingBox(), e = 2 * T_OPEN;
+  for (const i of [0, -1, 1]) for (const j of [0, -1, 1]) {     // across the sides too: the area repeats
+    if ((i || j) && !ctx.periodic) continue;
+    const sx = i * ctx.W, sy = j * ctx.D;
+    if (b.max[0] + sx < -e || b.min[0] + sx > ctx.W + e || b.max[1] + sy < -e || b.min[1] + sy > ctx.D + e) continue;
+    const near = R(ctx.void.intersect(box(b.min[0] + sx - e, b.min[1] + sy - e, b.min[2] - e, b.max[0] + sx + e, b.max[1] + sy + e, b.max[2] + e)));
+    if (near.isEmpty()) continue;
+    for (const [dx, dy, dz] of [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]])
+      if (R(near.intersect(R(m.translate([sx + dx * T_OPEN, sy + dy * T_OPEN, dz * T_OPEN])))).volume() > 1e-3) return true;
+  }
+  return false;
+}
+export function openSealed(ctx, trim) {
+  if (!ctx.sealed?.length) return;
+  let list = ctx.sealed;
+  if (trim) list = list.map(m => { for (const s of ctx.solids) { const c = R(s.m.intersect(m)); if (c.volume() > 1e-3) m = R(m.subtract(c)); } return m; });
+  list = list.filter(m => m.volume() > 1e-3);
+  for (let go = true; go && list.length;) {                      // one that opens may open the next
+    go = false;
+    list = list.filter(m => { if (!touchesVoid(ctx, m)) return true; voidPlus(ctx, m); go = true; return false; });
+  }
+  ctx.sealed = list;
+}
+// Newly emptied space: part of the open space when it touches it, else a closed cavity.
+function emptied(ctx, pieces) { (ctx.sealed ??= []).push(...pieces.filter(m => !m.isEmpty())); openSealed(ctx); }
+
 // Hole CD change / displacement, band by band: the hole's cross-section at each band is offset (CD) or moved
 // (shift); where the hole grows the old material goes (empty, or the hole's material), where it leaves the
 // surrounding film (or the chosen material) comes back.
+// Height ranges, joined where they follow each other, and the part of the hole H within them.
+function addRange(list, a, b) { const p = list[list.length - 1]; if (p && Math.abs(p[1] - a) < 1e-6) p[1] = b; else list.push([a, b]); }
+function rangesOf(H, list) {
+  const parts = list.map(([a, b]) => R(H.V.intersect(box(H.lo[0] - 1, H.lo[1] - 1, a, H.hi[0] + 1, H.hi[1] + 1, b)))).filter(m => !m.isEmpty());
+  return parts.length === 1 ? parts[0] : R(mf().Mf.union(parts));
+}
 function holeEdit(ctx, p, E, matIds, kind) {
   const H = findHole(ctx, p, E, matIds);
   const top = H.hi[2], bottom = H.lo[2];
@@ -205,32 +243,43 @@ function holeEdit(ctx, p, E, matIds, kind) {
   if (p.mat) { if (!matIds.has(p.mat)) throw new Error(`재료 '${p.mat}'가 프로젝트에 없습니다`); }
   const delta = kind === 'holecd' ? E(p.delta) : 0;
   const dx = kind === 'holeshift' ? E(p.dx) : 0, dy = kind === 'holeshift' ? E(p.dy) : 0;
+  if (kind === 'holeshift' && !(Math.abs(E(p.tilt)) <= 80)) throw new Error('기울기는 -80°에서 80° 사이여야 합니다');
   const tl = kind === 'holeshift' ? Math.tan(E(p.tilt) * Math.PI / 180) : 0, az = kind === 'holeshift' ? E(p.az) * Math.PI / 180 : 0;
-  const grow = new Map(), fill = new Map();             // material ('' = empty) -> prisms
-  const push = (map, k, m) => { if (!map.has(k)) map.set(k, []); map.get(k).push(m); };
-  const prism = (cs, z0) => R(R(cs.extrude(h)).translate([0, 0, z0]));
+  const grow = new Map(), fill = new Map(), all = [];    // material ('' = empty) -> bands of the new hole, height ranges
+  const of = (map, k) => { if (!map.has(k)) map.set(k, []); return map.get(k); };
   for (let k = 0; k < n; k++) {
     const z0 = za + k * h, zm = z0 + h / 2;
     const cs = R(H.V.slice(zm));
     if (cs.isEmpty()) continue;
     let ncs;
-    if (kind === 'holecd') ncs = R(cs.offset(delta, 'Round', 2, 48));
+    if (kind === 'holecd') ncs = R(R(cs.offset(delta, 'Round', 2, 48)).simplify(0.03));   // as the pattern's own offsets: without it every corner became four
     else { const s = (top - zm) * tl; ncs = R(cs.translate([dx + s * Math.cos(az), dy + s * Math.sin(az)])); }
-    const add = R(ncs.subtract(cs)), rem = R(cs.subtract(ncs));
-    if (!add.isEmpty()) push(grow, holeMaterial(ctx, cs, zm, H.target) || '', prism(add, z0));
-    if (!rem.isEmpty()) { const m = p.mat || ringMaterial(ctx, cs, zm, H.target); if (m) push(fill, m, prism(rem, z0)); }
+    // the new hole is stepped (dz), the old one can be sloped: both are compared as solids below. Comparing their
+    // middle slices left hair-thin rings of the wall standing in the hole, and a later film grew on them.
+    if (!R(ncs.subtract(cs)).isEmpty()) pushBand(of(grow, holeMaterial(ctx, cs, zm, H.target) || ''), z0, z0 + h, ncs);
+    if (!R(cs.subtract(ncs)).isEmpty()) { const m = p.mat || ringMaterial(ctx, cs, zm, H.target); if (m) { addRange(of(fill, m), z0, z0 + h); pushBand(all, z0, z0 + h, ncs); } }
   }
-  const { Mf } = mf();
   // the hole grows: whatever was there goes, the hole's content (or empty space) takes its place
   for (const [mat, list] of grow) {
-    const g = R(R(Mf.union(list)).intersect(ctx.clip));
-    subtractFrom(ctx, g, []);
-    if (mat) { addSolid(ctx, mat, g); voidMinus(ctx, g); } else voidPlus(ctx, g);
+    if (!mat) {
+      // an empty hole: cut out in short lengths, so that each film only meets the part of the hole beside it (a tall
+      // stack has many films)
+      for (let q = 0; q < list.length; q += 12) subtractFrom(ctx, R(buildBands(list.slice(q, q + 12)).intersect(ctx.clip)), []);
+      voidPlus(ctx, R(buildBands(list).intersect(ctx.clip)));
+      continue;
+    }
+    const g = R(R(buildBands(list).subtract(H.V)).intersect(ctx.clip));
+    if (g.isEmpty()) continue;
+    subtractFrom(ctx, g, []); addSolid(ctx, mat, g); voidMinus(ctx, g);
   }
   // the hole leaves: the film comes back
+  const now = buildBands(all);
   for (const [mat, list] of fill) {
-    const f = R(R(Mf.union(list)).intersect(ctx.clip));
-    subtractFrom(ctx, f, []); addSolid(ctx, mat, f); voidMinus(ctx, f);
+    let f = R(rangesOf(H, list).intersect(ctx.clip));
+    if (now) f = R(f.subtract(now));
+    if (f.isEmpty()) continue;
+    if (H.target.length) subtractFrom(ctx, f, []);             // an empty hole holds nothing to take out
+    addSolid(ctx, mat, f); voidMinus(ctx, f);
   }
   const m = Math.abs(delta) + Math.hypot(dx, dy) + Math.abs(tl) * (top - za) + 2;
   return [H.lo[0] - m, H.lo[1] - m, za, H.hi[0] + m, H.hi[1] + m, zb];
@@ -271,12 +320,11 @@ function unetch(ctx, p, E, matIds) {
     const m = p.mat || ringMaterial(ctx, cs, zm, []);
     if (!m) continue;
     if (!fill.has(m)) fill.set(m, []);
-    fill.get(m).push(R(R(cs.extrude(z1 - z0)).translate([0, 0, z0])));
+    addRange(fill.get(m), z0, z1);   // cut to the hole itself below, so nothing of it stays open
   }
   if (!fill.size) throw new Error('채울 막을 찾지 못했습니다 — 홀 식각 직후에 넣었는지 확인하세요');
-  const { Mf } = mf();
   for (const [mat, list] of fill) {
-    const f = R(R(R(Mf.union(list)).intersect(H.V)).intersect(ctx.clip));
+    const f = R(rangesOf(H, list).intersect(ctx.clip));
     subtractFrom(ctx, f, []); addSolid(ctx, mat, f); voidMinus(ctx, f);
   }
   return [H.lo[0] - 2, H.lo[1] - 2, bottom, H.hi[0] + 2, H.hi[1] + 2, zb];
@@ -346,7 +394,7 @@ function foldIn(ctx, m) {
 }
 function shifted(ctx, st, dx, dy) {
   const mv = m => foldIn(ctx, R(m.translate([dx, dy, 0])));
-  return { ...st, solids: st.solids.map(q => ({ mat: q.mat, m: mv(q.m) })).filter(q => !q.m.isEmpty()), void: mv(st.void) };
+  return { ...st, solids: st.solids.map(q => ({ mat: q.mat, m: mv(q.m) })).filter(q => !q.m.isEmpty()), void: mv(st.void), sealed: (st.sealed || []).map(mv) };
 }
 // How far from (x, y) a defect can reach (sizes, search radius and the centring it allows, shifts), nm.
 function reachOf(p, E) {
@@ -358,25 +406,47 @@ function reachOf(p, E) {
 // Applies one defect item to ctx. Returns the axis-aligned box that contains the change (for the defect-region search;
 // it may stick out of the area for a defect across a side: the rasters repeat the area).
 export function runDefect(ctx, item, matIds) {
+  const bx = placeDefect(ctx, item, matIds), pat = ctx.last;
+  // a hole changed after its pattern etch: later liners and side etches of that pattern follow the hole as it is now
+  // (studio.js changedHoles, sideInHoles, linerOnWalls), not the pattern. hole: the empty space right after the change, which side
+  // etches are measured from; c, wide: the films and side etches the pattern had by then.
+  if (pat && ['holecd', 'holeshift', 'unetch'].includes(item.kind))
+    (ctx.edits ??= []).push({ pat, box: bx, c: pat.c, wide: pat.wide || 0, hole: R(ctx.void.intersect(box(-1, -1, ctx.bottom, ctx.W + 1, ctx.D + 1, pat.zTop))) });
+  return bx;
+}
+function placeDefect(ctx, item, matIds) {
   const p = { ...DEFECT_DEFAULTS[item.kind], ...item };
   const env = { ...ctx.vEnv, top: ctx.top, bottom: ctx.bottom, W: ctx.W, D: ctx.D };
-  const E = x => ev(x, env);
-  const x = E(p.x), y = E(p.y), e = reachOf(p, E), W = ctx.W, D = ctx.D;
+  const E = x => ev(x, env), W = ctx.W, D = ctx.D;
+  let x = E(p.x), y = E(p.y);
+  if (ctx.periodic) {
+    // More than half an area outside (e.g. after the number of repeats was reduced): use the same place inside the
+    // area, which repeats. foldIn only folds back shifts of up to one area; a larger one would lose the structure.
+    const home = (v, L) => (v < -L / 2 || v > 1.5 * L ? v - L * Math.floor(v / L) : v);
+    const hx = home(x, W), hy = home(y, D);
+    if (hx !== x || hy !== y) { x = hx; y = hy; p.x = String(x); p.y = String(y); }
+  }
+  const e = reachOf(p, E);
   if (!ctx.periodic || !ctx.clip || (x - e >= 0 && x + e <= W && y - e >= 0 && y + e <= D)) return applyDefect(ctx, p, E, matIds);
   const dx = W / 2 - x, dy = D / 2 - y, prev = ctx.prev;
   let cur = shifted(ctx, ctx, dx, dy);
-  ctx.solids = cur.solids; ctx.void = cur.void;
+  ctx.solids = cur.solids; ctx.void = cur.void; ctx.sealed = cur.sealed;
   if (prev) ctx.prev = shifted(ctx, prev, dx, dy);
   try {
     const bx = applyDefect(ctx, { ...p, x: String(W / 2), y: String(D / 2) }, E, matIds);
     return [bx[0] - dx, bx[1] - dy, bx[2], bx[3] - dx, bx[4] - dy, bx[5]];
   } finally {
     cur = shifted(ctx, ctx, -dx, -dy);
-    ctx.solids = cur.solids; ctx.void = cur.void; ctx.prev = prev;
+    ctx.solids = cur.solids; ctx.void = cur.void; ctx.sealed = cur.sealed; ctx.prev = prev;
   }
 }
 
 function applyDefect(ctx, p, E, matIds) {
+  const bx = makeDefect(ctx, p, E, matIds);
+  openSealed(ctx, true);
+  return bx;
+}
+function makeDefect(ctx, p, E, matIds) {
   const needMat = m => { if (!matIds.has(m)) throw new Error(`재료 '${m}'가 프로젝트에 없습니다`); };
   const x = E(p.x), y = E(p.y);
   switch (p.kind) {
@@ -394,6 +464,8 @@ function applyDefect(ctx, p, E, matIds) {
       const d = E(p.d); if (!(d > 0)) throw new Error('지름은 0보다 커야 합니다');
       const z0 = E(p.z0);
       const m = R(R(solidShape(p.shape, d).translate([x, y, z0 + d / 2])).intersect(ctx.clip));
+      if (z0 > ctx.bottom && !ctx.solids.some(s => { const b = s.m.boundingBox(); return b.max[2] > z0 - 0.5 && b.min[2] < z0 + d && !R(s.m.intersect(R(m.translate([0, 0, -0.5])))).isEmpty(); }))
+        ctx.note = '파티클이 어디에도 닿지 않고 떠 있습니다 — 바닥 Z와 X·Y 위치를 확인하세요';
       subtractFrom(ctx, m, []); addSolid(ctx, p.mat, m); voidMinus(ctx, m);
       return [x - d / 2, y - d / 2, z0, x + d / 2, y + d / 2, z0 + d];
     }
@@ -404,7 +476,8 @@ function applyDefect(ctx, p, E, matIds) {
       const m = R(R(rotBox(L, w, hh, ang).translate([x, y, z0 + hh / 2])).intersect(ctx.clip));
       if (p.mats && p.mats.length) {
         // only where the listed materials were (e.g. the film between two holes): the holes stay as they are
-        for (const piece of subtractFrom(ctx, m, p.mats)) addSolid(ctx, p.mat, piece);
+        const got = subtractFrom(ctx, m, p.mats); if (!got.length) throw new Error('이 자리에 대신할 재료가 없습니다 — 위치·높이와 재료를 확인하세요');
+        for (const piece of got) addSolid(ctx, p.mat, piece);
       } else { subtractFrom(ctx, m, []); addSolid(ctx, p.mat, m); voidMinus(ctx, m); }
       const r = Math.hypot(L, w) / 2;
       return [x - r, y - r, z0, x + r, y + r, z0 + hh];
@@ -415,12 +488,13 @@ function applyDefect(ctx, p, E, matIds) {
       const z1 = String(p.z1 ?? '').trim() ? E(p.z1) : ctx.top, z0 = z1 - dep;
       const tool = R(R(rotBox(L, w, dep, ang).translate([x, y, z0 + dep / 2])).intersect(ctx.clip));
       const filtered = p.mats && p.mats.length;
+      if (!ctx.solids.some(s => (!filtered || p.mats.includes(s.mat)) && R(s.m.intersect(tool)).volume() > 1e-3)) throw new Error('이 자리에 끊을 재료가 없습니다 — X·Y 위치와 윗면 Z, 두께를 확인하세요');
       const removed = subtractFrom(ctx, tool, filtered ? p.mats : null);
       const hole = filtered ? removed : [tool];
       if (p.fill) {
         needMat(p.fill);
         for (const piece of hole) addSolid(ctx, p.fill, piece);
-      } else hole.forEach(piece => voidPlus(ctx, piece));
+      } else emptied(ctx, hole);                                // under later films it is a closed cavity, as a void is
       const r = Math.hypot(L, w) / 2;
       return [x - r, y - r, z0, x + r, y + r, z1];
     }
@@ -442,9 +516,9 @@ function applyDefect(ctx, p, E, matIds) {
       const m = R(R(shp.translate([x, y, zc])).intersect(ctx.clip));
       // a void that touches open space (a hole, the air above) joins it; a buried one is sealed: it stays out of the
       // fillable space, so later coatings, fills and wet etches cannot reach it (as a plugged hole's cavity)
-      const open = R(m.intersect(ctx.void)).volume() > 1e-3;
+      if (!ctx.solids.some(s => R(s.m.intersect(m)).volume() > 1e-3)) throw new Error('이 자리에는 비울 재료가 없습니다 (이미 빈 공간) — 위치와 중심 Z를 확인하세요');
       subtractFrom(ctx, m, []);
-      if (open) voidPlus(ctx, m);
+      emptied(ctx, [m]);
       return [x - hx, y - hy, zc - hz, x + hx, y + hy, zc + hz];
     }
     case 'plug': {
@@ -503,7 +577,11 @@ function applyDefect(ctx, p, E, matIds) {
         // liners and coatings cannot reach it (it stays a void in the optical model)
         if (p.from === 'top' && za > lo[2] + 1e-3) {
           const below = R(box(cx - r - 1, cy - r - 1, lo[2] - 1, cx + r + 1, cy + r + 1, za).intersect(parts[0]));
-          voidMinus(ctx, below);
+          // all of the space now cut off from the surface (the hole can go on beyond the cylinder), unless it is open
+          // some other way
+          const shut = ctx.void.decompose().map(R).filter(c => { const b = c.boundingBox(); return b.max[2] < ZC - 1 && b.min[2] > 1 - ZC && R(c.intersect(below)).volume() > 1e-3; });
+          for (const c of shut) voidMinus(ctx, c);
+          ctx.sealed = [...(ctx.sealed || []), ...shut];
         }
       } else {
         for (const piece of subtractFrom(ctx, slab, target)) addSolid(ctx, p.mat, piece);

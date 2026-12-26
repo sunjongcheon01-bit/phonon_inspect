@@ -164,9 +164,9 @@ function renderLeft(app) {
   const FS = I.focusSweep;
   el.replaceChildren(
     app.oldServer ? h('div', { class: 'note err', style: 'margin-bottom:8px' }, app.oldServer) : null,
-    !app.server ? h('div', { class: 'note err' }, '계산 서버가 연결되지 않았습니다 (AOS.bat로 여세요).')
+    !app.server ? h('div', { class: 'note err' }, '계산 서버가 연결되지 않았습니다 (OPTIC_SIMULATOR.bat로 여세요).')
       : app.server.lite ? h('div', { class: 'note err' }, `결함 검사(영상·SNR)와 조건 탐색: ${LITE_MISSING}. Lite 판에서는 3단계 투과 해석의 빛 경로와 스펙트럼의 "결함 위치 도달"로 빛이 결함까지 가는지 볼 수 있습니다.`)
-      : !serverOK(app) ? h('div', { class: 'note err' }, '계산 서버가 이전 버전입니다 — 검은 창을 닫고 AOS.bat를 다시 실행하세요.') : null,
+      : !serverOK(app) ? h('div', { class: 'note err' }, '계산 서버가 이전 버전입니다 — 검은 창을 닫고 OPTIC_SIMULATOR.bat를 다시 실행하세요.') : null,
     h('h2', {}, '결함'), ...defectLeft(app), sizeSweepLeft(app),
     !app.adv ? null : h('div', { class: 'field', style: 'margin-top:8px' }, h('label', { title: '결함 안의 전기장을 어떻게 잡을지' }, '결함 안의 장'),
       h('select', { onchange: e => set('field', e.target.value) }, ...FIELDS.map(([k, l]) => h('option', { value: k, selected: (I.field || 'auto') === k },

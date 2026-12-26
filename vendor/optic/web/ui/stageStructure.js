@@ -136,7 +136,7 @@ function renderList(app) {
     for (const d of byStep.get(s.id) || []) {
       rows.push(h('div', { class: 'row defect' + (sel?.id === d.id ? ' sel' : '') + (d.on === false ? ' off' : '') + (errs[d.id] ? ' err' : ''), title: errs[d.id] || DEFECT_KINDS[d.kind]?.desc,
         onclick: () => select({ type: 'defect', id: d.id }) },
-        h('span', { class: 'n' }, '!'), h('span', { class: 'nm' }, defectLabel(P, d)), h('span', { class: 'ty' }, errs[d.id] ? '오류' : '결함')));
+        h('span', { class: 'n' }, '!'), h('span', { class: 'nm' }, defectLabel(P, d)), h('span', { class: 'ty' }, errs[d.id] ? '오류' : app.build?.notes?.[d.id] ? '확인' : '결함')));
     }
     rows.push(h('div', { class: 'gap' }, h('button', { title: '이 공정 직후에 결함을 넣습니다 (이후 공정이 결함에도 적용됨)', onclick: e => { e.stopPropagation(); addDefectAfter(s.id); } }, '+ 결함')));
   });
@@ -170,7 +170,8 @@ function deleteSelected(app) {
 
 function defectLabel(P, d) {
   const k = DEFECT_KINDS[d.kind]?.label || d.kind;
-  const sz = d.d ?? d.len ?? d.sx ?? d.h;
+  const v = d.kind === 'void' && ['ellipsoid', 'cuboid', 'cyl'].includes(d.shape) ? (d.shape === 'cyl' ? [d.sx, d.sz] : [d.sx, d.sy, d.sz]).map(s => s ?? d.d).join('×') : null;
+  const sz = v ?? d.d ?? d.len ?? d.sx ?? d.h;
   const mat = d.mat ? P.materials.find(m => m.id === d.mat)?.name || d.mat : '';
   return `${k}${sz ? ' ' + sz + ' nm' : ''}${mat ? ' · ' + mat : ''}`;
 }
@@ -191,11 +192,11 @@ function renderViews(app) {
     cutControls(app),
     h('button', { class: app.ui.big ? 'on' : '', title: '양옆 패널을 숨기고 3D와 단면을 크게 봅니다 (Esc로 돌아가기)', onclick: () => setBig(app, !app.ui.big) }, app.ui.big ? '원래 크기' : '크게 보기'));
   const st = shownState(app);
-  const boxes = mode !== 'ref' ? (b?.def?.boxes || []) : [];
+  const boxes = mode !== 'ref' ? (st?.boxes || b?.def?.boxes || []) : [];
   const sec = app.ui.sec || (app.ui.sec = { axis: 'y', pos: null });
   const W = b?.W ?? 1, D = b?.D ?? 1;
   // the defect the section goes to: the selected one, else the case's first
-  const dc = (app.ui.sel?.type === 'defect' && b?.def?.boxOf?.[app.ui.sel.id]) || b?.def?.boxes?.[0];
+  const dc = (app.ui.sel?.type === 'defect' && (st?.boxOf || b?.def?.boxOf)?.[app.ui.sel.id]) || (st?.boxes || b?.def?.boxes)?.[0];
   // section range: 0..D (XZ), 0..W (YZ), bottom..top of the shown structure (XY slice)
   const [lo, hi] = sec.axis === 'z' ? [Math.min(st?.bottom ?? 0, dc?.[2] ?? Infinity), Math.max(st?.top ?? 1, dc?.[5] ?? -Infinity)] : [0, sec.axis === 'y' ? D : W];   // a particle can stand above the surface
   if (b && sec.forBuild !== b) { sec.forBuild = b; if (!sec.keep) sec.pos = null; }
@@ -365,12 +366,13 @@ function renderInspector(app, force) {
     const c = activeCase(P), d = c.items.find(x => x.id === sel.id);
     if (!d) { app.ui.sel = null; return renderInspector(app, true); }
     const si = P.steps.findIndex(s => s.id === d.afterStep);
-    const err = app.build?.errors[d.id];
+    const err = app.build?.errors[d.id], note = !err && app.build?.notes?.[d.id];
     const moveTo = j => { if (P.steps[j]) { d.afterStep = P.steps[j].id; app.changed('geom'); } };
     el.replaceChildren(
       h('h2', { style: 'color:var(--bad-ink)' }, '결함 단계'),
       h('div', { class: 'small muted', style: 'margin-bottom:8px' }, `${si + 1}. ${P.steps[si]?.name ?? '?'} 직후에 생김 · 이후 공정이 그대로 적용됩니다`),
       err ? h('div', { class: 'note err', style: 'margin-bottom:8px' }, err) : null,
+      note ? h('div', { class: 'note', style: 'margin-bottom:8px' }, note) : null,
       h('div', { class: 'field' }, h('label', {}, '종류'), h('select', { onchange: e => {
         const kind = e.target.value, keep = { x: d.x, y: d.y };
         for (const k of Object.keys(d)) if (!['id', 'afterStep', 'on'].includes(k)) delete d[k];

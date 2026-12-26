@@ -106,20 +106,29 @@ export function resetSectionView(svg) {
 }
 const setView = (svg, v) => { const S = svg.__sec; S.view = v; svg.setAttribute('viewBox', v.join(' ')); drawMeasure(svg); };
 
+const MEAS_PX = 20;   // measured-distance label size on screen (px)
 function drawMeasure(svg) {
   const S = svg.__sec; if (!S) return;
   S.ui.replaceChildren();
   const m = S.meas; if (!m) return;
-  // marker and label sizes follow the current zoom (screen size stays about the same)
-  const vw = S.view ? S.view[2] : S.span, w = vw / 400, fs = vw / 32;
+  // marker and label sizes are fixed in screen pixels, whatever the zoom and the shape of the section
+  const ctm = svg.getScreenCTM(), px = ctm?.a > 0 ? 1 / ctm.a : (S.view ? S.view[2] : S.span) / 600;
+  const w = px * 1.4, fs = px * MEAS_PX;
   const [a, b] = m;
   S.ui.append(svgEl('line', { x1: a[0], y1: -a[1], x2: b[0], y2: -b[1], stroke: '#111', 'stroke-width': 4, 'vector-effect': 'non-scaling-stroke', opacity: 0.35 }),
     svgEl('line', { x1: a[0], y1: -a[1], x2: b[0], y2: -b[1], stroke: '#ffd400', 'stroke-width': 1.8, 'vector-effect': 'non-scaling-stroke' }));
   for (const p of m) S.ui.append(svgEl('circle', { cx: p[0], cy: -p[1], r: w * 2.5, fill: '#ffd400', stroke: '#111', 'stroke-width': w * 0.6 }));
   const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  const t = svgEl('text', { x: (a[0] + b[0]) / 2, y: -(a[1] + b[1]) / 2 - fs * 0.5, 'font-size': fs, 'text-anchor': 'middle', fill: '#111', stroke: '#fff', 'stroke-width': fs / 6, 'paint-order': 'stroke' });
+  const t = svgEl('text', { x: (a[0] + b[0]) / 2, y: -(a[1] + b[1]) / 2 - fs * 0.5, 'font-size': fs, 'font-weight': 700, 'text-anchor': 'middle', fill: '#111', stroke: '#fff', 'stroke-width': fs / 5, 'paint-order': 'stroke' });
   t.textContent = `${f1(L)} nm`;
   S.ui.append(t);
+  // keep the label inside the visible area
+  if (ctm?.a > 0) {
+    const r = svg.getBoundingClientRect(), tw = t.getBBox().width / 2 + 4 * px;
+    const x0 = (r.left - ctm.e) * px + tw, x1 = (r.right - ctm.e) * px - tw, y0 = (r.top - ctm.f) * px + fs * 1.1;
+    t.setAttribute('x', Math.max(x0, Math.min(x1, (a[0] + b[0]) / 2)));
+    t.setAttribute('y', Math.max(y0, -(a[1] + b[1]) / 2 - fs * 0.5));
+  }
 }
 
 function wire(svg) {

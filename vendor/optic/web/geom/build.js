@@ -2,7 +2,7 @@
 // (the same steps with the case's defect steps inserted). The defect build reuses the reference state up to
 // the first defect, and keeps the reference top/bottom heights so a local defect does not shift later steps.
 import { ev, varEnv, DEFAULTS, runStep, updateBounds, box, setReg, R, ZC } from './studio.js';
-import { runDefect } from './defects.js';
+import { runDefect, openSealed } from './defects.js';
 import { yieldPaint } from '../core/util.js';
 
 function freeReg(reg) {
@@ -23,20 +23,23 @@ function settle(ctx, reg) {
   const mine = new Set(reg), flat = m => (mine.has(m) ? R(m.asOriginal()) : m);
   ctx.solids = ctx.solids.map(x => ({ mat: x.mat, m: flat(x.m) }));
   ctx.void = flat(ctx.void);
-  const live = new Set(ctx.solids.map(x => x.m)); live.add(ctx.void);
+  if (ctx.sealed) ctx.sealed = ctx.sealed.map(flat);
+  for (const e of ctx.edits || []) e.hole = flat(e.hole);
+  const live = new Set(ctx.solids.map(x => x.m)); live.add(ctx.void); for (const m of ctx.sealed || []) live.add(m);
+  for (const e of ctx.edits || []) live.add(e.hole);
   const kept = [];
   for (const m of reg) { if (live.has(m)) kept.push(m); else { try { m.delete(); } catch {} } }
   reg.length = 0; reg.push(...new Set(kept));
 }
 
-const snapOf = ctx => ({ solids: ctx.solids.slice(), top: ctx.top, bottom: ctx.bottom, void: ctx.void, last: ctx.last, lastC: ctx.last?.c });
+const snapOf = ctx => ({ solids: ctx.solids.slice(), top: ctx.top, bottom: ctx.bottom, void: ctx.void, sealed: ctx.sealed?.slice(), last: ctx.last, lastC: ctx.last?.c, lastWide: ctx.last?.wide, lastFilm: ctx.last?.film });
 
 // Returns { W, D, vEnv, regs, ref: [state per step], def: { states, defStates, boxes } | null, errors }.
 // `cancelled()` is polled between steps; a cancelled build is freed and returns null.
 export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
   const regs = [];
   const newReg = () => { const r = []; regs.push(r); setReg(r); return r; };
-  const out = { regs, errors: {}, ref: [], def: null };
+  const out = { regs, errors: {}, notes: {}, ref: [], def: null };   // notes: defects that were made, but look unintended
   try {
     const base = newReg();
     const { env: vEnv } = varEnv(P);
@@ -48,6 +51,7 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
     ctx.clip = box(0, 0, -1e5, W, D, 1e5); ctx.void = box(0, 0, -ZC, W, D, ZC);
     base.push(ctx.clip, ctx.void);
     const steps = P.steps, N = steps.length;
+    ctx.growth = steps.reduce((g, s) => { try { return g + (s.on === false ? 0 : s.type === 'lateral' ? Math.max(0, ev(s.d, vEnv)) || 0 : s.type === 'liner' ? Math.max(0, ev(s.t, vEnv)) || 0 : 0); } catch { return g; } }, 0);
     const items = (caseItems || []).filter(d => d.on !== false);
     const at = new Map();  // step index -> defect items inserted after it
     for (const d of items) {
@@ -61,7 +65,7 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
     const step = async (c, s) => {
       const reg = newReg();
       if (s.on !== false) {
-        try { runStep(c, { ...DEFAULTS[s.type], ...s }, matIds); }
+        try { runStep(c, { ...DEFAULTS[s.type], ...s }, matIds); openSealed(c, s.type === 'place'); }
         catch (e) { out.errors[s.id] = e.message || String(e); }
         updateBounds(c);
         settle(c, reg);
@@ -74,28 +78,35 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
     if (items.length) {
       const k = Math.min(...at.keys());
       const st = out.ref[k];
-      if (st.last) st.last.c = st.lastC;
+      if (st.last) { st.last.c = st.lastC; st.last.wide = st.lastWide; st.last.film = st.lastFilm; }
       // prev: the state just before the step a defect follows (the local step-skip defect brings it back)
-      const dc = { W, D, vEnv, periodic: ctx.periodic, clip: ctx.clip, solids: st.solids.slice(), top: st.top, bottom: st.bottom, void: st.void, last: st.last, U: null, defectActive: true, prev: k > 0 ? out.ref[k - 1] : null };
+      const dc = { W, D, vEnv, periodic: ctx.periodic, clip: ctx.clip, solids: st.solids.slice(), top: st.top, bottom: st.bottom, void: st.void, last: st.last, U: null, defectActive: true, sealed: [], growth: ctx.growth, prev: k > 0 ? out.ref[k - 1] : null };
       const def = { states: [], defStates: {}, boxes: [], boxOf: {} };   // boxOf: defect id -> its box
+      // each kept state carries the defect boxes as they are then: turning the wafer over moves them with the structure
+      const withBoxes = s => Object.assign(s, { boxes: def.boxes.map(b => b.slice()), boxOf: Object.fromEntries(Object.entries(def.boxOf).map(([k, b]) => [k, b.slice()])) });
       const applyDefects = i => {
         for (const d of at.get(i) || []) {
           const reg = newReg();
-          try { const bx = runDefect(dc, d, matIds); def.boxes.push(bx); def.boxOf[d.id] = bx; }
+          dc.note = null;
+          try { const bx = runDefect(dc, d, matIds).slice(); def.boxes.push(bx); def.boxOf[d.id] = bx; if (dc.note) out.notes[d.id] = dc.note; }
           catch (e) { out.errors[d.id] = e.message || String(e); }
           updateBounds(dc); dc.top = out.ref[i].top; dc.bottom = out.ref[i].bottom;
           settle(dc, reg);
-          def.defStates[d.id] = snapOf(dc);
+          def.defStates[d.id] = withBoxes(snapOf(dc));
         }
       };
       applyDefects(k);
       for (let i = k + 1; i < N; i++) {
         const before = snapOf(dc);
         await step(dc, steps[i]);
+        if (steps[i].type === 'flip' && steps[i].on !== false && !out.errors[steps[i].id]) {
+          const zs = before.top + before.bottom, q = steps[i].axis === 'y' ? 0 : 1, L = q ? D : W;   // as the flip step turns it
+          for (const b of def.boxes) { [b[q], b[q + 3]] = [L - b[q + 3], L - b[q]]; [b[2], b[5]] = [zs - b[5], zs - b[2]]; }
+        }
         dc.prev = before;
         dc.top = out.ref[i].top; dc.bottom = out.ref[i].bottom;
         applyDefects(i);
-        def.states[i] = snapOf(dc);
+        def.states[i] = withBoxes(snapOf(dc));
       }
       def.states[k] = def.defStates[at.get(k).at(-1).id];
       def.first = k;

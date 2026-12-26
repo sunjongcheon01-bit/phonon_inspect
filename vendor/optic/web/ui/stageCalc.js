@@ -136,7 +136,7 @@ function renderLeft(app) {
   const stop = h('button', { class: 'stop', style: 'flex:1', onclick: () => { if (app.job) app.job.cancelled = true; } }, '중지');
   const head = [
     app.oldServer ? h('div', { class: 'note err', style: 'margin-bottom:10px' }, app.oldServer) : null,
-    !app.server ? h('div', { class: 'note err', style: 'margin-bottom:10px' }, '계산 서버가 연결되지 않았습니다. 이 페이지를 AOS.bat (또는 .venv\\Scripts\\python scripts\\server.py)로 열어야 RCWA 계산이 됩니다.')
+    !app.server ? h('div', { class: 'note err', style: 'margin-bottom:10px' }, '계산 서버가 연결되지 않았습니다. 이 페이지를 OPTIC_SIMULATOR.bat로 열어야 RCWA 계산이 됩니다.')
       : app.server.lite ? h('div', { class: 'small muted', style: 'margin-bottom:8px', title: '계산 서버 없이 이 브라우저 안에서 RCWA를 계산합니다 (인터넷 연결 불필요). 전체 프로그램보다 몇 배 느리고, 결함 검사·조건 탐색·영역 지수는 없습니다.' }, `Lite: 브라우저 안에서 계산 · 병렬 작업 ${app.server.workers}개`)
       : h('div', { class: 'small muted', style: 'margin-bottom:8px' }, `계산 서버 연결됨 · 병렬 작업 ${app.server.workers}개${app.server.workerMode === 'thread' ? ' (스레드)' : ''}`),
     h('div', { class: 'seg', style: 'display:flex;margin-bottom:10px' }, ...MODES.map(([k, l]) => h('button', { class: mode === k ? 'on' : '', style: 'flex:1',
@@ -189,7 +189,7 @@ const regionsOK = app => !!app.server?.caps?.includes('specRegions');
 // R/T path, and the same reach the inspection computes.
 const reachOrders = app => +(app.P.insp.nharm || app.P.calc.nharm);
 async function reachModel(app) {
-  if (!app.server?.caps?.includes('reach')) { app.tray.error(app.oldServer || '계산 서버가 이전 버전입니다 — 서버 창을 닫고 AOS.bat를 다시 실행하세요'); return null; }
+  if (!app.server?.caps?.includes('reach')) { app.tray.error(app.oldServer || '계산 서버가 이전 버전입니다 — 서버 창을 닫고 OPTIC_SIMULATOR.bat를 다시 실행하세요'); return null; }
   try { return await modelFor(app); } catch (e) { app.tray.error(e.message); return null; }
 }
 // The scan of the 스펙트럼 mode: one angle -> spectrum job (region indices possible), several -> map job.
@@ -445,7 +445,7 @@ const ARROW_STEP = { off: 0, sparse: 24, normal: 15, dense: 9 };
 const segBtns = (cur, list, set, title) => h('div', { class: 'seg', title }, ...list.map(([k, l, t]) => h('button', { class: cur === k ? 'on' : '', title: t, onclick: () => set(k) }, l)));
 
 // Re-runs a detail picture against the solution of the shown result (the server keeps it, so this is quick).
-const OLD_SERVER = '계산 서버가 이전 버전입니다 — AOS.bat 검은 창을 닫고 다시 실행하세요 (확대·사용자 단면·평면 깊이 추가·모드 애니메이션에 필요)';
+const OLD_SERVER = '계산 서버가 이전 버전입니다 — OPTIC_SIMULATOR.bat 검은 창을 닫고 다시 실행하세요 (확대·사용자 단면·평면 깊이 추가·모드 애니메이션에 필요)';
 const serverHasDetail = app => !!app.server?.caps?.includes('detail');
 
 async function detail(app, requests, label) {

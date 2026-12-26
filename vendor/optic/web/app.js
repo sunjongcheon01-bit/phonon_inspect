@@ -187,12 +187,12 @@ app.model = () => { const map = app.matMap(); return { ...engineModel(app.cell, 
 // KeyError.
 const SERVER_VERSION = 12;
 const NEW_KINDS = ['dispersion', 'resonance', 'explore', 'path', 'classify'];
-const OLD_SERVER = '계산 서버가 이전 버전입니다 — 서버 창(검은 창)을 닫고 AOS.bat를 다시 실행한 뒤 이 페이지를 새로고침하세요';
+const OLD_SERVER = '계산 서버가 이전 버전입니다 — 서버 창(검은 창)을 닫고 OPTIC_SIMULATOR.bat를 다시 실행한 뒤 이 페이지를 새로고침하세요';
 
 // Runs an engine job ('solve' | 'spectrum' | 'dispersion' | 'resonance' | 'converge' | 'defectgeo' | 'defect') and stores its result under app.res[kind].
 app.run = async (kind, settings, label, model = null) => {
   if (app.busy) return;
-  if (!app.server) { tray.error('계산 서버가 연결되지 않았습니다 — AOS.bat (또는 scripts/server.py)로 여세요'); return; }
+  if (!app.server) { tray.error('계산 서버가 연결되지 않았습니다 — OPTIC_SIMULATOR.bat (또는 scripts/server.py)로 여세요'); return; }
   if (app.server.lite && !app.server.caps.includes(kind)) { tray.error(LITE_MISSING); return; }
   if (NEW_KINDS.includes(kind) && !app.server.caps?.includes(kind)) { tray.error(OLD_SERVER); return; }
   app.busy = kind; renderStage();
@@ -420,7 +420,7 @@ async function boot() {
   } catch (e) { tray.error('형상 엔진을 불러오지 못했습니다: ' + (e.message || e)); console.error(e); return; }
   app.server = await serverInfo();
   app.oldServer = app.server && (!(app.server.version >= SERVER_VERSION) || app.server.codeChanged)
-    ? (app.server.codeChanged ? '계산 엔진 코드가 서버를 켠 뒤에 바뀌었습니다 — 서버 창(검은 창)을 닫고 AOS.bat를 다시 실행한 뒤 이 페이지를 새로고침하세요 (그 전까지는 이전 코드로 계산됨)' : OLD_SERVER) : null;
+    ? (app.server.codeChanged ? '계산 엔진 코드가 서버를 켠 뒤에 바뀌었습니다 — 서버 창(검은 창)을 닫고 OPTIC_SIMULATOR.bat를 다시 실행한 뒤 이 페이지를 새로고침하세요 (그 전까지는 이전 코드로 계산됨)' : OLD_SERVER) : null;
   if (app.oldServer) tray.error(OLD_SERVER);
   app.ready = true;
   renderStage();

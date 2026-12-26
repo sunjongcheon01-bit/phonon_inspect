@@ -71,7 +71,7 @@ const bandText = R => (R.band ? `λ ${R.band[0][0].toFixed(0)}–${R.band[R.band
 export async function runPath(app) {
   const v = lpState(app), s = settingsOf(app, v);
   if (!(s.lam >= LAM_MIN && s.lam <= LAM_MAX)) { app.tray.error(`파장은 ${LAM_MIN}–${LAM_MAX} nm`); return; }
-  if (s.band && !app.server?.caps?.includes('band')) { app.tray.error('계산 서버가 이전 버전이라 광대역을 모릅니다 — 서버 창을 닫고 AOS.bat를 다시 실행하세요'); return; }
+  if (s.band && !app.server?.caps?.includes('band')) { app.tray.error('계산 서버가 이전 버전이라 광대역을 모릅니다 — 서버 창을 닫고 OPTIC_SIMULATOR.bat를 다시 실행하세요'); return; }
   let model;
   try { model = await modelFor(app); } catch { model = null; }       // no defect drawn: the cut through the cell center
   app.ui.kmode = 'single'; app.ui.ktab = 'path';
@@ -177,7 +177,7 @@ export function pathView(app) {
     h('div', { class: 'small muted', style: 'margin-top:6px' }, '파장·입사각·편광은 왼쪽 "조건"에서 바꿉니다. ', v.src === 'plane'
       ? `조명: 입사각 θ ${C.theta}° 방향의 평면파 하나. 귀환: 결함에서 θ ${v.rth}° 방향으로 나가는 빛 (상반 정리로, 그 방향에서 거꾸로 넣은 빛의 길). 차수 ${s.nharm}.`
       : `조명: 모드의 조명 조리개 ${s.ill.length}방향 평균 (결함 검사의 ① 도달과 같은 기준). 귀환: 검출 조리개 ${s.ret.length}방향 평균. 차수 ${s.nharm}. RCWA 풀이 ${s.ill.length + s.ret.length}회.`),
-    !app.server?.caps?.includes('path') ? h('div', { class: 'small', style: 'color:var(--bad-ink)' }, '계산 서버가 이전 버전입니다 — AOS.bat를 다시 실행하세요') : null);
+    !app.server?.caps?.includes('path') ? h('div', { class: 'small', style: 'color:var(--bad-ink)' }, '계산 서버가 이전 버전입니다 — OPTIC_SIMULATOR.bat를 다시 실행하세요') : null);
   if (!R) return h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, controls,
     h('div', { class: 'panel' }, h('div', { class: 'muted' }, app.busy === 'path' ? '계산 중…' : '조건을 고르고 "계산"을 누르세요. 1단계에서 그린 결함을 지나는 단면에 결함 윤곽과 빛의 길을 그립니다 (결함이 없으면 셀 중심 단면).')));
   return h('div', { style: 'display:flex;flex-direction:column;gap:12px' }, controls, result(app, v, R));

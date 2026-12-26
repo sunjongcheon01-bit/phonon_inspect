@@ -385,7 +385,7 @@ class Jobs:
                'dispersion': self._dispersion, 'resonance': self._resonance, 'explore': self._explore, 'path': self._path, 'classify': self._classify,
                'defectgeo': self._defectgeo, 'defect': self._defect, 'defectimg': self._defectimg}
         if kind not in fns:
-            raise ValueError(f"이 계산 서버는 '{kind}' 작업을 모릅니다 (이전 버전) — 서버 창을 닫고 AOS.bat를 다시 실행하세요")
+            raise ValueError(f"이 계산 서버는 '{kind}' 작업을 모릅니다 (이전 버전) — 서버 창을 닫고 OPTIC_SIMULATOR.bat를 다시 실행하세요")
         fn = fns[kind]
         threading.Thread(target=self._run, args=(job, fn, path, settings), daemon=True).start()
         return jid

@@ -599,6 +599,3 @@ export const modeBuffers = o => {
   if (o.mat) { out.push(o.mat.grid.re.buffer, o.mat.grid.im.buffer, ...(o.mat.nfield || []).map(a => a.buffer)); for (const k of LMATS) cm(o.mat[k]); }
   return [...new Set(out)];
 };
-
-// building blocks for tools that compose S-matrices themselves (tools/stairfree)
-export { star, iface, expq, incidentPols, uniformModes };

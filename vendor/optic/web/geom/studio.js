@@ -1,6 +1,6 @@
 // Process-step geometry engine, copied from Cell Stack Studio (cell-stack-studio.html @ 6d9b5a8, branch ver2: expressions,
 // defaults, templates, fields and the Manifold engine through updateBounds, plus CONDUCTORS; fmt as of 1cdcf9c;
-// profileCS margin as of 0b2530a).
+// profileCS margin as of 0b2530a; liners on side-etched walls as of dd23c53, whose area-edge fix is growth and wrapCS here).
 // Keep the step semantics identical so Studio projects build the same structure here. Local changes are marked
 // "OIS:" (optics-inspect-sim) and "AOS:" (array-optics-sim).
 // To update: regenerate from the new Studio file and re-apply the OIS: changes.
@@ -387,7 +387,9 @@ function makePatternCore(ctx, p, E, zTop, zb) {
     if (!(halfW > 0)) throw new Error('폭/반지름은 0보다 커야 합니다');
     const bow = E(p.bow), rb = E(p.rb);
     const prof = profileCS(halfW, zTop, depth, taper, bow, rb);
-    const ext = halfW + Math.max(0, bow) + 2;
+    // growth: how far later side etches and liners of this pattern reach out of it (build.js), so that a feature just
+    // outside the area still reaches in
+    const ext = halfW + Math.max(0, bow) + 2 + (ctx.growth || 0);
     let place, sepTest; const maxHalfOf = cs => cs.bounds().max[0];
     if (p.mask === 'lines') {
       const pitch = E(p.pitch), off = E(p.off);
@@ -430,7 +432,7 @@ function makePatternCore(ctx, p, E, zTop, zb) {
     const cr = Math.max(0, E(p.cr));
     let ext = 2;
     for (const r of rects) ext = Math.max(ext, ...r.map(Math.abs));
-    const pts = gridPts(ctx, E(p.pX), E(p.pY), E(p.offX), E(p.offY), E(p.shift), ext + 4);
+    const pts = gridPts(ctx, E(p.pX), E(p.pY), E(p.offX), E(p.offY), E(p.shift), ext + 4 + (ctx.growth || 0));
     const shapes = [];
     for (const [x, y] of pts) for (const [x0, y0, x1, y1] of rects) {
       const w = Math.abs(x1 - x0), hh = Math.abs(y1 - y0); if (w <= 0 || hh <= 0) continue;
@@ -467,7 +469,7 @@ function makePatternCore(ctx, p, E, zTop, zb) {
   if (p.mask === 'islands') {
     const L = Math.max(0, E(p.len)), w = E(p.w), ang = E(p.ang), tz = Math.tan(taper * Math.PI / 180);
     if (!(w > 0)) throw new Error('아일랜드 폭은 0보다 커야 합니다');
-    const pts = gridPts(ctx, E(p.pX), E(p.pY), E(p.offX), E(p.offY), E(p.shift), L / 2 + w + depth * Math.abs(tz) + 4);
+    const pts = gridPts(ctx, E(p.pX), E(p.pY), E(p.offX), E(p.offY), E(p.shift), L / 2 + w + depth * Math.abs(tz) + 4 + (ctx.growth || 0));
     if (!pts.length) throw new Error('영역 안에 아일랜드가 없습니다. 피치/오프셋을 확인하세요');
     const islands = (h0, z0, z1) => {
       const hb = Math.max(0.3, h0 + (zTop - z0) * tz), ht = Math.max(0.3, h0 + (zTop - z1) * tz);
@@ -558,7 +560,7 @@ const COAT_MAX_LEVELS = 3000;
 // allowed on sloped faces between levels (the surface there is off by at most ±BAND_TOL·t/2). BAND_MERGE:
 // band boundaries closer than this are merged (flat tops and bottoms grow outward by at most BAND_MERGE·t).
 // Fewer bands make the coat mesh lighter for every later step.
-const BAND_TOL = 0.5, BAND_MERGE = 0.5;
+const BAND_TOL = 0.5, BAND_MERGE = 0.5, TALL_LEVELS = 60;
 // Collects vertex heights in (lo, hi), plus extra heights on sloped faces so that a slice moves at most
 // `tol` sideways between neighbouring levels (each interval is represented by its middle slice).
 function zEvents(m, lo, hi, tol, levels) {
@@ -609,13 +611,17 @@ function wrapSolids(ctx, ms, t) {
   return out;
 }
 // opt.tolK / opt.merge: band coarseness as fractions of t (defaults BAND_TOL / BAND_MERGE); etches that
-// must remove an exact thickness pass merge 0.
+// must remove an exact thickness pass merge 0. opt.kernel: list of [sideways, up and down] reaches whose union
+// is the kernel (default [[t, t]]; [[t, 0]] = sideways only). opt.tall: kernel for stacks of very many
+// levels, where bands are also merged as in a coat (else a liner in a 3D NAND stack takes minutes).
 function dilateBands(ctx, tg, t, opt = {}) {
   let lo = Infinity, hi = -Infinity;
   for (const m of tg) { const b = m.boundingBox(); lo = Math.min(lo, b.min[2]); hi = Math.max(hi, b.max[2]); }
-  const base = [lo, hi], tol = Math.max((opt.tolK ?? BAND_TOL) * t, 0.2), merge = opt.merge ?? BAND_MERGE;
+  const base = [lo, hi], tol = Math.max((opt.tolK ?? BAND_TOL) * t, 0.2);
+  let merge = opt.merge ?? BAND_MERGE, kernel = opt.kernel ?? [[t, t]];
   for (const m of tg) zEvents(m, lo, hi, tol, base);
-  const TL = uniqSorted(base, 0.02);
+  let TL = uniqSorted(base, 0.02);
+  if (opt.tall && TL.length > TALL_LEVELS) { kernel = opt.tall; merge = BAND_MERGE; TL = mergeLevels(TL, Math.max(0.3, 0.05 * t)); }
   // Bands only start and end at the merged levels ML. Each band still takes in every target interval it
   // reaches, so merging never loses a thin layer; flat tops and bottoms only grow outward a little.
   const ML = merge > 0 ? mergeLevels(TL.slice(), Math.max(0.02, merge * t)) : TL;
@@ -624,23 +630,34 @@ function dilateBands(ctx, tg, t, opt = {}) {
   // Offset middle slice of each target interval (off by at most tol/2 from the real surface).
   // Slices carry a collinear point wherever a triangle edge crosses a flat wall; dropping those first
   // makes the round offset many times faster.
-  const off = [], simp = Math.min(0.05, 0.02 * t);
+  // same[k]: the first of the neighbouring intervals with the same slice, so that each slice is offset and joined once.
+  const off = kernel.map(() => []), simp = Math.min(0.05, 0.02 * t), same = [];
+  let was = null;
   for (let k = 0; k + 1 < TL.length; k++) {
-    const cs = wrapCS(ctx, sliceAt((TL[k] + TL[k + 1]) / 2), t);
-    off.push(cs && !cs.isEmpty() ? R(R(cs.simplify(simp)).offset(t, 'Round', 2, 32)) : null);
+    const cs = wrapCS(ctx, sliceAt((TL[k] + TL[k + 1]) / 2), t), flat = cs && !cs.isEmpty() ? R(cs.simplify(simp)) : null;
+    const now = flat ? JSON.stringify(flat.toPolygons()) : '';
+    same.push(k && now === was ? same[k - 1] : k); was = now;
+    if (same[k] !== k) { for (const o of off) o.push(o[k - 1]); continue; }
+    kernel.forEach(([r], q) => off[q].push(!flat ? null : r > 0 ? R(flat.offset(r, 'Round', 2, 32)) : flat));
   }
-  // The dilated cross-section only changes at target levels ± t.
-  const OL = uniqSorted(ML.flatMap(z => [z - t, z + t]));
+  // The dilated cross-section only changes at target levels ± a vertical reach.
+  const OL = uniqSorted(ML.flatMap(z => kernel.flatMap(([, h]) => [z - h, z + h])));
   const rect = R(CS.square([ctx.W, ctx.D]));
   const bands = [];
-  let k0 = 0;
+  // A slice reached by several parts of the kernel counts once, with the widest of them (it holds the others).
+  const n = TL.length - 1, k0 = kernel.map(() => 0), order = kernel.map((_, q) => q).sort((a, b) => kernel[b][0] - kernel[a][0]);
+  let key = null, cs = null;
   for (let j = 0; j + 1 < OL.length; j++) {
-    const a = OL[j], b = OL[j + 1];
-    while (k0 < off.length && TL[k0 + 1] <= a - t) k0++;
-    const list = [];
-    for (let k = k0; k < off.length && TL[k] < b + t; k++) if (off[k]) list.push(off[k]);
-    if (!list.length) continue;
-    pushBand(bands, a, b, R((list.length === 1 ? list[0] : R(CS.union(list))).intersect(rect)));
+    const a = OL[j], b = OL[j + 1], pick = new Map();
+    for (const q of order) {
+      const h = kernel[q][1];
+      while (k0[q] < n && TL[k0[q] + 1] <= a - h) k0[q]++;
+      for (let k = k0[q]; k < n && TL[k] < b + h; k++) if (off[q][k] && !pick.has(same[k])) pick.set(same[k], q);
+    }
+    if (!pick.size) continue;
+    const id = [...pick].map(([k, q]) => k + ':' + q).sort().join();
+    if (id !== key) { const list = [...pick].map(([k, q]) => off[q][k]); cs = R((list.length === 1 ? list[0] : R(CS.union(list))).intersect(rect)); key = id; }
+    pushBand(bands, a, b, cs);
   }
   return buildBands(bands);
 }
@@ -670,14 +687,14 @@ function directionalBands(ctx, front, t) {
   return buildBands(bands);
 }
 // Appends a band, extending the previous one instead when the cross-section is the same.
-function pushBand(bands, a, b, cs) {
+export function pushBand(bands, a, b, cs) {
   if (!cs || cs.isEmpty()) return;
   const prev = bands[bands.length - 1];
   if (prev && Math.abs(prev.b - a) < 1e-9 && prev.cs.numVert() === cs.numVert() && Math.abs(prev.cs.area() - cs.area()) < 1e-9
     && JSON.stringify(prev.cs.toPolygons()) === JSON.stringify(cs.toPolygons())) { prev.b = b; return; }
   bands.push({ a, b, cs });
 }
-function buildBands(bands) {
+export function buildBands(bands) {
   if (!bands.length) return null;
   try { return stackBands(bands); }
   catch (e) { console.warn('구간 메시 직접 생성 실패, 합집합으로 계산합니다', e); }
@@ -853,6 +870,64 @@ function stackBands(bands) {
   if (!(Math.abs(vol - expect) <= 1e-5 * expect + 1e-3)) throw new Error(`band mesh volume ${vol} != ${expect}`);
   return m;
 }
+// For side etches, and liners after one (linerOnWalls): the columns of a changed hole (ctx.edits), widened by more (how far
+// side etches take the hole out of its defect box), and the same t + 1 wider, for what reaches in from outside.
+function editColumns(ctx, e, t, more) {
+  const b = e.box, at = m => {
+    const cols = [];
+    for (const dx of [-ctx.W, 0, ctx.W]) for (const dy of [-ctx.D, 0, ctx.D]) {
+      const [x0, y0, x1, y1] = [b[0] + dx - m, b[1] + dy - m, b[3] + dx + m, b[4] + dy + m];
+      if (x1 > 0 && x0 < ctx.W && y1 > 0 && y0 < ctx.D) cols.push(box(x0, y0, -ZC, x1, y1, ZC));
+    }
+    return R(R(joinParts(cols, false)).intersect(ctx.clip));
+  };
+  return { region: at(more), near: at(more + t + 1) };
+}
+// tool: a pattern's opening widened by d, with its changed holes in place of the pattern's own: sideways from the hole as
+// the defect left it (its wall lay under the films of that time, e.c), and down from its floor unless floor is set. A hole changed
+// inside films it already had keeps the pattern's wall behind them, so there both count.
+function sideInHoles(ctx, pat, tool, d, floor) {
+  for (const e of ctx.edits || []) {
+    if (e.pat !== pat) continue;
+    const r = Math.max(0, d + e.c - e.wide), { region, near } = editColumns(ctx, e, r, d), parts = !tool ? [] : e.c > 0 ? [tool] : [R(tool.subtract(region))];
+    for (const m of R(e.hole.intersect(near)).decompose().map(R)) {
+      if (!(m.volume() > 1e-3)) continue;
+      const side = r > 0 ? dilateBands(ctx, [m], r, { ...EXACT, kernel: [[r, 0]] }) : m; if (side) parts.push(R(side.intersect(region)));
+      if (floor || !(r > 0)) continue;
+      const z0 = m.boundingBox().min[2], foot = R(m.intersect(box(-1, -1, z0 - 1, ctx.W + 1, ctx.D + 1, z0 + 0.5)));
+      const down = foot.isEmpty() ? null : dilateBands(ctx, [foot], r, { ...EXACT, kernel: ballKernel(r) });
+      if (down) parts.push(R(R(down.intersect(box(-1, -1, -ZC, ctx.W + 1, ctx.D + 1, z0))).intersect(region)));
+    }
+    const list = parts.filter(m => !m.isEmpty()); tool = list.length ? R(joinParts(list, false)) : null;
+  }
+  return tool;
+}
+// Holes of pattern pat that a defect changed afterwards (other CD, moved, not etched through; ctx.edits, noted by
+// defects.js runDefect): the columns they stand in (region) and the empty space of each hole in them as it is now, up
+// to zMax. Null when there are none, as always in the reference structure.
+function changedHoles(ctx, pat, zMax, t) {
+  const eds = (ctx.edits || []).filter(e => e.pat === pat); if (!eds.length) return null;
+  const cols = [], wide = [];
+  for (const { box: b } of eds) for (const dx of [-ctx.W, 0, ctx.W]) for (const dy of [-ctx.D, 0, ctx.D]) {
+    if (b[3] + dx < -t || b[0] + dx > ctx.W + t || b[4] + dy < -t || b[1] + dy > ctx.D + t) continue;
+    cols.push(box(b[0] + dx, b[1] + dy, -ZC, b[3] + dx, b[4] + dy, ZC)); wide.push(box(b[0] + dx - t - 1, b[1] + dy - t - 1, -ZC, b[3] + dx + t + 1, b[4] + dy + t + 1, ZC));
+  }
+  const region = R(R(joinParts(cols, false)).intersect(ctx.clip)), near = R(joinParts(wide, false).intersect(ctx.clip));
+  const empty = R(R(ctx.void.intersect(region)).intersect(box(-1, -1, ctx.bottom, ctx.W + 1, ctx.D + 1, zMax)));
+  return { region, near, holes: empty.isEmpty() ? [] : empty.decompose().map(R).filter(m => m.volume() > 1e-3) };
+}
+// The film of a liner in those holes, t thick on the walls (and on the floor unless mode is 'sw'); 'both' coats the
+// film of the liner before it on every side, as the pattern does.
+function linerInHoles(ctx, H, pat, t, mode) {
+  const out = [];
+  const grow = (list, clipTo) => { const tg = list.map(m => R(m.intersect(H.near))).filter(m => !m.isEmpty()); const g = tg.length ? dilateBands(ctx, tg, t, EXACT) : null; if (g) { const s = R(g.intersect(clipTo)); if (!s.isEmpty()) out.push(s); } };
+  if (mode === 'both') { for (const hole of H.holes) grow(ctx.solids.filter(s => s.mat === pat.film).map(s => s.m), hole); return out; }
+  for (const hole of H.holes) {
+    const z0 = hole.boundingBox().min[2], walls = box(-1, -1, mode === 'sw' ? z0 : z0 - 2 * t, ctx.W + 1, ctx.D + 1, pat.zTop + 2 * t);
+    grow(ctx.solids.map(s => R(s.m.intersect(walls))), hole);
+  }
+  return out;
+}
 // Band settings for etches that must remove an exact thickness: no band merging, finer sloped faces.
 const EXACT = { merge: 0, tolK: 0.25 };
 // The empty space around the selected materials (all when none), reach above and below them. The space
@@ -864,6 +939,24 @@ function exposedVoid(ctx, mats, reach) {
   for (const s of tg) { const b = s.m.boundingBox(); z0 = Math.min(z0, b.min[2]); z1 = Math.max(z1, b.max[2]); }
   const front = R(ctx.void.intersect(box(-1, -1, Math.max(ctx.bottom, z0 - reach - 1), ctx.W + 1, ctx.D + 1, z1 + reach + 1)));
   return front.isEmpty() ? null : front;
+}
+// Cylinders inscribed in a ball of radius t. Unlike one t × t cylinder their union does not thicken a film on
+// sloped walls, and it still wraps around edges.
+const ballKernel = (t, n = 4) => Array.from({ length: n + 1 }, (_, i) => { const f = i * Math.PI / 2 / n; return [i === n ? 0 : t * Math.cos(f), i === n ? t : t * Math.sin(f)]; });
+// Film of thickness t on the real walls of a pattern that a side etch has widened (pat.wide): its walls no
+// longer follow the mask shape and can differ from layer to layer, so the film is the empty space of the opening
+// within t of the solids. mode as in the liner step: 'in' walls and floor, 'sw' walls only (reach sideways only),
+// 'both' also the outside, up to t above the top.
+function linerOnWalls(ctx, pat, t, mode, zHi) {
+  const both = mode === 'both', zTop = both ? zHi - t : zHi, d = (pat.wide || 0) + (both ? t : 0);
+  let open = sideInHoles(ctx, pat, pat.tool(-d), d); if (!open) return null;
+  if (both && ctx.edits?.length) { const top = R(open.slice(zTop - 0.1)); if (!top.isEmpty()) open = R(open.add(R(R(top.extrude(t + 0.1)).translate([0, 0, zTop - 0.1])))); }   // e.hole ends at zTop
+  open = R(open.intersect(box(0, 0, ctx.bottom, ctx.W, ctx.D, zHi)));
+  if (open.isEmpty()) return null;
+  const lim = box(-1, -1, open.boundingBox().min[2] - t - 1, ctx.W + 1, ctx.D + 1, zHi);
+  const tg = ctx.solids.map(q => R(q.m.intersect(lim))).filter(m => !m.isEmpty()); if (!tg.length) return null;
+  const film = dilateBands(ctx, tg, t, { ...EXACT, kernel: mode === 'sw' ? [[t, 0]] : ballKernel(t), tall: [[t, mode === 'sw' ? 0 : t]] });
+  return film ? R(film.intersect(open)) : null;
 }
 // Removes the selected materials (all when none) inside tool, optionally replacing them with fillMat. With
 // a selection, a material that is not etched shields what lies behind it: of the selected material in the
@@ -964,10 +1057,23 @@ function runStep(ctx, p, matIds) {
       const t = E(p.t); if (!(t > 0)) throw new Error('두께는 0보다 커야 합니다');
       const mode = p.mode || (p.sw ? 'sw' : 'in');
       const both = mode === 'both';
-      const outer = pat.tool(both ? -t : pat.c); if (!outer) break;
-      const inn = pat.inner(pat.c, t, mode === 'sw');
-      let sh = inn ? R(outer.subtract(inn)) : outer;
-      sh = R(sh.intersect(box(-1, -1, -ZC, W + 1, D + 1, pat.zTop + (both ? t : 0))));
+      const zHi = Math.min(pat.zTop, ctx.top) + (both ? t : 0);   // the surface may be lower than at the etch (CMP)
+      let sh;
+      if (pat.wide) sh = linerOnWalls(ctx, pat, t, mode, zHi);
+      else {
+        const outer = pat.tool(both ? -t : pat.c); if (!outer) break;
+        const inn = pat.inner(pat.c, t, mode === 'sw');
+        sh = inn ? R(outer.subtract(inn)) : outer;
+        sh = R(sh.intersect(box(-1, -1, -ZC, W + 1, D + 1, zHi)));
+      }
+      const H = pat.wide ? null : changedHoles(ctx, pat, zHi, t);
+      if (H && (!both || pat.film)) {
+        const parts = [R(sh.subtract(H.region)), ...linerInHoles(ctx, H, pat, t, mode)].filter(m => !m.isEmpty());
+        if (!parts.length) break;
+        sh = R(joinParts(parts, false));
+      }
+      if (!sh) break;
+      pat.film = p.mat;
       addSolid(ctx, p.mat, R(sh.intersect(ctx.void)));
       voidMinus(ctx, sh);
       pat.c += t;
@@ -981,18 +1087,25 @@ function runStep(ctx, p, matIds) {
         const front = exposedVoid(ctx, p.mats, d); if (!front) break;
         const tool = dilateBands(ctx, [front], d, EXACT); if (!tool) break;
         etchExposed(ctx, tool, front, p.mats, p.fillMat, d);
+        if (ctx.last && !p.fillMat) ctx.last.wide = (ctx.last.wide || 0) + d;
         break;
       }
       const pat = ctx.last; if (!pat) throw new Error('앞쪽에 패턴 식각 단계가 있어야 합니다 (그 측벽에서 옆으로 깎습니다). 지금 표면에서 깎으려면 기준을 "노출된 표면"으로 바꾸세요');
       let tool = pat.tool(-d); if (!tool) break;
+      tool = sideInHoles(ctx, pat, tool, d, p.side);
       tool = R(tool.intersect(box(-1, -1, p.side ? pat.zb : -ZC, W + 1, D + 1, pat.zTop)));
       const filtered = p.mats && p.mats.length;
       // With a fill material the etched material is replaced in place; the empty space stays as it was.
       const solidPart = p.fillMat && !filtered ? R(R(tool.intersect(ctx.clip)).subtract(ctx.void)) : null;
       const removed = subtractFrom(ctx, tool, filtered ? p.mats : null);
       if (p.fillMat) addSolid(ctx, p.fillMat, filtered ? unionOf(removed) : solidPart);
-      else if (filtered) removed.forEach(r => voidPlus(ctx, r));
+      else if (filtered && ctx.solids.length > 20) {
+        // Adding the pieces one by one leaves slivers where they meet the opening, and every later film of a stack of many
+        // layers takes them over: take the empty space as what the materials leave instead.
+        ctx.void = R(box(0, 0, -ZC, W, D, ZC).subtract(joinParts([...ctx.solids.map(q => q.m), ...(ctx.sealed || [])], false)));
+      } else if (filtered) removed.forEach(r => voidPlus(ctx, r));
       else voidPlus(ctx, R(tool.intersect(ctx.clip)));
+      if (!p.fillMat) pat.wide = Math.max(pat.wide || 0, d);
       break;
     }
     case 'etchback': {
@@ -1083,9 +1196,11 @@ function runStep(ctx, p, matIds) {
       const f = m => R(R(m.rotate(alongY ? [0, 180, 0] : [180, 0, 0])).translate(alongY ? [W, 0, zs] : [0, D, zs]));
       ctx.solids = ctx.solids.map(s => ({ mat: s.mat, m: f(s.m) }));
       ctx.void = f(ctx.void);
+      if (ctx.sealed) ctx.sealed = ctx.sealed.map(f);   // closed cavities (defects.js openSealed)
       ctx.last = null;
       break;
     }
+    default: throw new Error(`알 수 없는 공정 종류입니다: ${p.type}`);
   }
 }
 const FIELDS_KEYS = Object.fromEntries(Object.entries(FIELDS).map(([t, fs]) => [t, Object.fromEntries(fs.map(f => [f.k, 1]))]));

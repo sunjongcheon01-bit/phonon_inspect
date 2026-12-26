@@ -167,7 +167,7 @@ export function exploreView(app, I) {
         : h('button', { class: 'pri', disabled: !lams.length || !optics.modes.length || !app.server?.caps?.includes('explore'), onclick: () => runExplore(app, I) },
           `탐색 시작 (${lams.length}파장 × ${optics.modes.length}조건)`),
       h('span', { class: 'small muted' }, `RCWA 풀이 파장당 ${per}회 × ${lams.length} = ${per * lams.length}회. 조건마다 초점을 훑어 가장 좋은 초점의 SNR로 순위를 매깁니다 (추가 풀이 없음).`),
-      !app.server?.caps?.includes('explore') ? h('span', { class: 'small', style: 'color:var(--bad-ink)' }, app.server?.lite ? LITE_MISSING : '계산 서버가 이전 버전입니다 — AOS.bat를 다시 실행하세요') : null),
+      !app.server?.caps?.includes('explore') ? h('span', { class: 'small', style: 'color:var(--bad-ink)' }, app.server?.lite ? LITE_MISSING : '계산 서버가 이전 버전입니다 — OPTIC_SIMULATOR.bat를 다시 실행하세요') : null),
     h('div', { class: 'small muted', style: 'margin-top:8px;line-height:1.6' },
       h('b', {}, '읽는 법 — '), '결함 신호 ≈ ① 도달 × ② 귀환 × 결함의 재료 대비, 노이즈는 ③ 배경(밝을수록 샷 노이즈·포화)과 웨이퍼 산포가 정합니다. ',
       h('b', {}, '① 도달'), ' = 조명이 결함 자리에 만드는 빛의 세기(입사광 = 1; 1보다 크면 빛이 모임, 작으면 막히거나 흡수됨). 결함 없는 구조의 빛으로, 3단계 스펙트럼의 "결함 위치 도달"과 같은 정의입니다. 주기 결함 RCWA일 때 괄호 안은 결함이 든 구조에서 결함 안의 빛(강한 결함일수록 ①과 크게 다를 수 있음). ',
