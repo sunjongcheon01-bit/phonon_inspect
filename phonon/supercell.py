@@ -61,10 +61,14 @@ def gauss(ny, nx, hy, hx, d, cy, cx):
     return np.exp(-2 * (y[:, None] ** 2 + x[None, :] ** 2) / w ** 2)
 
 
+def _or0(m, k):
+    return m[k] if m.get(k) is not None else np.zeros(m['Wpe'].shape, np.float32)
+
+
 def super_maps(mA, mB, N, g, spot, offset=(0.0, 0.0)):
     """Supercell optical maps from unit-cell maps mA (reference) and mB (centre cell, None = reference everywhere).
     g: unit grid (h, shape). spot: 1/e^2 diameter in nm (None or 0 = uniform). offset: spot centre relative to the
-    centre cell's centre (nm). Returns (pump, probe) dicts as fdtd.Sim expects (q, Wpe, Wif, qsum, ... and the display
+    centre cell's centre (nm). Returns (pump, probe) dicts as fdtd.Sim expects (q, Wpe, Wif, Wsx, Wsy, qsum, ... and the display
     sections / profiles)."""
     pA, sA = mA
     pB, sB = mB if mB is not None else (None, None)
@@ -77,12 +81,16 @@ def super_maps(mA, mB, N, g, spot, offset=(0.0, 0.0)):
     q = tile(pA['q'], N, None if pB is None else pB['q']) * Ip[None]
     Wpe = tile(sA['Wpe'], N, None if sB is None else sB['Wpe']) * (Iq / N ** 2)[None]
     Wif = tile(sA['Wif'], N, None if sB is None else sB['Wif']) * (Iq / N ** 2)[None]
+    # side-wall faces lie between two columns: the spot's weight there is the mean of the two
+    Ws = {k: None if sA.get(k) is None and (sB is None or sB.get(k) is None) else
+          tile(_or0(sA, k), N, None if sB is None else _or0(sB, k)) * (0.5 * (Iq + np.roll(Iq, -1, axis=ax)) / N ** 2)[None].astype(np.float32)
+          for k, ax in (('Wsx', 1), ('Wsy', 0))}
     dV, A = g.hx * g.hy * g.hz, NX * NY * g.hx * g.hy
     jm = NY // 2
     aW = np.abs(Wpe)
     pump = dict(mode='3d', nx=NX, ny=NY, nz=nz, q=q, qsum=float(q.sum() * dV / A), R=pA['R'], A=pA['A'],
                 qsec=q[:, jm, :].copy(), qprof=q.mean(axis=(1, 2)), qmax=float(q.max()),
-                Wpe=Wpe, Wif=Wif, ssec=aW[:, jm, :].copy(), sprof=aW.sum(axis=(1, 2)), smax=float(aW.max()),
+                Wpe=Wpe, Wif=Wif, **Ws, ssec=aW[:, jm, :].copy(), sprof=aW.sum(axis=(1, 2)), smax=float(aW.max()),
                 Ip=Ip, Iq=Iq, lam=sA.get('lam'), mats=sA.get('mats'), sshare=sA.get('sshare'), buried=pA.get('buried'))   # (detection share: unit cell)
     return pump, pump if sA is pA else dict(pump, R=sA['R'])
 
@@ -160,6 +168,12 @@ def _mirror_ok(a, ax, X0, rtol=1e-4):
     return bool(np.abs(r - m).max() <= rtol * scale)
 
 
+def _mirror_odd_faces(W, ax, X0, rtol=1e-4):
+    """W on the faces n|n+1 along ax odd about the face between X0 - 1 and X0 (face X0 + n <-> face X0 - 2 - n)."""
+    r = np.roll(W, -X0, axis=ax)
+    return bool(np.abs(r + np.roll(np.flip(r, axis=ax), -1, axis=ax)).max() <= rtol * (float(np.abs(W).max()) or 1.0))
+
+
 def mirror_axes(g, sgA, sgB, maps, N):
     """Which of x, y can be halved: (mx, my) and the start indices (X0, Y0) of the kept part. g: the unit grid."""
     c = N // 2
@@ -171,7 +185,13 @@ def mirror_axes(g, sgA, sgB, maps, N):
         if n % 2 or N * n < 4:
             return False
         arrs = [sgA.ids, sgB.ids, pump['q'], np.real(probe['Wpe']), np.imag(probe['Wpe']), np.real(probe['Wif']), np.imag(probe['Wif'])]
-        return all(_mirror_ok(np.asarray(x), ax, X0) for x in arrs)
+        if not all(_mirror_ok(np.asarray(x), ax, X0) for x in arrs):
+            return False
+        for k, a in (('Wsx', 2), ('Wsy', 1)):                 # on faces, and odd across the plane they move through
+            W = probe.get(k)
+            if W is not None and not (_mirror_ok(W, ax, X0) if a != ax else _mirror_odd_faces(W, ax, X0)):
+                return False
+        return True
     return (ok(2, X0, nx), ok(1, Y0, ny)), (X0, Y0), (NX, NY)
 
 
@@ -198,7 +218,7 @@ def crop_maps(maps, mx, my, X0, Y0, NX, NY):
     and summaries stay those of the full supercell)."""
     def one(m):
         d = dict(m)
-        for k in ('q', 'Wpe', 'Wif', 'Ip', 'Iq'):
+        for k in ('q', 'Wpe', 'Wif', 'Wsx', 'Wsy', 'Ip', 'Iq'):
             if isinstance(d.get(k), np.ndarray):
                 d[k] = crop(d[k], mx, my, X0, Y0, NX, NY)
         d['nx'], d['ny'] = (NX // 2 if mx else NX), (NY // 2 if my else NY)

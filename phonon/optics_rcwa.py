@@ -8,11 +8,13 @@ Pump:  absorbed power density q = k0 Im(eps) |E|^2 (mean over s, p), per nm rela
        sum(q dV) / (cell area) = absorbed fraction.
 Probe: first-order (Born / reciprocity) change of the specular amplitude for a permittivity change d_eps:
            dr_p = (i k0 / 2) (1 / A_cell) * integral( d_eps * E_p . E_p dV )          (exp(-i w t), z down)
-       dR/R = 2 Re(dr_p / r_p), averaged over s, p. Two sources of d_eps:
+       dR/R = 2 Re(dr_p / r_p), averaged over s, p. Three sources of d_eps:
          * strain (photo-elastic):   d_eps = (d eps / d eta_zz) * eta_zz         in every solid voxel
          * moving horizontal faces:  integral d_eps dV = (eps_above - eps_below) * u_z * dA   on every face between
            vertically adjacent voxels of different eps (top surface, film interfaces, hole bottoms).
-       Side walls (u_x, u_y) and the anisotropy of the photo-elastic tensor are not included.
+         * moving side walls:        the same for every face between laterally adjacent voxels of different eps, moved
+           by u_x or u_y (3D maps only: the averaged 1D run has no lateral motion).
+       The in-plane strain and the anisotropy of the photo-elastic tensor are not included.
 The prefactor is checked against exact RCWA re-solves in tests/test_optics_rcwa.py.
 Fields are synthesized on the voxel grid separably (x and y harmonics apart), which equals the optic engine's
 point evaluation but costs ~nx*ny*sqrt(N) instead of nx*ny*N per row.
@@ -140,11 +142,14 @@ def _grid_eval(sol, nx, ny, hx, hy):
     return ev
 
 
-def _fields(sol, ev, z):
-    """E (ny, nx, 3, npol) at depth z on the voxel grid, with the optic engine's normal-field correction."""
+def _fields(sol, ev, z, wall=False):
+    """E (ny, nx, 3, npol) at depth z on the voxel grid, with the optic engine's normal-field correction.
+    wall: also what is continuous across the side walls, C (ny, nx, 5, npol) = in-plane part of E along the wall (x, y),
+    E_z, and D normal to the wall (x, y); None in a laterally uniform layer."""
     a = sol.amplitudes(z)
     M = a['M']
     E = np.stack([ev(a['ex']), ev(a['ey']), ev(a['ez'])], axis=2)
+    C = None
     if M.mat is not None and M.mat.get('nfield') is not None:
         m = M.mat
         Dx = ev(m['exx'] @ a['ex'] + m['exy'] @ a['ey'])
@@ -154,9 +159,22 @@ def _fields(sol, ev, z):
         eg = M.grid.T[..., None]
         Ex_, Ey_ = E[:, :, 0], E[:, :, 1]
         Etx, Ety = Ex_ - (cxx * Ex_ + cxy * Ey_), Ey_ - (cxy * Ex_ + cyy * Ey_)
-        E[:, :, 0] = Etx + (cxx * Dx + cxy * Dy) / eg
-        E[:, :, 1] = Ety + (cxy * Dx + cyy * Dy) / eg
-    return E
+        Dnx, Dny = cxx * Dx + cxy * Dy, cxy * Dx + cyy * Dy
+        if wall:
+            C = np.stack([Etx, Ety, E[:, :, 2], Dnx, Dny], axis=2)
+        E[:, :, 0] = Etx + Dnx / eg
+        E[:, :, 1] = Ety + Dny / eg
+    return (E, C) if wall else E
+
+
+def _wall_weight(C, ek, ax, rp):
+    """Faces between voxel n and n + 1 (periodic) along ax (1 = x, 0 = y) moving towards n + 1 by u: the shifting-boundary
+    integral used for the horizontal faces below, with E along the wall and D normal to it, taken with the optic engine's smooth wall normal (a round
+    hole is not seen as a staircase) and as the mean of the two voxel centres. (ny, nx), 0 where eps does not change."""
+    eb = np.roll(ek, -1, axis=ax)
+    Cf = 0.5 * (C + np.roll(C, -1, axis=ax))
+    w = (ek - eb)[..., None] * np.sum(Cf[:, :, :3] ** 2, axis=2) - (1 / ek - 1 / eb)[..., None] * np.sum(Cf[:, :, 3:] ** 2, axis=2)
+    return (w / rp).mean(axis=-1)
 
 
 def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, verbose=True, extra_eps=None,
@@ -164,7 +182,8 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     """Pump absorption and probe sensitivity on the padded grid used by the FDTD (n_air void rows on top).
 
     mode '3d': per-voxel arrays q (absorbed density, 1/nm), Wpe (complex: d(R)/R per unit d eps/d eta * eta, per
-               nm^3) and Wif (per face k|k+1: d(R)/R per nm of u_z per nm^2), as the 3D FDTD needs.
+               nm^3), Wif (per face k|k+1: d(R)/R per nm of u_z per nm^2) and Wsx, Wsy (the same for the side-wall
+               faces i|i+1 and u_x, j|j+1 and u_y, real part only; None without side walls), as the 3D FDTD needs.
     mode '1d': only what the laterally averaged run needs, per row: qm (absorbed power per material), runs / runq (the
                same per uninterrupted depth run, structure.depth_runs), qmax, Spe
                (sum of Wpe), Sif (sum of Wif) - no 3D arrays, so large cells stay light.
@@ -205,6 +224,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
         Wpe = np.zeros((nz, ny, nx), np.complex64)
         Wif = np.zeros((nz, ny, nx), np.complex64)
         G = np.zeros((nz, ny, nx), np.complex128) if keep_G else None
+        Wsx = Wsy = None
     else:
         qm = np.zeros((nz, nm1))
         rs = RunSums(ids_pad)                                 # q summed over the columns of each depth run
@@ -219,7 +239,18 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
         if progress and k % 20 == 0:
             progress(k / nz)
         idk = ids_pad[k]
-        E = _fields(sol, ev, (k - n_air + 0.5) * hz)
+        wx = full and nx > 1 and bool(np.any(idk != np.roll(idk, -1, axis=1)))        # side walls in this row
+        wy = full and ny > 1 and bool(np.any(idk != np.roll(idk, -1, axis=0)))
+        E = _fields(sol, ev, (k - n_air + 0.5) * hz, wall=wx or wy)
+        if wx or wy:
+            E, Cw = E
+            if Cw is not None:
+                if wx:
+                    Wsx = np.zeros((nz, ny, nx), np.float32) if Wsx is None else Wsx
+                    Wsx[k] = np.real(pref * _wall_weight(Cw, epsv[idk], 1, rp))
+                if wy:
+                    Wsy = np.zeros((nz, ny, nx), np.float32) if Wsy is None else Wsy
+                    Wsy[k] = np.real(pref * _wall_weight(Cw, epsv[idk], 0, rp))
         e2 = np.sum(np.abs(E) ** 2, axis=2).mean(axis=-1)    # (ny, nx)
         ee = np.sum(E * E, axis=2)                            # (ny, nx, npol)
         qk = k0 * np.imag(epsv[idk]) * e2 / na
@@ -262,7 +293,7 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
               f'{mode}: R={Rm:.3f}, absorbed in stack+sub={Am:.3f}, sum q dV/A on grid={qsum:.3f}', flush=True)
     out.update(lam=float(lam), mats=list(mats), sshare=share / (share[1:].sum() or 1.0), R=Rm, A=Am, qsum=qsum, r=rp, qsec=qsec, ssec=ssec, qprof=qprof, sprof=sprof, qmax=qmax, smax=smax)
     if full:
-        out.update(q=q, Wpe=Wpe, Wif=Wif, G=G)
+        out.update(q=q, Wpe=Wpe, Wif=Wif, Wsx=Wsx, Wsy=Wsy, G=G)
     else:
         out.update(rs.result(), qm=qm, Spe=Spe, SpeM=SpeM, Sif=Sif)
     return out

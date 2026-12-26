@@ -622,6 +622,14 @@ function zoomRange(sers, skip) {
 // a chart with a small title above it and room between charts (the legend chips sat right under the previous
 // chart's x-axis label)
 const titled = (title, el) => [h('div', { class: 'small', style: 'margin-top:18px;margin-bottom:2px;font-weight:600' }, title), el];
+// how much of each 3D signal comes from the side walls moving sideways (rms of the acoustic part after `skip` ps)
+function wallNote(runs, skip) {
+  const rms = (R, y) => { let s = 0, n = 0; for (let i = 0; i < R.t.length; i++) if (R.t[i] >= (skip || 0)) { s += y[i] * y[i]; n++; } return Math.sqrt(s / (n || 1)); };
+  const w = runs.filter(([R]) => R.dRwallac).map(([R, n]) => `${n} ${(100 * rms(R, R.dRwallac) / (rms(R, R.dRac) || 1)).toFixed(0)}%`);
+  return w.length ? h('div', { class: 'small muted', style: 'margin-bottom:4px', title: '홀 · 트렌치의 옆벽이 좌우로 움직여 생기는 반사율 변화의 크기를 전체 음파 신호의 크기와 비교한 값입니다. 다른 원인과 서로 지워지기도 하므로 몫을 더해도 100%가 되지는 않습니다. 1D 계산에는 옆벽 움직임이 없습니다.' },
+    `옆벽 움직임 포함 — 전체 신호 크기 대비 ${w.join(' · ')} ⓘ`) : null;
+}
+
 function drView(app, r) {
   const u = app.ui, raw = !!u.drRaw;
   if (!r.r1) return h('div', { class: 'muted' }, 'FDTD 결과가 아직 없습니다');
@@ -739,7 +747,7 @@ function drView(app, r) {
         h('input', { type: 'checkbox', checked: !!M.echoLong, onchange: e => { M.echoLong = e.target.checked; renderCenter(app); } }), '장파장 음속 선도'),
       dlButton('CSV: 측정 신호', '시간별 ΔR/R (원 신호, 음파 성분)과 표면 움직임, 1D와 3D', () => {
         const cols = [];
-        for (const [R, n] of runs) cols.push([`${n} 시간 (ps)`, R.t], [`${n} ΔR/R 원 신호`, R.dR], [`${n} ΔR/R 음파 성분`, R.dRac], [`${n} 표면 움직임 (pm)`, R.us], [`${n} 표면 움직임 음파 성분 (pm)`, R.usac]);
+        for (const [R, n] of runs) cols.push([`${n} 시간 (ps)`, R.t], [`${n} ΔR/R 원 신호`, R.dR], [`${n} ΔR/R 음파 성분`, R.dRac], [`${n} 표면 움직임 (pm)`, R.us], [`${n} 표면 움직임 음파 성분 (pm)`, R.usac], ...(R.dRwallac ? [[`${n} ΔR/R 음파 성분 중 옆벽 움직임`, R.dRwallac]] : []));
         for (const x of dser) cols.push([`${x.name} 시간 (ps)`, x.xs], [`${x.name} (${raw ? '원 신호' : '음파 성분'})`, x.ys]);
         download(`${fileBase(app)}_측정신호.csv`, csvColumns(cols));
       }),
@@ -748,6 +756,7 @@ function drView(app, r) {
       })),
     dm.complex && mode !== 'off' ? h('div', { class: 'note', style: 'margin-bottom:6px' }, '이 구조는 같은 깊이에 음속이 다른 재료가 섞여 있어, 시간 ↔ 깊이 대응이 하나로 정해지지 않습니다. 깊이 눈금은 층별 평균 음속 기준의 대략값입니다.') : null,
     h('div', { class: 'small muted', style: 'margin-bottom:4px' }, raw ? '데워진 막이 천천히 식는 변화까지 포함한 계산 그대로' : '음파 성분만: 느린 열 변화(20 ps 이동 평균)를 뺀 신호 — 실측 데이터 처리와 같음'),
+    wallNote(runs, u.drSkip),
     cmpNote ? h('div', { class: 'note', style: 'margin-bottom:6px' }, cmpNote) : null,
     zoomBar,
     u.drZoom ? h('div', { class: 'small muted', style: 'margin-bottom:4px' }, `확대 중: 처음 ${u.drSkip} ps는 세로 범위에서 뺐습니다 (첫 표면 신호는 그래프 위아래로 잘림). 옅은 색 띠 = 주파수로 바꾼 구간.`) : null,

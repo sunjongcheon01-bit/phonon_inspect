@@ -119,6 +119,13 @@ if AVAILABLE:
                 vx[k] *= damp[k]
                 vy[k] *= damp[k]
 
+    @njit(fastmath=True, cache=True)
+    def wall_move(v, idx, u, dt):
+        """Displacement of the side-wall faces (flat indices idx into the lateral velocity v)."""
+        f = v.ravel()                                            # (a view: the fields are contiguous)
+        for n in range(idx.size):
+            u[n] += dt * f[idx[n]]
+
     @njit(parallel=True, fastmath=True, cache=True)
     def record(uz, dpe_re, dif_re, idz, rows):
         """sum(Re(Dpe) eta) + sum(Re(Dif) uz) and the lateral mean of eta per row (written to rows)."""

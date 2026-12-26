@@ -1,7 +1,7 @@
 // Server job helpers: submit, poll (tolerating dropped polls), partial results, cancel, the server's job list (to
 // re-attach to a job after a page reload, or to stop one nobody watches any more), and result decoding.
 export const f32 = b64 => { const s = atob(b64), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return new Float32Array(u.buffer); };
-export const decodeRun = r => r && { ...r, t: f32(r.t), dR: f32(r.dR), us: f32(r.us), dRac: f32(r.dRac), usac: f32(r.usac), eta: f32(r.eta), frames: null,
+export const decodeRun = r => r && { ...r, t: f32(r.t), dR: f32(r.dR), us: f32(r.us), dRac: f32(r.dRac), usac: f32(r.usac), ...(r.dRwallac ? { dRwallac: f32(r.dRwallac) } : {}), eta: f32(r.eta), frames: null,
   peParts: r.peParts?.map(x => (typeof x.dRac === 'string' ? { ...x, dRac: f32(x.dRac), dRacI: x.dRacI ? f32(x.dRacI) : null } : x)) };
 export const decodeOptics = o => o && (o.dTsec ? { ...o, dTsec: f32(o.dTsec), dTprof: f32(o.dTprof), sensSec: f32(o.sensSec), sensProf: f32(o.sensProf) } : o);
 

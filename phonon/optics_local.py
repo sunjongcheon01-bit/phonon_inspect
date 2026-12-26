@@ -12,6 +12,8 @@ collected (a µm pitch diffracts the probe by only a few degrees, inside a norma
 Full RCWA (optics_rcwa) instead detects the specular (0th) order only, which is not what is measured once the pitch
 exceeds ~ wavelength / NA - so for wide cells the two differ in the signal even where they agree on the absorption.
 
+The motion of side walls is not in this limit's detection (no Wsx / Wsy maps).
+
 Returns maps in the same form as optics_rcwa.optical_maps(mode='3d'), normalised to the whole cell:
 q per volume as is (a local density), Wpe / Wif scaled by (column area / cell area) * (R_col / R_cell) so that sums
 over the cell give the detected dR/R; R and A as cell averages.
@@ -81,7 +83,7 @@ def summarize(maps, ids_pad, nmats):
     nz = ids_pad.shape[0]
     qm = np.stack([np.bincount(ids_pad[k].ravel(), weights=maps['q'][k].ravel().astype(float), minlength=nmats + 1)
                    for k in range(nz)])
-    out = {k: v for k, v in maps.items() if k not in ('q', 'Wpe', 'Wif', 'G')}
+    out = {k: v for k, v in maps.items() if k not in ('q', 'Wpe', 'Wif', 'Wsx', 'Wsy', 'G')}
     W = maps['Wpe']
     SpeM = np.stack([np.bincount(ids_pad[k].ravel(), weights=W[k].real.ravel().astype(float), minlength=nmats + 1)
                      + 1j * np.bincount(ids_pad[k].ravel(), weights=W[k].imag.ravel().astype(float), minlength=nmats + 1) for k in range(nz)])

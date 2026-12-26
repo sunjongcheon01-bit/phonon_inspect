@@ -72,6 +72,8 @@ def pack_run(r, sim, dims, frame_every):
            'dRac': b64f(highpass(t, r['dR'])), 'usac': b64f(highpass(t, np.array(r['us']) * 1e12)),
            'kSurf': int(r['k_surf']), 'dz': float(r['dz'] * 1e9), 'dt': float(r['dt'] * 1e12), 'steps': int(r['steps']),
            'wall': float(r['wall'])}
+    if r.get('dRwall') is not None:                           # the side walls' part of the 3D signal
+        out['dRwallac'] = b64f(highpass(t, r['dRwall']))
     pp = _pe_parts(r, sim) if dims == '1d' else None
     if pp:
         out['peParts'] = pp
@@ -525,9 +527,10 @@ def worker_super(req, q):
                             on_rec=(lambda t, ss: (crs[0].add(t, viewA), crs[1].add(t, viewB))) if crs else None)
         _rec_fdtd(rs[0], sims)
         if mult > 1:                                                 # the kept part carries 1 / mult of the signal
-            rs[1]['dR'] = rs[1]['dR'] * mult
-            if not unitRef:
-                rs[0]['dR'] = rs[0]['dR'] * mult
+            for r in rs[1:] if unitRef else rs:
+                for k in ('dR', 'dRwall'):
+                    if r.get(k) is not None:
+                        r[k] = r[k] * mult
         out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
         out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
         if stores:

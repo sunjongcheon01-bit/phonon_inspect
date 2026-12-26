@@ -7,9 +7,10 @@ Velocity-stress staggered grid (Virieux), 2nd order, isotropic, in SI units (len
 Generation: instantaneous photo-thermal stress sigma_ii = -gamma * dT (dT from the absorbed pump energy per incident
 fluence, RCWA or local thin-film optics), plus electronic (deformation-potential) stress in Si-type layers and hot-
 electron spreading in metals when ELECTRONIC is on. 'simple' optics (Beer-Lambert per column) is kept for tests.
-Detection (optics='rcwa'): dR/R = Re[ sum Dpe * eta_zz + sum Dif * u_z ], Dpe from the probe field and the
-photo-elastic coefficient per wavelength (materials.pe), Dif from moving interfaces. Only eta_zz enters (in-plane
-strain and sidewall motion are not detected yet). gamma, the deformation potentials and dn/deta are approximate,
+Detection (optics='rcwa'): dR/R = Re[ sum Dpe * eta_zz + sum Dif * u_z ] + side walls, Dpe from the probe field and the
+photo-elastic coefficient per wavelength (materials.pe), Dif from moving horizontal interfaces; the side
+walls add sum Ds * u_x (u_y) over the vertical faces in 3D runs (SIDEWALL; not in the averaged 1D run nor with local
+thin-film optics). Of the strain only eta_zz enters (no in-plane strain). gamma, the deformation potentials and dn/deta are approximate,
 so absolute dR/R carries their uncertainty; shapes and timing are reliable.
 Stability: the viscous (Kelvin-Voigt) update is explicit; large attenuation with small dz can diverge - the run stops
 with FloatingPointError when the signal is no longer finite.
@@ -28,6 +29,8 @@ NM = 1e-9
 # Electronic (deformation-potential) generation in Si-type semiconductors (materials.ELEC): set per job from
 # settings['elec'] (jobs.worker; each job is its own process). Off keeps the purely thermal source.
 ELECTRONIC = False
+# Motion of the side walls (u_x, u_y) in the 3D signal. Off only to compare with results before 2026-12-26.
+SIDEWALL = True
 SPONGE_RATE = 5e11       # 1/s, absorbing-layer damping rate at its deepest cell (see _setup)
 CARRIER_T = 10e-12        # carrier diffusion during the generation: depth smoothing over sqrt(D * CARRIER_T)
 
@@ -126,7 +129,7 @@ def _scale_buried(grid, maps, wl, role):
         maps['qmax'] *= k; maps['qsum'] *= k; maps['A'] *= k
     if role in ('probe', 'both'):
         k = f['det']
-        for key in ('Wpe', 'Wif', 'Spe', 'SpeM', 'Sif', 'ssec', 'sprof'):
+        for key in ('Wpe', 'Wif', 'Spe', 'SpeM', 'Sif', 'Wsx', 'Wsy', 'ssec', 'sprof'):
             if maps.get(key) is not None:
                 maps[key] = maps[key] * k
         maps['smax'] *= k
@@ -209,6 +212,7 @@ class Sim:
         (pump, probe) maps from optics_rcwa.optical_maps to share between the 3D and 1D runs.
         atten: scale of the material attenuation (Kelvin-Voigt, alpha ∝ f^2); 0 = lossless."""
         self.grid, self.wl = grid, wl
+        self.walls = []                                         # moving side walls: (velocity field, face indices, weights, u)
         probe_wl = probe_wl or wl
         hz = grid.hz
         self.nsp = int(round(sponge / hz))
@@ -291,6 +295,11 @@ class Sim:
                                           for k in range(ids.shape[0])])
                 Dpe, Dif = Dpe.sum(axis=(1, 2), keepdims=True), Dif.sum(axis=(1, 2), keepdims=True)
             self.Dpe, self.Dif = Dpe.astype(np.complex64), Dif.astype(np.complex64)
+            if SIDEWALL and not effective_1d:
+                for f, ax, W, a in (('vx', 2, probe.get('Wsx'), grid.hy * hz), ('vy', 1, probe.get('Wsy'), grid.hx * hz)):
+                    idx = np.flatnonzero(W) if W is not None else ()
+                    if len(idx):                                     # dR/R per metre of wall motion
+                        self.walls.append((f, ax, idx, W.ravel()[idx].astype(np.float64) * a * 1e9, np.zeros(len(idx))))
         elif optics != 'simple':
             raise ValueError(optics)
         # temperature rise ~ q / (rho c); rho c ~ 1.6-2.5 MJ/m^3K for all these solids, so take dT ∝ q, peak 1 K
@@ -425,6 +434,7 @@ class Sim:
         # E^2(z) with the laterally averaged index, z at cell centres measured from the top of the grid
         self.E2 = np.exp(2j * k0 * (np.cumsum(self.n_avg) - self.n_avg / 2) * self.dz)
         self.t = 0.0
+        self.wall_rec = []                                       # the side walls' part of dR/R at every record
         # compiled 3D kernels (phonon/kernels.py) when numba is there; laterally averaged runs stay on numpy (cheap)
         self._nb = KN.AVAILABLE and (self.nx > 1 or self.ny > 1) and os.environ.get('PHONON_NUMBA', '1') != '0'
         if self._nb:
@@ -464,6 +474,25 @@ class Sim:
         o[1:] -= f[:-1]
         return o
 
+    def _move_walls(self):
+        for f, _, idx, _, u in self.walls:
+            if KN.AVAILABLE:
+                KN.wall_move(getattr(self, f), idx, u, self.dt)
+            else:
+                u += self.dt * getattr(self, f).ravel()[idx]
+
+    def wall_signal(self):
+        """The side walls' part of dR/R now."""
+        return float(sum(w @ u for _, _, _, w, u in self.walls))
+
+    def _wall_columns(self):
+        """The same per surface position (ny, nx): each face's part goes half to the column on either side."""
+        out = np.zeros((self.ny, self.nx))
+        for _, ax, idx, w, u in self.walls:
+            c = np.bincount(idx % out.size, weights=0.5 * w * u, minlength=out.size).reshape(out.shape)
+            out += c + np.roll(c, 1, axis=ax - 1)
+        return out
+
     def _step_nb(self):
         dt, ix, iy, iz = self.dt, 1.0 / self.dx, 1.0 / self.dy, 1.0 / self.dz
         mx, my = getattr(self, 'mirror', (False, False))
@@ -478,6 +507,7 @@ class Sim:
         KN.stress(self.vx, self.vy, self.vz, self.sxx, self.syy, self.szz, self.sxy, self.sxz, self.syz, self.lam,
                   self.l2m, self.mxy, self.mxz, self.myz, self.damp1, dt, ix, iy, iz, self.visc, *extra, mx, my)
         KN.damp_lateral(self.vx, self.vy, self.damp1, self.nz - self.nsp)
+        self._move_walls()
         self.t += dt
 
     def step(self):
@@ -523,6 +553,7 @@ class Sim:
             for k, rt in rates.items():
                 getattr(self, k).__iadd__(dt * rt)
             self.szz *= self.damp
+        self._move_walls()
         self.t += dt
 
     def split_strain(self):
@@ -555,29 +586,32 @@ class Sim:
         return eta, (sig - Z * vc) * inv, (sig + Z * vc) * inv
 
     def column_signal(self):
-        """Each surface position's share of dR/R (sum over depth of Re(Dpe) eta + Re(Dif) uz), (ny, nx); None without
+        """Each surface position's share of dR/R (sum over depth of Re(Dpe) eta + Re(Dif) uz, side walls), (ny, nx); None without
         3D RCWA sensitivity maps. Summed over the surface it is the measured dR/R under uniform illumination."""
         if not (getattr(self, '_nb', False) and getattr(self, '_rec_nb', False)):
             if self.optics != 'rcwa' or getattr(self, 'Dpe', None) is None or self.Dpe.shape != self.uz.shape:
                 return None
-            return np.real(self.Dpe * self.strain() + self.Dif * self.uz * 1e9).sum(axis=0).astype(np.float32)
+            return (np.real(self.Dpe * self.strain() + self.Dif * self.uz * 1e9).sum(axis=0) + self._wall_columns()).astype(np.float32)
         out = np.empty(self.uz.shape[1:], np.float64)
         KN.colsum(self.uz, self.dpe_re, self.dif_re, 1.0 / self.dz, out)
-        return out.astype(np.float32)
+        return (out + self._wall_columns()).astype(np.float32)
 
     def strain(self):
         return self._dzm(self.uz) / self.dz                         # eta_zz at cell centres
 
     def _record(self, T, dR, us, etaz):
+        dw = self.wall_signal()
+        if self.walls:
+            self.wall_rec.append(dw)
         if self._nb and self._rec_nb:
-            dR.append(float(KN.record(self.uz, self.dpe_re, self.dif_re, 1.0 / self.dz, self._rows)))
+            dR.append(float(KN.record(self.uz, self.dpe_re, self.dif_re, 1.0 / self.dz, self._rows)) + dw)
             us.append(float(self.uz[self.k_surf].mean()))
             etaz.append(self._rows.astype(np.float32))
             T.append(self.t * 1e12)
             return
         eta = self.strain()
         if self.optics == 'rcwa':
-            dR.append(float(np.real(np.sum(self.Dpe * eta) + np.sum(self.Dif * self.uz) * 1e9)))
+            dR.append(float(np.real(np.sum(self.Dpe * eta) + np.sum(self.Dif * self.uz) * 1e9)) + dw)
         else:
             prof = (self.pe * eta).mean(axis=(1, 2))           # <dEps>(z)
             dR.append(float(np.real(1j * self.k0 * np.sum(prof * self.E2) * self.dz)))
@@ -611,7 +645,7 @@ class Sim:
                 el = time.time() - t0
                 print(f'  step {n}/{nsteps}  t={self.t * 1e12:.1f} ps  ({el:.0f} s, eta {el / n * (nsteps - n):.0f} s)',
                       flush=True)
-        return dict(t=np.array(T), dR=np.array(dR), us=np.array(us), eta=np.array(etaz), snaps=snaps,
+        return dict(t=np.array(T), dR=np.array(dR), dRwall=np.array(self.wall_rec) if self.walls else None, us=np.array(us), eta=np.array(etaz), snaps=snaps,
                     dt=self.dt, dz=self.dz, k_surf=ks, nz=self.nz, steps=nsteps, wall=time.time() - t0)
 
 
@@ -650,5 +684,5 @@ def run_lockstep(sims, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), on_snap=None, cb=
                 s.step()
         if cb and n % 50 == 0:
             cb(n / nsteps)
-    return [dict(t=np.array(T), dR=np.array(dR), us=np.array(us), eta=np.array(e), snaps=[], dt=dt, dz=s.dz,
+    return [dict(t=np.array(T), dR=np.array(dR), dRwall=np.array(s.wall_rec) if s.walls else None, us=np.array(us), eta=np.array(e), snaps=[], dt=dt, dz=s.dz,
                  k_surf=s.k_surf, nz=s.nz, steps=nsteps, wall=time.time() - t0) for s, (T, dR, us, e) in zip(sims, recs)]

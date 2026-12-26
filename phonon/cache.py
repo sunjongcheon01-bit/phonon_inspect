@@ -19,7 +19,7 @@ import time
 
 import numpy as np
 
-CACHE_VERSION = 6      # 2: pe per wavelength; 3: SpeM; 4: XI 2.2, carbon DB; 5: no RCWA solution object (was up to 0.5 GB); 6: depth runs
+CACHE_VERSION = 7      # 2: pe per wavelength; 3: SpeM; 4: XI 2.2, carbon DB; 5: no RCWA solution object (was up to 0.5 GB); 6: depth runs; 7: side walls
 MAX_BYTES = 1.5e9
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOTE = None          # callable(msg): a job shows "optics reused" in its progress line (set by jobs.worker)
