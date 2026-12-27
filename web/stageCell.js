@@ -21,7 +21,8 @@ export function acKey(app, id) {
   for (const [k, words] of Object.entries(NAME_HINTS)) if (T[k] && words.some(w => name.includes(w))) return k;
   return null;
 }
-const NAME_HINTS = { c: ['탄소', 'carbon', 'acl', 'a-c', 'apf'] };
+// tisin before tisi2: its name contains 'tisi'
+const NAME_HINTS = { c: ['탄소', 'carbon', 'acl', 'a-c', 'apf'], tisin: ['tisin', 'tsn'], cosi2: ['cosi₂', 'cosi2', '코발트 실리사이드', 'cobalt silicide'], tisi2: ['tisi₂', 'tisi2', '티타늄 실리사이드', 'titanium silicide'] };
 export function matProps(app, id) {
   const k = acKey(app, id); if (!k) return null;
   return { ...app.server.materials[k], ...(app.P.phonon.matEdit[id] || {}), key: k };

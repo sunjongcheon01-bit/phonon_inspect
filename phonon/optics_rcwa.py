@@ -38,7 +38,8 @@ from aos import rcwa as _rcwa, materials as _omat, lattice as _lat  # noqa: E402
 OPT_MAP = {'si': 'si', 'ox': 'sio2', 'sin': 'sin', 'gox': 'sio2', 'tin': 'tin', 'w': 'w', 'poly': 'psi', 'mold': 'sio2',
            'hk': 'hfo2', 'be': 'tin', 'te': 'tin', 'sige': 'sige', 'sacn': 'sin', 'ctn': 'sin', 'cu': 'cu',
            'sio2': 'sio2', 'polysi': 'psi', 'zro2': 'zro2', 'hfo2': 'hfo2', 'asi': 'asi', 'a-si': 'asi', 'asih': 'asi',
-           'c': 'c', 'carbon': 'c', 'acl': 'c'}
+           'c': 'c', 'carbon': 'c', 'acl': 'c',
+           'tisin': 'tisin', 'tsn': 'tisin', 'cosi2': 'cosi2', 'cosi': 'cosi2', 'tisi2': 'tisi2', 'tisi': 'tisi2'}
 
 
 def eps_of(mat, lam):

@@ -406,6 +406,7 @@ function reachOf(p, E) {
 // Applies one defect item to ctx. Returns the axis-aligned box that contains the change (for the defect-region search;
 // it may stick out of the area for a defect across a side: the rasters repeat the area).
 export function runDefect(ctx, item, matIds) {
+  if (ctx.last) ctx.last.walls = null;   // the defect changes the walls: the next film is measured from them as they are then
   const bx = placeDefect(ctx, item, matIds), pat = ctx.last;
   // a hole changed after its pattern etch: later liners and side etches of that pattern follow the hole as it is now
   // (studio.js changedHoles, sideInHoles, linerOnWalls), not the pattern. hole: the empty space right after the change, which side

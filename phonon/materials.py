@@ -124,6 +124,24 @@ _add('hk',   5680, 7000, 3800, 1.0e6,  2.20 + 0j,     2.15 + 0j,      0.30 + 0j,
 # cv = 1.9 g/cm^3 x 0.75 J/gK. alpha100, dn/deta, dndT: guesses like the others.
 _add('c',    1900, 8700, 5030, 0.7e6,  1.95 + 0.45j,  2.10 + 0.15j,   0.50 + 0.20j, ('carbon', 'acl', 'ac', 'a-c', 'amc', 'apf'),
      a100=5e5, cv=1.43e6, kth=1.0, dndT=1e-4 + 5e-5j)
+# TiSiN, CoSi2, TiSi2, added 2026-12-27 (Studio ids tsn, cosi, tisi; optical DB ids tisin, cosi2, tisi2). n + ik here is the
+# optical DB's at 400 / 800 nm. alpha100, dn/deta, dndT: guesses like the other metals.
+# tisi2: C54 phase. rho 4094, B 149 and G 117 GPa from single-crystal constants measured by Nakamura (in Ravindran et al., J. Appl.
+#   Phys. 84, 4891 (1998), Tables II, III, VI) -> vL 8630, vT 5345 m/s. A bulk polycrystal (B 126, G 103 GPa, same paper) gives
+#   8040 and 5020; picosecond ultrasonics on films: 8300 +- 200 for C49 and about 5 % less for C54 (Lin et al., MRS Proc. 260, 221
+#   (1992)), i.e. about 7900. The polycrystal values are used: closest to the films. beta 11.5e-6 /K at 300 K (slope of the fit in
+#   NASA/TM-2014-216678, Table III). kth 38 (electrons only, from the measured resistivity) and cv 2.52e6 (calculated): Ye et al.,
+#   PRB 95, 085430 (2017), Table I.
+# cosi2: rho 4950 (unit cell a = 5.365 A). Films on Si: c11 277, c12 222, c44 100 GPa, beta 9.5e-6 /K (Bai, Nicolet, Vreeland,
+#   J. Appl. Phys. 69, 6451 (1991)) -> average (Hill) B 240, G 60 GPa -> vL 8040, vT 3480 m/s. They note that theory gives B = 190,
+#   which would mean vL 7390: the speed may be up to 8 % too high. kth 44, cv 2.74e6: Ye et al. as above.
+# tisin: APPROXIMATE, no measured set found; changes with the Si content. Same mix as the optical DB: 75 % TiN (5.40 g/cm3) + 25 %
+#   Si3N4 (3.0) by volume, Si/(Ti+Si) 20 % -> rho 4800. Modulus 320 GPa: middle of the 290-350 GPa stated for ALD films with
+#   2.7-9 at.% Si (US 12444648), Poisson 0.21 -> vL 8660, vT 5250 m/s. gamma, cv: volume mix of tin and sin. kth 4: between 12 (TiN)
+#   and 1.7 (much Si) W/mK measured on coatings (Thin Solid Films 2013, S0040609013006445).
+_add('tisin', 4800, 8660, 5250, 6.1e6, 1.912 + 0.775j, 1.741 + 2.576j, 1.0 + 1.0j, ('tsn',), a100=3e5, cv=2.9e6, kth=4, dndT=1e-4 + 1e-4j)
+_add('cosi2', 4950, 8040, 3480, 6.8e6, 2.507 + 2.280j, 2.338 + 1.754j, 1.0 + 1.0j, ('cosi',), a100=3e5, cv=2.74e6, kth=44, dndT=1e-4 + 1e-4j)
+_add('tisi2', 4094, 8040, 5020, 4.3e6, 2.054 + 2.302j, 2.914 + 2.969j, 1.0 + 1.0j, ('tisi',), a100=3e5, cv=2.52e6, kth=38, dndT=1e-4 + 1e-4j)
 
 
 # Electronic (deformation-potential) generation in the semiconductors: the absorbed photons make electron-hole pairs
@@ -143,9 +161,10 @@ ELEC = {'si': (1.12, 1.4, 18.0), 'poly': (1.12, 1.4, 1.0), 'asi': (1.7, 1.4, 0.0
 # Hot electrons in metals: the absorbed energy first goes to the electrons, which carry it deeper than the optical
 # absorption depth before handing it to the lattice (electron-phonon coupling, ~0.5-few ps). Taken as a depth
 # smoothing of the thermal source within the metal over an effective deposition depth (nm, rough literature-based:
-# noble / weakly coupled metals spread far, strongly coupled ones little): Cu ~70 (Au-like), Al ~40, W ~15, TiN ~10.
+# noble / weakly coupled metals spread far, strongly coupled ones little): Cu ~70 (Au-like), Al ~40, W ~15, TiN ~10;
+# CoSi2, TiSi2 (taken like W) and TiSiN (half of TiN) are guesses.
 # The short-lived electron pressure (electronic Grueneisen) is left out (small next to the lattice stress).
-HOT_NM = {'cu': 70.0, 'al': 40.0, 'w': 15.0, 'tin': 10.0}
+HOT_NM = {'cu': 70.0, 'al': 40.0, 'w': 15.0, 'tin': 10.0, 'cosi2': 15.0, 'tisi2': 15.0, 'tisin': 5.0}
 
 
 def hot(m):

@@ -7,7 +7,7 @@ export const LAM_MIN = NK.lam0, LAM_MAX = NK.lam0 + NK.dlam * (NK.count - 1);
 // Studio material id -> optical material id (Studio names decide between high-k oxides).
 const DEFAULT_MAP = {
   si: 'si', ox: 'sio2', sin: 'sin', gox: 'sio2', tin: 'tin', w: 'w', poly: 'psi', mold: 'sio2', hk: 'hfo2',
-  be: 'tin', te: 'tin', sige: 'sige', epi: 'sige', co: 'co', sacn: 'sin', ctn: 'sin', ild: 'sio2', cu: 'cu', ni: 'ni', asi: 'asi', c: 'c',
+  be: 'tin', te: 'tin', sige: 'sige', epi: 'sige', co: 'co', sacn: 'sin', ctn: 'sin', ild: 'sio2', cu: 'cu', ni: 'ni', asi: 'asi', c: 'c', tsn: 'tisin', cosi: 'cosi2', tisi: 'tisi2',
 };
 
 // Suggests an optical material for a Studio material; null when unknown (the user picks one).
@@ -17,6 +17,9 @@ function suggestByName(m) {
   if (/hfo/.test(name)) return 'hfo2';
   if (/al₂o₃|al2o3/.test(name)) return 'al2o3';
   if (/블로킹 ?산화|blocking ?ox/.test(name)) return 'sio2';    // 3D NAND: the CHH template's layer has the high-k id hk
+  if (/tisin|\btsn\b/.test(name)) return 'tisin';
+  if (/cosi(?!n)|코발트 ?실리사이드|cobalt (di)?silicide/.test(name)) return 'cosi2';
+  if (/tisi(?!n)|티타늄 ?실리사이드|titanium (di)?silicide/.test(name)) return 'tisi2';
   if (/\bcu\b|구리/.test(name)) return 'cu';
   if (/\bni\b|니켈/.test(name)) return 'ni';
   return null;
@@ -26,7 +29,7 @@ export const suggestOptical = m => suggestByName(m) ?? suggestById(m);
 
 // What a material's name says it is. Only for checking a link made by the material id, never for making one.
 // carbon first, and a-Si skips '비정질 탄소' / 'amorphous carbon' (the carbon name also contains the a-Si word '비정질')
-const NAME_HINTS = [['c', /탄소|carbon|\bacl\b|\ba-c\b/], ['asi', /a-?si\b|비정질(?! ?탄소)|amorphous(?! ?carbon)/], ['psi', /poly|폴리|다결정/], ['sige', /sige|게르마늄 ?실리콘|실리콘 ?게르마늄|에피|\bepi\b/],
+const NAME_HINTS = [['tisin', /tisin|\btsn\b/], ['cosi2', /cosi(?!n)|코발트 ?실리사이드|cobalt (di)?silicide/], ['tisi2', /tisi(?!n)|티타늄 ?실리사이드|titanium (di)?silicide/], ['c', /탄소|carbon|\bacl\b|\ba-c\b/], ['asi', /a-?si\b|비정질(?! ?탄소)|amorphous(?! ?carbon)/], ['psi', /poly|폴리|다결정/], ['sige', /sige|게르마늄 ?실리콘|실리콘 ?게르마늄|에피|\bepi\b/],
   ['tin', /\btin\b|질화 ?티타늄/], ['hfo2', /hfo|high-?k|하이-?k/], ['zro2', /zro/], ['al2o3', /al₂o₃|al2o3|알루미나/],
   ['sio2', /sio|산화|oxide|\bteos\b|\bild\b/], ['sin', /si₃n₄|si3n4|\bsin\b|질화|nitride/], ['w', /\bw\b|텅스텐|tungsten/],
   ['cu', /\bcu\b|구리|copper/], ['ni', /\bni\b|니켈|nickel/], ['co', /\bco\b|코발트|cobalt/], ['ti', /\bti\b|티타늄|titanium/],

@@ -32,7 +32,7 @@ function settle(ctx, reg) {
   reg.length = 0; reg.push(...new Set(kept));
 }
 
-const snapOf = ctx => ({ solids: ctx.solids.slice(), top: ctx.top, bottom: ctx.bottom, void: ctx.void, sealed: ctx.sealed?.slice(), last: ctx.last, lastC: ctx.last?.c, lastWide: ctx.last?.wide, lastFilm: ctx.last?.film });
+const snapOf = ctx => ({ solids: ctx.solids.slice(), top: ctx.top, bottom: ctx.bottom, void: ctx.void, sealed: ctx.sealed?.slice(), last: ctx.last, lastC: ctx.last?.c, lastWide: ctx.last?.wide, lastFilm: ctx.last?.film, lastWalls: ctx.last?.walls });
 
 // Returns { W, D, vEnv, regs, ref: [state per step], def: { states, defStates, boxes } | null, errors }.
 // `cancelled()` is polled between steps; a cancelled build is freed and returns null.
@@ -67,8 +67,8 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
       if (s.on !== false) {
         try { runStep(c, { ...DEFAULTS[s.type], ...s }, matIds); openSealed(c, s.type === 'place'); }
         catch (e) { out.errors[s.id] = e.message || String(e); }
-        updateBounds(c);
         settle(c, reg);
+        updateBounds(c);   // after settle: before it a solid can still reach out to pieces without volume
       }
       progress?.(++done / total);
       await yieldPaint();
@@ -78,7 +78,7 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
     if (items.length) {
       const k = Math.min(...at.keys());
       const st = out.ref[k];
-      if (st.last) { st.last.c = st.lastC; st.last.wide = st.lastWide; st.last.film = st.lastFilm; }
+      if (st.last) { st.last.c = st.lastC; st.last.wide = st.lastWide; st.last.film = st.lastFilm; st.last.walls = st.lastWalls; }
       // prev: the state just before the step a defect follows (the local step-skip defect brings it back)
       const dc = { W, D, vEnv, periodic: ctx.periodic, clip: ctx.clip, solids: st.solids.slice(), top: st.top, bottom: st.bottom, void: st.void, last: st.last, U: null, defectActive: true, sealed: [], growth: ctx.growth, prev: k > 0 ? out.ref[k - 1] : null };
       const def = { states: [], defStates: {}, boxes: [], boxOf: {} };   // boxOf: defect id -> its box
@@ -90,8 +90,8 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
           dc.note = null;
           try { const bx = runDefect(dc, d, matIds).slice(); def.boxes.push(bx); def.boxOf[d.id] = bx; if (dc.note) out.notes[d.id] = dc.note; }
           catch (e) { out.errors[d.id] = e.message || String(e); }
-          updateBounds(dc); dc.top = out.ref[i].top; dc.bottom = out.ref[i].bottom;
           settle(dc, reg);
+          updateBounds(dc); dc.top = out.ref[i].top; dc.bottom = out.ref[i].bottom;
           def.defStates[d.id] = withBoxes(snapOf(dc));
         }
       };

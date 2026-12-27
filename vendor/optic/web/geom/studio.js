@@ -1,6 +1,6 @@
 // Process-step geometry engine, copied from Cell Stack Studio (cell-stack-studio.html @ 6d9b5a8, branch ver2: expressions,
 // defaults, templates, fields and the Manifold engine through updateBounds, plus CONDUCTORS; fmt as of 1cdcf9c;
-// profileCS margin as of 0b2530a; liners on side-etched walls as of dd23c53, whose area-edge fix is growth and wrapCS here).
+// profileCS margin as of 0b2530a; liners on side-etched walls as of f775400, whose area-edge fix is growth and wrapCS here).
 // Keep the step semantics identical so Studio projects build the same structure here. Local changes are marked
 // "OIS:" (optics-inspect-sim) and "AOS:" (array-optics-sim).
 // To update: regenerate from the new Studio file and re-apply the OIS: changes.
@@ -560,7 +560,7 @@ const COAT_MAX_LEVELS = 3000;
 // allowed on sloped faces between levels (the surface there is off by at most ±BAND_TOL·t/2). BAND_MERGE:
 // band boundaries closer than this are merged (flat tops and bottoms grow outward by at most BAND_MERGE·t).
 // Fewer bands make the coat mesh lighter for every later step.
-const BAND_TOL = 0.5, BAND_MERGE = 0.5, TALL_LEVELS = 60;
+const BAND_TOL = 0.5, BAND_MERGE = 0.5;
 // Collects vertex heights in (lo, hi), plus extra heights on sloped faces so that a slice moves at most
 // `tol` sideways between neighbouring levels (each interval is represented by its middle slice).
 function zEvents(m, lo, hi, tol, levels) {
@@ -582,11 +582,12 @@ function zEvents(m, lo, hi, tol, levels) {
   }
 }
 const uniqSorted = (a, eps = 1e-4) => { a.sort((x, y) => x - y); return a.filter((z, i) => i === 0 || z - a[i - 1] > eps); };
-// Sorted levels at least eps apart, always keeping the lowest and the highest.
+// Sorted levels at least eps apart, always keeping the lowest and the highest, and the last one before a wider gap: without
+// it a band would start at the level below and take what lies there (a thin film on a hole's floor) up the whole gap.
 function mergeLevels(a, eps) {
   a.sort((x, y) => x - y);
   const out = [a[0]], hi = a[a.length - 1];
-  for (const z of a) if (z - out[out.length - 1] > eps) out.push(z);
+  a.forEach((z, i) => { const last = out[out.length - 1]; if (z - last > eps || (z > last && i + 1 < a.length && a[i + 1] - z > eps)) out.push(z); });
   if (out[out.length - 1] !== hi) { if (out.length > 1 && hi - out[out.length - 1] <= eps) out[out.length - 1] = hi; else out.push(hi); }
   return out;
 }
@@ -612,16 +613,14 @@ function wrapSolids(ctx, ms, t) {
 }
 // opt.tolK / opt.merge: band coarseness as fractions of t (defaults BAND_TOL / BAND_MERGE); etches that
 // must remove an exact thickness pass merge 0. opt.kernel: list of [sideways, up and down] reaches whose union
-// is the kernel (default [[t, t]]; [[t, 0]] = sideways only). opt.tall: kernel for stacks of very many
-// levels, where bands are also merged as in a coat (else a liner in a 3D NAND stack takes minutes).
+// is the kernel (default [[t, t]]; [[t, 0]] = sideways only).
 function dilateBands(ctx, tg, t, opt = {}) {
   let lo = Infinity, hi = -Infinity;
   for (const m of tg) { const b = m.boundingBox(); lo = Math.min(lo, b.min[2]); hi = Math.max(hi, b.max[2]); }
   const base = [lo, hi], tol = Math.max((opt.tolK ?? BAND_TOL) * t, 0.2);
-  let merge = opt.merge ?? BAND_MERGE, kernel = opt.kernel ?? [[t, t]];
+  const merge = opt.merge ?? BAND_MERGE, kernel = opt.kernel ?? [[t, t]];
   for (const m of tg) zEvents(m, lo, hi, tol, base);
-  let TL = uniqSorted(base, 0.02);
-  if (opt.tall && TL.length > TALL_LEVELS) { kernel = opt.tall; merge = BAND_MERGE; TL = mergeLevels(TL, Math.max(0.3, 0.05 * t)); }
+  const TL = uniqSorted(base, 0.02);
   // Bands only start and end at the merged levels ML. Each band still takes in every target interval it
   // reaches, so merging never loses a thin layer; flat tops and bottoms only grow outward a little.
   const ML = merge > 0 ? mergeLevels(TL.slice(), Math.max(0.02, merge * t)) : TL;
@@ -646,13 +645,14 @@ function dilateBands(ctx, tg, t, opt = {}) {
   const bands = [];
   // A slice reached by several parts of the kernel counts once, with the widest of them (it holds the others).
   const n = TL.length - 1, k0 = kernel.map(() => 0), order = kernel.map((_, q) => q).sort((a, b) => kernel[b][0] - kernel[a][0]);
+  const e = 2e-4;   // levels meet up to rounding ((z + h) - h) and OL's own merging
   let key = null, cs = null;
   for (let j = 0; j + 1 < OL.length; j++) {
     const a = OL[j], b = OL[j + 1], pick = new Map();
     for (const q of order) {
       const h = kernel[q][1];
-      while (k0[q] < n && TL[k0[q] + 1] <= a - h) k0[q]++;
-      for (let k = k0[q]; k < n && TL[k] < b + h; k++) if (off[q][k] && !pick.has(same[k])) pick.set(same[k], q);
+      while (k0[q] < n && TL[k0[q] + 1] <= a - h + e) k0[q]++;
+      for (let k = k0[q]; k < n && TL[k] < b + h - e; k++) if (off[q][k] && !pick.has(same[k])) pick.set(same[k], q);
     }
     if (!pick.size) continue;
     const id = [...pick].map(([k, q]) => k + ':' + q).sort().join();
@@ -947,15 +947,28 @@ const ballKernel = (t, n = 4) => Array.from({ length: n + 1 }, (_, i) => { const
 // longer follow the mask shape and can differ from layer to layer, so the film is the empty space of the opening
 // within t of the solids. mode as in the liner step: 'in' walls and floor, 'sw' walls only (reach sideways only),
 // 'both' also the outside, up to t above the top.
+// Films that follow each other directly are all measured from the bare walls (pat.walls), by their total thickness:
+// measured from the film before, the small steps around every edge would multiply with each film. Any other step, and
+// a defect (defects.js runDefect), clears pat.walls.
 function linerOnWalls(ctx, pat, t, mode, zHi) {
   const both = mode === 'both', zTop = both ? zHi - t : zHi, d = (pat.wide || 0) + (both ? t : 0);
   let open = sideInHoles(ctx, pat, pat.tool(-d), d); if (!open) return null;
   if (both && ctx.edits?.length) { const top = R(open.slice(zTop - 0.1)); if (!top.isEmpty()) open = R(open.add(R(R(top.extrude(t + 0.1)).translate([0, 0, zTop - 0.1])))); }   // e.hole ends at zTop
   open = R(open.intersect(box(0, 0, ctx.bottom, ctx.W, ctx.D, zHi)));
   if (open.isEmpty()) return null;
-  const lim = box(-1, -1, open.boundingBox().min[2] - t - 1, ctx.W + 1, ctx.D + 1, zHi);
-  const tg = ctx.solids.map(q => R(q.m.intersect(lim))).filter(m => !m.isEmpty()); if (!tg.length) return null;
-  const film = dilateBands(ctx, tg, t, { ...EXACT, kernel: mode === 'sw' ? [[t, 0]] : ballKernel(t), tall: [[t, mode === 'sw' ? 0 : t]] });
+  let w = pat.walls?.mode === mode && !both ? pat.walls : null;
+  if (!w) {
+    const lim = box(-1, -1, open.boundingBox().min[2] - t - 1, ctx.W + 1, ctx.D + 1, zHi);
+    const solids = ctx.solids.map(q => q.m.intersect(lim)).filter(m => { if (m.isEmpty()) { m.delete(); return false; } return true; });
+    if (!solids.length) return null;
+    pat.own.push(...solids);   // kept with the pattern for the films that follow
+    w = { mode, solids, t: 0 };
+  }
+  const T = w.t + t;
+  // the edge steps must stay finer than the film: at least 0.6 t is left where they cut in deepest
+  const n = Math.max(8, Math.ceil(Math.PI / 2 / Math.asin(1 - ((w.t + 0.6 * t) / T) ** 2)));
+  const film = dilateBands(ctx, w.solids, T, { merge: 0, tolK: EXACT.tolK * t / T, kernel: mode === 'sw' ? [[T, 0]] : ballKernel(T, n) });
+  pat.walls = both ? null : { ...w, t: T };
   return film ? R(film.intersect(open)) : null;
 }
 // Removes the selected materials (all when none) inside tool, optionally replacing them with fillMat. With
@@ -976,7 +989,7 @@ function etchExposed(ctx, tool, front, mats, fillMat, reach) {
     if (!mats.includes(s.mat) || !overlap(s.m.boundingBox(), tb)) return [s];
     const piece = R(s.m.intersect(tool)); if (piece.isEmpty()) return [s];
     const comps = piece.decompose(); comps.forEach(R);
-    const isOpen = comps.map(c => !!near && !R(c.intersect(near)).isEmpty());
+    const isOpen = comps.map(c => !!near && R(c.intersect(near)).volume() > 1e-3);
     const open = comps.filter((_, i) => isOpen[i]), closed = comps.filter((_, i) => !isOpen[i]);
     if (!open.length) return [s];
     gone.push(closed.length ? joinParts(open, true) : piece);
@@ -991,6 +1004,7 @@ function runStep(ctx, p, matIds) {
   const env = { ...ctx.vEnv, top: ctx.top, bottom: ctx.bottom, W: ctx.W, D: ctx.D };
   const E = x => ev(x, env);
   const { W, D } = ctx;
+  if (p.type !== 'liner' && ctx.last) ctx.last.walls = null;   // see linerOnWalls
   if ('mat' in FIELDS_KEYS[p.type] && !matIds.has(p.mat)) throw new Error('재료를 찾을 수 없습니다 — 재료 탭에서 지정하세요');
   switch (p.type) {
     case 'substrate': {
