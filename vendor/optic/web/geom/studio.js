@@ -422,7 +422,12 @@ function makePatternCore(ctx, p, E, zTop, zb) {
       inner: (c, t, sw) => {
         let cs = R(R(prof.offset(-(c + t), 'Round', 2, 40)).simplify(0.03));
         if (cs.isEmpty()) return null;
-        if (sw) cs = R(cs.add(R(cs.translate([0, -(t + 1)]))));
+        if (sw) {
+          // AOS: open below the floor only (its rounding included): moving the whole section down would thin the film of a
+          // tapered wall
+          const b = cs.bounds(), z0 = b.min[1], foot = R(cs.intersect(R(R(CS.square([b.max[0] - b.min[0] + 2, Math.max(0, rb - c - t) + 0.05])).translate([b.min[0] - 1, z0]))));
+          cs = R(cs.add(R(CS.hull([foot, R(foot.translate([0, -(t + 1)]))]))));
+        }
         return build(cs);
       },
     };
@@ -600,6 +605,24 @@ function wrapCS(ctx, cs, t) {
   for (const dx of [-W, 0, W]) for (const dy of [-D, 0, D]) if (dx || dy) parts.push(R(cs.translate([dx, dy])));
   return R(R(CS.union(parts)).intersect(R(R(CS.square([W + 2 * t, D + 2 * t])).translate([-t, -t]))));
 }
+// AOS: a cross-section without its spikes (an outline running out and back along one line, as where a cut follows a side of
+// the area): they have no area, but widened they would become a strip. Null when nothing is left.
+function noSpikes(cs) {
+  let found = false;
+  const rings = cs.toPolygons().map(ring => {
+    const p = ring.map(q => [q[0], q[1]]);
+    for (let i = 0, left = p.length; p.length > 2 && left > 0;) {
+      const n = p.length, a = p[(i + n - 1) % n], b = p[i % n], c = p[(i + 1) % n];
+      const ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - b[0], vy = c[1] - b[1], L = Math.max(Math.hypot(ux, uy), Math.hypot(vx, vy));
+      if (L < 1e-9 || (ux * vx + uy * vy < 0 && Math.abs(ux * vy - uy * vx) / L < 1e-4)) { p.splice(i % n, 1); found = true; i = (i % n + p.length - 1) % p.length; left = p.length; }
+      else { i = (i + 1) % n; left--; }
+    }
+    return p;
+  });
+  if (!found) return cs;
+  const keep = rings.filter(p => p.length > 2);
+  return keep.length ? R(new CS(keep, 'NonZero')) : null;
+}
 // The same for solids (the 3D fallback of the coat): copies shifted by the area size, cut to within t of it.
 function wrapSolids(ctx, ms, t) {
   if (!ctx.periodic) return ms;
@@ -633,7 +656,7 @@ function dilateBands(ctx, tg, t, opt = {}) {
   const off = kernel.map(() => []), simp = Math.min(0.05, 0.02 * t), same = [];
   let was = null;
   for (let k = 0; k + 1 < TL.length; k++) {
-    const cs = wrapCS(ctx, sliceAt((TL[k] + TL[k + 1]) / 2), t), flat = cs && !cs.isEmpty() ? R(cs.simplify(simp)) : null;
+    const cs = wrapCS(ctx, sliceAt((TL[k] + TL[k + 1]) / 2), t), flat = cs && !cs.isEmpty() ? noSpikes(R(cs.simplify(simp))) : null;
     const now = flat ? JSON.stringify(flat.toPolygons()) : '';
     same.push(k && now === was ? same[k - 1] : k); was = now;
     if (same[k] !== k) { for (const o of off) o.push(o[k - 1]); continue; }
@@ -902,6 +925,24 @@ function sideInHoles(ctx, pat, tool, d, floor) {
   }
   return tool;
 }
+// AOS: tool of a side etch without what only closed cavities (ctx.sealed: the hole under a plugged mouth) border on: there
+// the etchant does not reach. Around each cavity only what lies within d (and the films on the walls, c) of the open space below the pattern's top stays.
+function openSideOnly(ctx, tool, d, c, zTop) {
+  const cols = [];
+  for (const m of ctx.sealed || []) {
+    if (!(R(m.intersect(tool)).volume() > 1e-3)) continue;
+    const b = m.boundingBox(), e = d + 0.5;
+    for (const dx of [-ctx.W, 0, ctx.W]) for (const dy of [-ctx.D, 0, ctx.D]) {
+      if (b.max[0] + dx + e <= 0 || b.min[0] + dx - e >= ctx.W || b.max[1] + dy + e <= 0 || b.min[1] + dy - e >= ctx.D) continue;
+      cols.push(box(b.min[0] + dx - e, b.min[1] + dy - e, -ZC, b.max[0] + dx + e, b.max[1] + dy + e, ZC));
+    }
+  }
+  if (!cols.length) return tool;
+  const col = R(joinParts(cols, false)), open = R(ctx.void.intersect(box(-1, -1, ctx.bottom, ctx.W + 1, ctx.D + 1, zTop)));
+  const near = open.isEmpty() ? null : dilateBands(ctx, [open], d + c, EXACT);
+  const parts = [R(tool.subtract(col)), ...(near ? [R(R(tool.intersect(col)).intersect(near))] : [])].filter(m => !m.isEmpty());
+  return parts.length ? R(joinParts(parts, false)) : null;
+}
 // Holes of pattern pat that a defect changed afterwards (other CD, moved, not etched through; ctx.edits, noted by
 // defects.js runDefect): the columns they stand in (region) and the empty space of each hole in them as it is now, up
 // to zMax. Null when there are none, as always in the reference structure.
@@ -1108,6 +1149,7 @@ function runStep(ctx, p, matIds) {
       let tool = pat.tool(-d); if (!tool) break;
       tool = sideInHoles(ctx, pat, tool, d, p.side);
       tool = R(tool.intersect(box(-1, -1, p.side ? pat.zb : -ZC, W + 1, D + 1, pat.zTop)));
+      tool = openSideOnly(ctx, tool, d, pat.c, pat.zTop); if (!tool) break;
       const filtered = p.mats && p.mats.length;
       // With a fill material the etched material is replaced in place; the empty space stays as it was.
       const solidPart = p.fillMat && !filtered ? R(R(tool.intersect(ctx.clip)).subtract(ctx.void)) : null;

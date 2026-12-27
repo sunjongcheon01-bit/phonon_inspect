@@ -94,6 +94,7 @@ optic_RCWA_inspect model_*.json ────────────────
 
 **다른 PC에서 쓰기:** phonon_inspect 폴더 하나만 있으면 됩니다. 쓰는 optic_RCWA_inspect 부분(RCWA 엔진 `engine/aos`, 광학 상수 `data/nk.json`, 웹 모듈 `web/`, manifold · three.js `vendor/`, 약 3.7 MB)이 `vendor/optic`에 복사돼 함께 커밋되어 있습니다(2026-12-20부터; 복사한 optic 커밋은 `vendor/optic/VERSION`, 서버 시작 줄과 `/api/info`의 `opticVersion`에 나옴).
   - **optic 고친 것을 가져오기:** `python scripts/sync_optic.py [optic 폴더]`로 다시 복사하고 커밋합니다. 그 전에는 optic을 고쳐도 이 앱은 바뀌지 않습니다. 광학 지도 캐시는 엔진 파일을 지문으로 쓰므로 엔진이 바뀌면 다시 계산합니다.
+    - 2026-12-27: 구조 엔진 `web/geom/studio.js`만 optic `78c0278`에서 가져왔습니다. 입구가 막힌 홀이 측면 식각 뒤에 채워지던 것, 기울어진 벽의 측벽 전용 라이너가 얇아지던 것, 막으로 덮인 산화막이 습식 식각되던 것을 고친 판입니다(`tests/test_engine.py`, node 필요).
   - **복사 없이 최신 optic 써 보기:** 환경변수 `OPTIC_REPO`에 optic 폴더를 넣습니다(`phonon/paths.py`: OPTIC_REPO → `vendor/optic` → 옆 폴더 → `C:\Github\optic_RCWA_inspect` 순으로 찾음). Python 3은 Python 3.13 기본 설치 위치 → `py` → `python` 순으로 찾고, numpy · scipy가 없으면 설치하고 numba는 설치를 묻습니다.
 
 화면은 5단계입니다: **구조 → 셀 · 복셀 → 음향 투과 → 불량 검사 → 열** (1 · 2단계는 optic RCWA inspect · SEM 시뮬레이터와 같은 구조 화면).
