@@ -460,7 +460,7 @@ function renderLeft(app) {
     h('div', { class: 'field' }, h('label', { title: '전자 효과 두 가지: ① Si · poly-Si · a-Si · SiGe에서 빛이 만든 전자 · 정공이 격자를 직접 당기는 응력(변형 퍼텐셜) — Si에서는 열팽창과 반대 방향이고 400 nm에서 더 큼, 전하 확산은 깊이 번짐(Si 약 130 nm, poly 약 30 nm). ② 금속에서 뜨거운 전자가 흡수 깊이보다 깊이 열을 옮김(Cu 약 70, Al 약 40, W 약 15, TiN 약 10 nm). "열만"은 예전 방식(흡수된 곳에서 바로 열)' }, '음원'),
       h('div', { class: 'seg' }, ...[[true, '열 + 전자'], [false, '열만']].map(([v, l]) =>
         h('button', { class: (C.elec !== false) === v ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'elec', v) }, l)))),
-    app.cell?.ref && Object.values(matsCfg(app)).some(m => m.key === 'si') ? h('div', { class: 'field' }, h('label', { title: 'Si 결정은 방향마다 단단함이 달라 옆으로 가는 음파의 속도가 다릅니다 (종파 <110> 9130, <100> 8430 m/s). 보통 웨이퍼의 칩 변은 <110>입니다. 3D 계산에만 쓰이고, 곧장 내려가는 음파(1D)는 같습니다. Poly-Si · a-Si · SiGe는 방향이 없는 재료로 계산합니다.' }, 'Si 결정에서 그림의 x축 방향 (3D)'),
+    app.cell?.ref && Object.values(matsCfg(app)).some(m => ['si', 'sige'].includes(m.key)) ? h('div', { class: 'field' }, h('label', { title: 'Si와 SiGe 결정은 방향마다 단단함이 달라 옆으로 가는 음파의 속도가 다릅니다 (Si 종파 <110> 9130, <100> 8430 m/s). 보통 웨이퍼의 칩 변은 <110>입니다. 3D 계산에만 쓰이고, 곧장 내려가는 음파(1D)는 같습니다. Poly-Si와 a-Si는 방향이 없는 재료로 계산합니다.' }, 'Si · SiGe 결정에서 그림의 x축 방향 (3D)'),
       h('div', { class: 'seg' }, ...[['110', '<110> (보통)'], ['100', '<100>']].map(([v, l]) =>
         h('button', { class: C.siCut === v ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'siCut', v) }, l)))) : null,
     h('div', { class: 'pair' }, cnum('framePs', '애니메이션 프레임 간격 (ps)', 5, '3D 음파 애니메이션의 저장 간격. 작을수록 부드럽지만 저장이 커집니다 (계산 결과에는 영향 없음)', 2),

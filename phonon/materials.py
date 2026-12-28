@@ -1,8 +1,8 @@
 """Material table for picosecond ultrasonics.
 
 Keys follow Cell Stack Studio / optic_RCWA_inspect raster keys (si, ox, sin, poly, w, tin, ...).
-Elastic values: rho [kg/m^3], vL, vT [m/s] (isotropic; Si uses the [100] values).
-Crystalline Si also has CUBIC (c12 / c11): vL, vT along [001] give c11 = 165.6 and c44 = 79.5 GPa, but the isotropic
+Elastic values: rho [kg/m^3], vL, vT [m/s] (isotropic; Si and SiGe use the [100] values).
+Crystalline Si (and epitaxial SiGe) also has CUBIC (c12 / c11): vL, vT along [001] give c11 = 165.6 and c44 = 79.5 GPa, but the isotropic
 relation c12 = c11 - 2 c44 would give 6.6 GPa instead of the measured 63.9 (Hall, Phys. Rev. 161, 756 (1967)). The 3D
 run uses the crystal (cubic(), fdtd.SI_CUT); waves straight down see c11 only, so 1D runs do not change.
 Thermo-elastic source: gamma = 3*B*beta [Pa/K] (relative strength of the photo-thermal stress).
@@ -103,7 +103,10 @@ def _add(key, rho, vL, vT, gamma, n400, n800, dn, aliases=(), a100=0.0, cv=1.8e6
 
 #     key     rho     vL      vT     3B*beta  n(400nm)        n(800nm)        dn/deta
 _add('si',   2329, 8433, 5843, 0.76e6, 5.57 + 0.387j, 3.69 + 0.0065j, -2.0 + 1.0j, a100=1.2e4, cv=1.63e6, kth=148, dndT=3e-4 + 1e-4j, src='lit')
-_add('poly', 2330, 8400, 5700, 0.76e6, 4.90 + 0.60j,  3.72 + 0.02j,   -2.0 + 1.0j, ('polysi',), a100=5e5, cv=1.63e6, kth=30, dndT=3e-4 + 1e-4j, src='lit')
+# poly: crystalline Si averaged over grain directions (Voigt-Reuss-Hill of c11 165.6, c12 63.9, c44 79.5 GPa: K 97.8,
+# G 66.5 GPa, so E 163 GPa, Poisson 0.22). Until 2026-12-28 vL 8400, vT 5700 (c12 only 13 GPa, vL 6 % low). A film whose
+# columns stand along <110> has vL 9130 straight down, <111> 9350, <001> 8430: edit vL for a known texture.
+_add('poly', 2330, 8944, 5341, 0.76e6, 4.90 + 0.60j,  3.72 + 0.02j,   -2.0 + 1.0j, ('polysi',), a100=5e5, cv=1.63e6, kth=30, dndT=3e-4 + 1e-4j, src='lit')
 _add('ox',   2200, 5968, 3764, 0.05e6, 1.47 + 0j,     1.45 + 0j,     -0.43 + 0j, ('sio2', 'mold', 'gox', 'tox', 'box'), a100=2e5, cv=1.6e6, kth=1.4, dndT=1e-5, src='lit')
 _add('sin',  3100, 10300, 6000, 0.6e6, 2.08 + 0j,     2.00 + 0j,      0.30 + 0j, ('ctn', 'sacn', 'si3n4'), a100=4e5, cv=2.2e6, kth=15, dndT=2.5e-5)
 _add('w',   19300, 5220, 2890, 4.2e6,  3.40 + 2.70j,  3.70 + 2.90j,   1.0 + 1.0j, a100=3e5, cv=2.55e6, kth=100, dndT=1e-4 + 1e-4j)
@@ -113,7 +116,10 @@ _add('cu',   8960, 4760, 2325, 6.0e6,  1.20 + 2.20j,  0.25 + 5.00j,   1.0 + 1.0j
 # asi: amorphous Si (a-Si:H films): rho 2280, vL 8000 (reported 7600-8400 m/s), vT 4600 (E ~ 120 GPa, Poisson ~0.25);
 # optics from the optical DB (asi); kth ~1.5 W/mK (amorphous Si films 1-2); attenuation measured (see notes)
 _add('asi',  2280, 8000, 4600, 0.7e6,  4.40 + 2.10j,  4.10 + 0.20j,   -2.0 + 1.0j, ('a-si', 'asih'), a100=7.8e4, cv=1.6e6, kth=1.5, dndT=3e-4 + 1e-4j, src='lit')
-_add('sige', 3200, 7600, 5200, 0.9e6,  4.80 + 1.50j,  3.80 + 0.05j,   -2.0 + 1.0j, a100=5e5, cv=1.7e6, kth=10, dndT=3e-4 + 1e-4j)
+# sige: epitaxial, 25 % Ge, relaxed-crystal values at 300 K (Ioffe NSM fits after Schaffler 2001): rho 2329 + 3493 x -
+# 499 x^2, c11 165.8 - 37.3 x, c12 63.9 - 15.6 x, c44 79.6 - 12.8 x GPa -> 156.5, 60.0, 76.4. Until 2026-12-28 rho 3200,
+# vL 7600, vT 5200 (vL 8 % high)
+_add('sige', 3171, 7025, 4908, 0.9e6,  4.80 + 1.50j,  3.80 + 0.05j,   -2.0 + 1.0j, a100=5e5, cv=1.7e6, kth=10, dndT=3e-4 + 1e-4j)
 _add('hk',   5680, 7000, 3800, 1.0e6,  2.20 + 0j,     2.15 + 0j,      0.30 + 0j, ('zro2', 'hfo2'), a100=4e5, cv=2.5e6, kth=1.5, dndT=1e-5)
 # c: amorphous carbon hard mask (ACL, high-temperature PECVD a-C:H, sp2-rich, low H), added 2026-12-01 to match the
 # SEM_Simulator / Studio material id 'c' (SEM uses rho 1.9 g/cm^3). ACL varies a lot with sp3 fraction and hydrogen:
@@ -187,7 +193,7 @@ UNC = {'model': 2.0, 'lit': 1.3, 'est': 3.0}                  # rough factor of 
 
 
 # c12 / c11 of the cubic crystals (surface (001)); the others are isotropic. Follows an edited vL.
-CUBIC = {'si': 63.9 / 165.6}
+CUBIC = {'si': 63.9 / 165.6, 'sige': 60.0 / 156.5}
 
 
 def cubic(m, cut):

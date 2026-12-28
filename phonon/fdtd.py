@@ -1,7 +1,7 @@
 """Elastic-wave FDTD for picosecond laser ultrasonics on a voxel grid.
 
 Velocity-stress staggered grid (Virieux), 2nd order, in SI units (lengths converted from nm). Isotropic materials, except
-crystalline Si in 3D runs: cubic, (001) surface, x along <110> or <100> (SI_CUT, materials.cubic).
+crystalline Si and SiGe in 3D runs: cubic, (001) surface, x along <110> or <100> (SI_CUT, materials.cubic).
   * x, y periodic (the grid is one period / supercell of the array)
   * top: void cells (air) above the surface -> stress-free surface (vacuum formalism; also inside open holes)
   * bottom: substrate extended and damped by a sponge layer (absorbing)
@@ -32,8 +32,8 @@ NM = 1e-9
 ELECTRONIC = False
 # Motion of the side walls (u_x, u_y) in the 3D signal. Off only to compare with results before 2026-12-26.
 SIDEWALL = True
-# Direction of the cell's x (and y) axis in crystalline Si: '110' (chip edges of an ordinary (001) wafer), '100', or
-# 'iso' (the isotropic Si used before 2026-12-28, for comparison). Set per job from settings['siCut'].
+# Direction of the cell's x (and y) axis in crystalline Si and SiGe: '110' (chip edges of an ordinary (001) wafer), '100', or
+# 'iso' (the isotropic crystals used before 2026-12-28, for comparison). Set per job from settings['siCut'].
 SI_CUT = '110'
 SPONGE_RATE = 5e11       # 1/s, absorbing-layer damping rate at its deepest cell (see _setup)
 CARRIER_T = 10e-12        # carrier diffusion during the generation: depth smoothing over sqrt(D * CARRIER_T)

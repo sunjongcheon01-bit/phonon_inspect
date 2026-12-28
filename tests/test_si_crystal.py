@@ -102,6 +102,11 @@ def test_films():
 def test_table():
     si = M.get('si')
     assert abs(si.rho * si.vL ** 2 / C11 - 1) < 0.002 and abs(si.mu / C44 - 1) < 0.002
+    # poly-Si: Voigt-Reuss-Hill average of the crystal; SiGe (25 % Ge): Ioffe NSM fits, cubic
+    K, V, R = (C11 + 2 * C12) / 3, (C11 - C12 + 3 * C44) / 5, 5 * (C11 - C12) * C44 / (4 * C44 + 3 * (C11 - C12))
+    G, p, g = (V + R) / 2, M.get('poly'), M.get('sige')
+    assert abs(p.mu / G - 1) < 0.002 and abs((p.lam + 2 * p.mu) / (K + 4 * G / 3) - 1) < 0.002
+    assert abs(g.rho * g.vL ** 2 / 156.5e9 - 1) < 0.002 and abs(M.cubic(g, '100')[0] / 60.0e9 - 1) < 0.002 and abs(g.mu / 76.4e9 - 1) < 0.002
     assert M.cubic(M.get('ox'), '110') == (M.get('ox').lam, 0.0) and M.cubic(si, 'iso') == (si.lam, 0.0)
 
 
