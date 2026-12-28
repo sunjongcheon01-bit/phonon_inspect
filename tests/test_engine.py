@@ -32,9 +32,9 @@ def film(mat, t):
     return {'type': 'deposit', 'mat': mat, 't': str(t)}
 
 
-def hole(pitch=100, at=50, r=25, depth=100, taper=0):
+def hole(pitch=100, at=50, r=25, depth=100, taper=0, bow=0):
     return {'id': 'e', 'type': 'etch', 'mask': 'holes', 'pX': str(pitch), 'pY': str(pitch), 'offX': str(at), 'offY': str(at), 'r': str(r),
-            'depth': str(depth), 'taper': str(taper), 'bow': '0', 'rb': '0', 'mats': []}
+            'depth': str(depth), 'taper': str(taper), 'bow': str(bow), 'rb': '0', 'mats': []}
 
 
 def test_plugged():
@@ -45,6 +45,22 @@ def test_plugged():
                   {'type': 'liner', 'mat': 'hk', 't': '3', 'mode': 'in'}, {'type': 'fill', 'mat': 'w'}, {'type': 'cmp', 'to': '100'}, items=[plug])
         print(f"side etch from the {ref}: W {b['bad'].get('w', 0):.0f} nm3 in the plugged hole, {b['good'][-1]['w']:.0f} in the open one")
         assert b['good'][-1]['w'] > 1e5 and b['bad'].get('w', 0) < 1 and b['bad'].get('hk', 0) < 1
+
+
+def test_plugged_sloped():
+    """The same with leaning and bowed walls, and with a plug that reaches the neighbours: only the plugged hole is lost."""
+    films = [film('ox', 25), film('sin', 25)] * 2
+    after = [{'type': 'liner', 'mat': 'hk', 't': '3', 'mode': 'in'}, {'type': 'fill', 'mat': 'w'}, {'type': 'cmp', 'to': '100'}]
+    plug = {'kind': 'plug', 'mat': 'ox', 'afterStep': 'e', 'x': '50', 'y': '50', 'r': '30', 'snap': True, 'h': '12', 'from': 'top'}
+    for taper, bow, side in ((1, 0, 0), (0, 4, 0), (1, 4, 1), (4, 0, 1)):
+        b = build(100, *films, hole(taper=taper, bow=bow), *[{'type': 'lateral', 'd': '6', 'mats': ['sin'], 'ref': 'pattern'}] * side, *after, items=[plug])
+        w, k = b['bad'].get('w', 0), b['bad'].get('hk', 0)
+        print(f"walls leaning {taper} degrees, bowed {bow} nm{', side etch' * side}: W {w:.0f}, liner {k:.0f} nm3 in the plugged hole, W {b['good'][-1]['w']:.0f} in the open one")
+        assert b['good'][-1]['w'] > 1e5 and w < 1 and k < 1
+    for r in (25, 45):
+        b = build(180, *films, hole(60, 30, 20, taper=1), *after, items=[{**plug, 'x': '90', 'y': '90', 'r': str(r), 'snap': False}])
+        print(f"plug of radius {r} nm on one of nine holes: {9 * b['bad'].get('w', 0) / b['good'][-1]['w']:.3f} holes filled")
+        assert abs(b['bad'].get('w', 0) / b['good'][-1]['w'] - 8 / 9) < 1e-3
 
 
 def test_wall_liner():

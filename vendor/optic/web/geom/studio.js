@@ -928,10 +928,13 @@ function sideInHoles(ctx, pat, tool, d, floor) {
 // AOS: tool of a side etch without what only closed cavities (ctx.sealed: the hole under a plugged mouth) border on: there
 // the etchant does not reach. Around each cavity only what lies within d (and the films on the walls, c) of the open space below the pattern's top stays.
 function openSideOnly(ctx, tool, d, c, zTop) {
-  const cols = [];
-  for (const m of ctx.sealed || []) {
+  if (!ctx.sealed?.length) return tool;
+  const cols = [], parted = tool.decompose().map(R);
+  for (const m of ctx.sealed) {
     if (!(R(m.intersect(tool)).volume() > 1e-3)) continue;
     const b = m.boundingBox(), e = d + 0.5;
+    // a tapered hole is wider at its mouth than the cavity: take in all of the tool around this hole
+    for (const q of parted) if (R(q.intersect(m)).volume() > 1e-3) { const t = q.boundingBox(); for (const i of [0, 1]) { b.min[i] = Math.min(b.min[i], t.min[i]); b.max[i] = Math.max(b.max[i], t.max[i]); } }
     for (const dx of [-ctx.W, 0, ctx.W]) for (const dy of [-ctx.D, 0, ctx.D]) {
       if (b.max[0] + dx + e <= 0 || b.min[0] + dx - e >= ctx.W || b.max[1] + dy + e <= 0 || b.min[1] + dy - e >= ctx.D) continue;
       cols.push(box(b.min[0] + dx - e, b.min[1] + dy - e, -ZC, b.max[0] + dx + e, b.max[1] + dy + e, ZC));

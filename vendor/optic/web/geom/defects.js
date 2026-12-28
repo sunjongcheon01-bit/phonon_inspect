@@ -536,7 +536,8 @@ function makeDefect(ctx, p, E, matIds) {
           const v = R(c.intersect(ctx.void));
           if (v.isEmpty()) return [];
           const comps = v.decompose().map(R);
-          return [comps.reduce((a, m) => (m.boundingBox().max[2] > a.boundingBox().max[2] ? m : a))];
+          const top = m => m.boundingBox().max[2], zt = Math.max(...comps.map(top));
+          return [comps.filter(m => top(m) > zt - 0.01).reduce((a, m) => (m.volume() > a.volume() ? m : a))];   // not the edge of a neighbour
         }
         const cb = c.boundingBox();
         return ctx.solids.filter(s => target.includes(s.mat)).map(s => {
@@ -573,7 +574,10 @@ function makeDefect(ctx, p, E, matIds) {
       if (!target.length) {
         const m = R(slab.intersect(parts[0]));
         if (m.isEmpty()) throw new Error('메울 공간이 없습니다');
-        addSolid(ctx, p.mat, m); voidMinus(ctx, m);
+        // The whole cylinder leaves the empty space, not only the piece just filled: rounding would keep a skin of no
+        // thickness along a sloped wall, which joins the mouth to the hole below. Other holes it cuts stay empty.
+        const rest = R(slab.intersect(ctx.void)).decompose().map(R).filter(q => q.volume() > 1e-3 && R(q.intersect(m)).volume() < 1e-3);
+        addSolid(ctx, p.mat, m); voidMinus(ctx, rest.reduce((a, q) => R(a.subtract(q)), slab));
         // a sealed mouth leaves the hole below empty: take it out of the fillable space so later fills,
         // liners and coatings cannot reach it (it stays a void in the optical model)
         if (p.from === 'top' && za > lo[2] + 1e-3) {
