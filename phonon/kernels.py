@@ -59,8 +59,9 @@ if AVAILABLE:
 
     @njit(parallel=True, fastmath=True, cache=True)
     def stress(vx, vy, vz, sxx, syy, szz, sxy, sxz, syz, lam, l2m, mxy, mxz, myz, damp, dt, idx, idy, idz,
-               visc, exx_, eyy_, ezz_, exy_, exz_, eyz_, tau, txy, txz, tyz, mx=False, my=False):
-        """visc: the e*_ arrays hold the elastic stresses, tau / t** the relaxation times (else they are dummies)."""
+               visc, exx_, eyy_, ezz_, exy_, exz_, eyz_, tau, txy, txz, tyz, cub, D, mx=False, my=False):
+        """visc: the e*_ arrays hold the elastic stresses, tau / t** the relaxation times (else they are dummies).
+        cub: D holds the crystal's in-plane term (fdtd._setup), else it is a dummy."""
         nz, ny, nx = vz.shape
         for k in prange(nz):
             kp = k + 1
@@ -79,6 +80,10 @@ if AVAILABLE:
                     lt = la * (exx + eyy + ezz)
                     rxx = lt + mm * exx
                     ryy = lt + mm * eyy
+                    if cub:
+                        dd = D[k, j, i] * (exx - eyy)
+                        rxx += dd
+                        ryy -= dd
                     rzz = lt + mm * ezz
                     rxy = mxy[k, j, i] * ((vx[k, jp, i] - vx[k, j, i]) * idy + (vy[k, j, ip] - vy[k, j, i]) * idx)
                     zvx = (vx[kp, j, i] if k < nz - 1 else 0.0) - vx[k, j, i]

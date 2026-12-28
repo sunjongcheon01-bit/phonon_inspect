@@ -1,6 +1,7 @@
 """Elastic-wave FDTD for picosecond laser ultrasonics on a voxel grid.
 
-Velocity-stress staggered grid (Virieux), 2nd order, isotropic, in SI units (lengths converted from nm).
+Velocity-stress staggered grid (Virieux), 2nd order, in SI units (lengths converted from nm). Isotropic materials, except
+crystalline Si in 3D runs: cubic, (001) surface, x along <110> or <100> (SI_CUT, materials.cubic).
   * x, y periodic (the grid is one period / supercell of the array)
   * top: void cells (air) above the surface -> stress-free surface (vacuum formalism; also inside open holes)
   * bottom: substrate extended and damped by a sponge layer (absorbing)
@@ -31,6 +32,9 @@ NM = 1e-9
 ELECTRONIC = False
 # Motion of the side walls (u_x, u_y) in the 3D signal. Off only to compare with results before 2026-12-26.
 SIDEWALL = True
+# Direction of the cell's x (and y) axis in crystalline Si: '110' (chip edges of an ordinary (001) wafer), '100', or
+# 'iso' (the isotropic Si used before 2026-12-28, for comparison). Set per job from settings['siCut'].
+SI_CUT = '110'
 SPONGE_RATE = 5e11       # 1/s, absorbing-layer damping rate at its deepest cell (see _setup)
 CARRIER_T = 10e-12        # carrier diffusion during the generation: depth smoothing over sqrt(D * CARRIER_T)
 
@@ -70,6 +74,7 @@ def _props(grid, wl, probe_wl=None):
     tab = lambda f, void: np.array([void] + [f(m) for m in mats])
     return dict(
         rho=tab(lambda m: m.rho, 0.0), lam=tab(lambda m: m.lam, 0.0), mu=tab(lambda m: m.mu, 0.0),
+        c13=tab(lambda m: M.cubic(m, SI_CUT)[0], 0.0), D=tab(lambda m: M.cubic(m, SI_CUT)[1], 0.0),
         gamma=tab(lambda m: m.gamma, 0.0), vL=tab(lambda m: m.vL, 0.0), cv=tab(lambda m: m.cv, 1.0),
         # Kelvin-Voigt relaxation time: amplitude attenuation alpha(f) = alpha100 (f / 100 GHz)^2 = w^2 tau / (2 v)
         tau=tab(lambda m: 2 * m.vL * m.alpha100 / (2 * np.pi * 100e9) ** 2, 0.0),
@@ -318,7 +323,10 @@ class Sim:
             tauv = av(tauv * (lam + 2 * mu)) / np.maximum(av(lam + 2 * mu), 1e-30)   # averaged viscous modulus
             rho, lam, mu, s0, nidx, pe = av(rho), av(lam), av(mu), av(s0), av(nidx), av(pe)
             self.dx = self.dy = 1.0
-        self._setup(rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0)
+        cr = None
+        if not effective_1d and not np.array_equal(P['c13'], P['lam']):       # crystalline Si (materials.cubic)
+            cr = P['c13'][ids], (P['D'][ids] if P['D'].any() else None)
+        self._setup(rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0, cr)
 
     # ---- electronic (deformation-potential) source ----
     @staticmethod
@@ -360,8 +368,9 @@ class Sim:
                 out[k0:k1] += _spread(q * Fq * P['deh'][m] / hv, P['ldiff'][m] / hz)
         return out
 
-    def _setup(self, rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0):
-        """Staggered-grid coefficients and fields from the (3D or row-averaged) material arrays."""
+    def _setup(self, rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0, cr=None):
+        """Staggered-grid coefficients and fields from the (3D or row-averaged) material arrays. cr: (c13, D) arrays
+        when a cubic crystal is present (materials.cubic; D None when it is zero everywhere)."""
         self.nz, self.ny, self.nx = rho.shape
         self.n_avg = nidx.mean(axis=(1, 2))
         self.pe = pe.astype(np.complex64)
@@ -378,16 +387,21 @@ class Sim:
             return np.where(np.isfinite(s), len(a) / s, 0.0)
 
         mzn = np.concatenate([mu[1:], mu[-1:]], axis=0)
-        self.mxy = hmean(mu, r(mu, -1, 2), r(mu, -1, 1), r(r(mu, -1, 1), -1, 2)).astype(dt_)
+        D = cr[1] if cr else None
+        m6 = mu if D is None else mu - D                        # in-plane shear c66
+        self.mxy = hmean(m6, r(m6, -1, 2), r(m6, -1, 1), r(r(m6, -1, 1), -1, 2)).astype(dt_)
         self.mxz = hmean(mu, r(mu, -1, 2), mzn, r(mzn, -1, 2)).astype(dt_)
         self.myz = hmean(mu, r(mu, -1, 1), mzn, r(mzn, -1, 1)).astype(dt_)
-        self.lam = lam.astype(dt_)
+        # l2m = c33 (depth); lam = c13, which is also the in-plane c12 but for D: s_xx += D (e_xx - e_yy), s_yy -= the same
+        self.lam = (cr[0] if cr else lam).astype(dt_)
+        self.D = None if D is None else D.astype(dt_)
         self.l2m = (lam + 2 * mu).astype(dt_)
         # fastest speed: of the cells, and of every material on the grid's list (a depth-cut grid that lost the
         # substrate keeps the uncut grid's clock; cell values - averaged rows - never exceed their materials')
         vmax = max(float(np.sqrt(np.max((lam + 2 * mu) / np.where(rho > 0, rho, np.inf)))),
                    max((M.get(m).vL for m in grid.mats if M.get(m).rho > 0), default=0.0))
         inv = 1 / self.dz ** 2 + (0 if self.nx == 1 else 1 / self.dx ** 2) + (0 if self.ny == 1 else 1 / self.dy ** 2)
+        # (the crystal's fastest direction, <111>, is 1.11 x its vL: inside the margin, 0.8 x 1.11 < 1)
         self.dt = cfl / (vmax * np.sqrt(inv))
         # explicit Kelvin-Voigt viscosity: a cell with speed v and relaxation time tau is stable for
         # (dt v sqrt(inv))^2 (1 + 2 tau / dt) <= 1; with the same cfl margin: dt <= sqrt(tau^2 + dtc^2) - tau,
@@ -505,7 +519,8 @@ class Sim:
             s = self.sxx
             extra = (s, s, s, s, s, s, s, s, s, s)
         KN.stress(self.vx, self.vy, self.vz, self.sxx, self.syy, self.szz, self.sxy, self.sxz, self.syz, self.lam,
-                  self.l2m, self.mxy, self.mxz, self.myz, self.damp1, dt, ix, iy, iz, self.visc, *extra, mx, my)
+                  self.l2m, self.mxy, self.mxz, self.myz, self.damp1, dt, ix, iy, iz, self.visc, *extra,
+                  self.D is not None, self.sxx if self.D is None else self.D, mx, my)
         KN.damp_lateral(self.vx, self.vy, self.damp1, self.nz - self.nsp)
         self._move_walls()
         self.t += dt
@@ -537,6 +552,10 @@ class Sim:
                      'sxy': self.mxy * (P(self.vx, 1) / dy + P(self.vy, 2) / dx),
                      'sxz': self.mxz * (Zp(self.vx) / dz + P(self.vz, 2) / dx),
                      'syz': self.myz * (Zp(self.vy) / dz + P(self.vz, 1) / dy)}
+            if self.D is not None:
+                dd = self.D * (exx - eyy)
+                rates['sxx'] += dd
+                rates['syy'] -= dd
             self.vx *= self.damp
             self.vy *= self.damp
         else:

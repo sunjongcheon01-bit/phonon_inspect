@@ -2,6 +2,9 @@
 
 Keys follow Cell Stack Studio / optic_RCWA_inspect raster keys (si, ox, sin, poly, w, tin, ...).
 Elastic values: rho [kg/m^3], vL, vT [m/s] (isotropic; Si uses the [100] values).
+Crystalline Si also has CUBIC (c12 / c11): vL, vT along [001] give c11 = 165.6 and c44 = 79.5 GPa, but the isotropic
+relation c12 = c11 - 2 c44 would give 6.6 GPa instead of the measured 63.9 (Hall, Phys. Rev. 161, 756 (1967)). The 3D
+run uses the crystal (cubic(), fdtd.SI_CUT); waves straight down see c11 only, so 1D runs do not change.
 Thermo-elastic source: gamma = 3*B*beta [Pa/K] (relative strength of the photo-thermal stress).
 Optics: complex index n+ik at the pump/probe wavelength, and dn/deta (photo-elastic, complex, d(n+ik)/d strain_zz).
 
@@ -181,6 +184,21 @@ def elec(m):
 XI = {'si': 2.2, 'poly': 2.2, 'asi': 2.2, 'sige': 2.2}       # eV: d eps / d eta = -XI d eps / dE
 PE_SRC = {'ox': 'lit', **{k: 'model' for k in XI}, 'poly': 'est'}            # others: 'est'
 UNC = {'model': 2.0, 'lit': 1.3, 'est': 3.0}                  # rough factor of uncertainty
+
+
+# c12 / c11 of the cubic crystals (surface (001)); the others are isotropic. Follows an edited vL.
+CUBIC = {'si': 63.9 / 165.6}
+
+
+def cubic(m, cut):
+    """(c13, D) [Pa] of material m for the cell's x axis along <cut> of a (001) wafer: c13 couples the depth and the
+    sides; D = c44 - (c11 - c12) / 2 for '110' (c11' = c11 + D, c12' = c12 - D, c66' = c44 - D), 0 for '100'.
+    'iso' or an isotropic material: (lam, 0)."""
+    a = CUBIC.get(m.fam or m.key)
+    if a is None or cut == 'iso':
+        return m.lam, 0.0
+    c11 = m.rho * m.vL ** 2
+    return a * c11, (m.mu - c11 * (1 - a) / 2 if cut == '110' else 0.0)
 
 
 def pe_src(m):

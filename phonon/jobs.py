@@ -252,6 +252,7 @@ def worker(req, q):
             _O.GROUP_TOL, _O.GROUP_SKIP_NM = _O.GROUP_PRESETS.get((req.get('settings') or {}).get('optGroup') or 0, (0.0, 0.0))
             from . import fdtd as _F                # electronic (deformation-potential) generation in Si-type layers
             _F.ELECTRONIC = bool((req.get('settings') or {}).get('elec', False))
+            _F.SI_CUT = {'100': '100', 'iso': 'iso'}.get(str((req.get('settings') or {}).get('siCut')), '110')
         except Exception:
             pass
         if req.get('kind') == 'pair':
