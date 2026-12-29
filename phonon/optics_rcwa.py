@@ -39,7 +39,8 @@ OPT_MAP = {'si': 'si', 'ox': 'sio2', 'sin': 'sin', 'gox': 'sio2', 'tin': 'tin', 
            'hk': 'hfo2', 'be': 'tin', 'te': 'tin', 'sige': 'sige', 'sacn': 'sin', 'ctn': 'sin', 'cu': 'cu',
            'sio2': 'sio2', 'polysi': 'psi', 'zro2': 'zro2', 'hfo2': 'hfo2', 'asi': 'asi', 'a-si': 'asi', 'asih': 'asi',
            'c': 'c', 'carbon': 'c', 'acl': 'c',
-           'tisin': 'tisin', 'tsn': 'tisin', 'cosi2': 'cosi2', 'cosi': 'cosi2', 'tisi2': 'tisi2', 'tisi': 'tisi2'}
+           'tisin': 'tisin', 'tsn': 'tisin', 'cosi2': 'cosi2', 'cosi': 'cosi2', 'tisi2': 'tisi2', 'tisi': 'tisi2', 'psi': 'psi', 'ild': 'sio2', 'epi': 'si',
+           **{'o_' + i: i for i in _omat.db()['mats']}}           # picked from the optical list: its own optics, whatever its elastic values
 
 
 def eps_of(mat, lam):

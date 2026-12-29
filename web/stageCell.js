@@ -14,15 +14,15 @@ const hex = s => [1, 3, 5].map(i => parseInt((s || '#999999').slice(i, i + 2), 1
 export function acKey(app, id) {
   const T = app.server?.materials || {}, pick = app.P.phonon.matKey[id];
   if (pick && T[pick]) return pick;
-  if (T[id]) return id;
-  for (const [k, r] of Object.entries(T)) if (r.aliases.includes(id)) return k;
+  // o_: the id a material gets when it is picked from the optical list of the process screen
+  for (const q of [id, id.replace(/^o_/, '')]) { if (T[q]) return q; for (const [k, r] of Object.entries(T)) if (r.aliases.includes(q)) return k; }
   // by the structure material's name (projects from other tools may use their own ids)
   const name = (app.P.materials.find(m => m.id === id)?.name || '').toLowerCase();
   for (const [k, words] of Object.entries(NAME_HINTS)) if (T[k] && words.some(w => name.includes(w))) return k;
   return null;
 }
 // tisin before tisi2: its name contains 'tisi'
-const NAME_HINTS = { c: ['탄소', 'carbon', 'acl', 'a-c', 'apf'], tisin: ['tisin', 'tsn'], cosi2: ['cosi₂', 'cosi2', '코발트 실리사이드', 'cobalt silicide'], tisi2: ['tisi₂', 'tisi2', '티타늄 실리사이드', 'titanium silicide'] };
+const NAME_HINTS = { hfo2: ['hfo2', 'hfo₂'], c: ['탄소', 'carbon', 'acl', 'a-c', 'apf'], tisin: ['tisin', 'tsn'], cosi2: ['cosi₂', 'cosi2', '코발트 실리사이드', 'cobalt silicide'], tisi2: ['tisi₂', 'tisi2', '티타늄 실리사이드', 'titanium silicide'] };
 export function matProps(app, id) {
   const k = acKey(app, id); if (!k) return null;
   return { ...app.server.materials[k], ...(app.P.phonon.matEdit[id] || {}), key: k };

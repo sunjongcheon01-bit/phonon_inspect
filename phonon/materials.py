@@ -102,12 +102,12 @@ def _add(key, rho, vL, vT, gamma, n400, n800, dn, aliases=(), a100=0.0, cv=1.8e6
 
 
 #     key     rho     vL      vT     3B*beta  n(400nm)        n(800nm)        dn/deta
-_add('si',   2329, 8433, 5843, 0.76e6, 5.57 + 0.387j, 3.69 + 0.0065j, -2.0 + 1.0j, a100=1.2e4, cv=1.63e6, kth=148, dndT=3e-4 + 1e-4j, src='lit')
+_add('si',   2329, 8433, 5843, 0.76e6, 5.57 + 0.387j, 3.69 + 0.0065j, -2.0 + 1.0j, ('epi',), a100=1.2e4, cv=1.63e6, kth=148, dndT=3e-4 + 1e-4j, src='lit')
 # poly: crystalline Si averaged over grain directions (Voigt-Reuss-Hill of c11 165.6, c12 63.9, c44 79.5 GPa: K 97.8,
 # G 66.5 GPa, so E 163 GPa, Poisson 0.22). Until 2026-12-28 vL 8400, vT 5700 (c12 only 13 GPa, vL 6 % low). A film whose
 # columns stand along <110> has vL 9130 straight down, <111> 9350, <001> 8430: edit vL for a known texture.
-_add('poly', 2330, 8944, 5341, 0.76e6, 4.90 + 0.60j,  3.72 + 0.02j,   -2.0 + 1.0j, ('polysi',), a100=5e5, cv=1.63e6, kth=30, dndT=3e-4 + 1e-4j, src='lit')
-_add('ox',   2200, 5968, 3764, 0.05e6, 1.47 + 0j,     1.45 + 0j,     -0.43 + 0j, ('sio2', 'mold', 'gox', 'tox', 'box'), a100=2e5, cv=1.6e6, kth=1.4, dndT=1e-5, src='lit')
+_add('poly', 2330, 8944, 5341, 0.76e6, 4.90 + 0.60j,  3.72 + 0.02j,   -2.0 + 1.0j, ('polysi', 'psi'), a100=5e5, cv=1.63e6, kth=30, dndT=3e-4 + 1e-4j, src='lit')
+_add('ox',   2200, 5968, 3764, 0.05e6, 1.47 + 0j,     1.45 + 0j,     -0.43 + 0j, ('sio2', 'mold', 'gox', 'tox', 'box', 'ild'), a100=2e5, cv=1.6e6, kth=1.4, dndT=1e-5, src='lit')
 _add('sin',  3100, 10300, 6000, 0.6e6, 2.08 + 0j,     2.00 + 0j,      0.30 + 0j, ('ctn', 'sacn', 'si3n4'), a100=4e5, cv=2.2e6, kth=15, dndT=2.5e-5)
 _add('w',   19300, 5220, 2890, 4.2e6,  3.40 + 2.70j,  3.70 + 2.90j,   1.0 + 1.0j, a100=3e5, cv=2.55e6, kth=100, dndT=1e-4 + 1e-4j)
 _add('tin',  5200, 9500, 5800, 8.0e6,  1.60 + 1.50j,  1.30 + 3.20j,   1.0 + 1.0j, ('be', 'te'), a100=3e5, cv=3.1e6, kth=20, dndT=1e-4 + 1e-4j)
@@ -120,7 +120,12 @@ _add('asi',  2280, 8000, 4600, 0.7e6,  4.40 + 2.10j,  4.10 + 0.20j,   -2.0 + 1.0
 # 499 x^2, c11 165.8 - 37.3 x, c12 63.9 - 15.6 x, c44 79.6 - 12.8 x GPa -> 156.5, 60.0, 76.4. Until 2026-12-28 rho 3200,
 # vL 7600, vT 5200 (vL 8 % high)
 _add('sige', 3171, 7025, 4908, 0.9e6,  4.80 + 1.50j,  3.80 + 0.05j,   -2.0 + 1.0j, a100=5e5, cv=1.7e6, kth=10, dndT=3e-4 + 1e-4j)
-_add('hk',   5680, 7000, 3800, 1.0e6,  2.20 + 0j,     2.15 + 0j,      0.30 + 0j, ('zro2', 'hfo2'), a100=4e5, cv=2.5e6, kth=1.5, dndT=1e-5)
+_add('hk',   5680, 7000, 3800, 1.0e6,  2.20 + 0j,     2.15 + 0j,      0.30 + 0j, ('zro2',), a100=4e5, cv=2.5e6, kth=1.5, dndT=1e-5)
+# hfo2: rho 8550, vL 5392 measured by picosecond acoustics and X-ray reflectivity on a 20 nm ALD film, crystallized (monoclinic);
+# vT from Poisson 0.29 (Fields et al., APL 118, 102901 (2021), Table I; their "elastic modulus" is rho vL^2, 248 GPa; amorphous: 211 GPa).
+# ZrO2 in the same work: rho 6040, vL 6656, i.e. within 6 % of hk above. Until 2026-12-28 hfo2 was an alias of hk (1.5 times too light,
+# 30 % too fast). cv = 8.55 g/cm3 x 0.285 J/gK; gamma, alpha100, dn/deta, dndT, kth: guesses like hk
+_add('hfo2', 8550, 5392, 2932, 1.0e6,  2.149 + 0j,    2.074 + 0j,     0.30 + 0j, a100=4e5, cv=2.44e6, kth=1.0, dndT=1e-5)
 # c: amorphous carbon hard mask (ACL, high-temperature PECVD a-C:H, sp2-rich, low H), added 2026-12-01 to match the
 # SEM_Simulator / Studio material id 'c' (SEM uses rho 1.9 g/cm^3). ACL varies a lot with sp3 fraction and hydrogen:
 # Young's modulus <100 to >500 GPa for amorphous carbon in general (Fraunhofer, Diamond Relat. Mater. 1996), 100-300
@@ -229,12 +234,18 @@ def pe(m, wl, eps_fn=None):
     return 2 * n * complex(m.dndeta)
 
 
-def get(key):
+def _id(key):
+    """Table key of a material id; o_: the id a material gets when it is picked from the optical list of the process screen."""
     k = key.lower()
+    return k[2:] if k not in _T and k.startswith('o_') else k
+
+
+def get(key):
+    k = _id(key)
     if k not in _T:
         raise KeyError(f"재료 '{key}'가 phonon/materials.py 표에 없습니다. _add(...)로 추가하세요.")
     return _T[k]
 
 
 def has(key):
-    return key.lower() in _T
+    return _id(key) in _T
