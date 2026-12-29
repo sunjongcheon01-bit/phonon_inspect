@@ -387,10 +387,13 @@ class Sim:
         self.bz = light(np.concatenate([rho[1:], rho[-1:]], axis=0))
         self.rho = rho.astype(np.float32)                       # of the cells, for split_strain
 
+        # shear stiffness at an edge: mean compliance of its four cells. On a flat free surface two are empty and there is no stress; at the
+        # inner corner of a hole or void one is, and the other three hold together. Until 2026-12-29 that edge was left loose as well: the
+        # wave from a void 3 cells in radius was 47 % too strong (tests/test_void.py)
         def hmean(*a):
-            with np.errstate(divide='ignore'):
-                s = sum(np.where(x > 0, 1.0 / np.where(x > 0, x, 1), np.inf) for x in a)
-            return np.where(np.isfinite(s), len(a) / s, 0.0)
+            n = sum((x > 0).astype(np.int8) for x in a)
+            s = sum(np.where(x > 0, 1.0 / np.where(x > 0, x, 1), 0.0) for x in a)
+            return np.where(n > 2, n / np.where(s > 0, s, 1), 0.0)
 
         mzn = np.concatenate([mu[1:], mu[-1:]], axis=0)
         D = cr[1] if cr else None
@@ -434,11 +437,14 @@ class Sim:
         if self.visc:
             tau = tauv
             self.tau = tau.astype(dt_)
-            m4 = lambda a, b, c, d: (0.25 * (a + b + c + d)).astype(dt_)
-            tzn = np.concatenate([tau[1:], tau[-1:]], axis=0)
-            self.txy = m4(tau, r(tau, -1, 2), r(tau, -1, 1), r(r(tau, -1, 1), -1, 2))
-            self.txz = m4(tau, r(tau, -1, 2), tzn, r(tzn, -1, 2))
-            self.tyz = m4(tau, r(tau, -1, 1), tzn, r(tzn, -1, 1))
+            zn = lambda a: np.concatenate([a[1:], a[-1:]], axis=0)
+            solid = (mu > 0).astype(np.float32)
+
+            def m4(p, q):                                        # mean of the edge's cells that are there; p, q: to the next cell
+                four = lambda a: a + p(a) + q(a) + p(q(a))
+                return (four(tau * solid) / np.maximum(four(solid), 1)).astype(dt_)
+            xn, yn = (lambda a: r(a, -1, 2)), (lambda a: r(a, -1, 1))
+            self.txy, self.txz, self.tyz = m4(xn, yn), m4(xn, zn), m4(yn, zn)
             self.el = {k: getattr(self, k).copy() for k in ('sxx', 'syy', 'szz', 'sxy', 'sxz', 'syz')}
         self.alpha_info = {m: M.get(m).alpha100 * atten for m in grid.mats}
         # sponge: last nsp cells, damping applied every step
