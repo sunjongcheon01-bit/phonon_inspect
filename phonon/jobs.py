@@ -306,7 +306,7 @@ def frame_parts(view, s):
     ux, rx = np.unique(ix[::s], return_inverse=True)
     pick = lambda a: a[:, ry][:, :, rx] if a.ndim == 3 else a[ry][:, rx]
     parts = tuple(pick(a) for a in base.comps_at(uy, ux))
-    surf = pick(base.uz[base.k_surf][np.ix_(uy, ux)] * 1e12)
+    surf = pick(base.uz[base.k_top][np.ix_(uy, ux)] * 1e12)
     return parts, surf
 
 

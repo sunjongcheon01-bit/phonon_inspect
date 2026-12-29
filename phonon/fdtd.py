@@ -225,6 +225,7 @@ class Sim:
         self.buried = buried(grid)
         self.nsp_top = n_air if self.buried else 0              # absorbing layer at the top of a buried window
         self.k_surf = n_air
+        self.k_top = n_air if self.buried else n_air - 1        # row of uz that is the surface itself (uz lies below its cell)
         self.ids = ids
         P = _props(grid, wl, probe_wl)
         dt_ = np.float32 if f32 else np.float64
@@ -374,12 +375,17 @@ class Sim:
         self.nz, self.ny, self.nx = rho.shape
         self.n_avg = nidx.mean(axis=(1, 2))
         self.pe = pe.astype(np.complex64)
-        b = np.where(rho > 0, 1.0 / np.where(rho > 0, rho, 1), 0.0)
         r = lambda a, s, ax: np.roll(a, s, axis=ax)
-        self.bx = (0.5 * (b + r(b, -1, 2))).astype(dt_)
-        self.by = (0.5 * (b + r(b, -1, 1))).astype(dt_)
-        bzn = np.concatenate([b[1:], b[-1:]], axis=0)
-        self.bz = (0.5 * (b + bzn)).astype(dt_)
+
+        # 1 / density at the faces: each cell gives a face half of its mass, a void none. Until 2026-12-29 the mean of 1 / density was
+        # taken: a face between a heavy and a light material was wrong, a free surface four times too heavy, and a film rang as if
+        # 1.2 cells thicker (tests/test_exact.py)
+        def light(q):
+            m = rho + q
+            return np.divide(2.0, m, out=np.zeros_like(m), where=m > 0).astype(dt_)
+        self.bx, self.by = light(r(rho, -1, 2)), light(r(rho, -1, 1))
+        self.bz = light(np.concatenate([rho[1:], rho[-1:]], axis=0))
+        self.rho = rho.astype(np.float32)                       # of the cells, for split_strain
 
         def hmean(*a):
             with np.errstate(divide='ignore'):
@@ -442,6 +448,8 @@ class Sim:
         # damping per unit TIME (it was 0.06 per step: with a coarse dz the time step is longer, fewer steps fall in the
         # layer and up to 8 % came back at dz 5 nm; 2026-12-18). Measured (1D W/Si, surface signal vs a 4 um substrate):
         # dz 5 / 2.5 / 1 / 0.5 nm -> 0.46 / 0.16 / 0.05 / 0.03 % (before: 6.5 / 0.55 / 0.06 %).
+        # Every velocity and stress is damped: with sigma_zz alone (until 2026-12-29) a false wave grew in the layer in 3D and reached the
+        # structure after some 5000 steps (tests/test_exact.py)
         self._sponge, self._ft = rr ** 2, dt_
         self.set_dt(self.dt)
         self.k0 = k0
@@ -565,13 +573,13 @@ class Sim:
             for k, rt in rates.items():
                 e = self.el[k]
                 e += dt * rt
-                if k == 'szz':
-                    e *= self.damp
+                e *= self.damp
                 setattr(self, k, e + tau[k] * rt)
         else:
             for k, rt in rates.items():
-                getattr(self, k).__iadd__(dt * rt)
-            self.szz *= self.damp
+                s = getattr(self, k)
+                s += dt * rt
+                s *= self.damp
         self._move_walls()
         self.t += dt
 
@@ -580,10 +588,9 @@ class Sim:
         up sigma = +Z v (Z = rho c local). eta_d = (sigma - Z v) / (2 M), eta_u = (sigma + Z v) / (2 M); the static
         thermal strain (sigma = 0) drops out. Exact for vertical propagation, approximate for oblique / shear."""
         M = self.l2m
-        rho = np.where(self.bz > 0, 1.0 / np.where(self.bz > 0, self.bz, 1), 0.0)     # rho at the vz faces
         vc = self.vz.copy()
         vc[1:] = 0.5 * (self.vz[1:] + self.vz[:-1])                                       # v_z at cell centres
-        Z = np.sqrt(np.maximum(M, 0) * rho)
+        Z = np.sqrt(np.maximum(M, 0) * self.rho)
         sig = self.szz
         with np.errstate(divide='ignore', invalid='ignore'):
             inv = np.where(M > 0, 1.0 / (2 * np.where(M > 0, M, 1)), 0.0)
@@ -593,9 +600,8 @@ class Sim:
         """(eta_zz, down part, up part) on the columns iy x ix only (nz, len(iy), len(ix)): the same values as
         strain() / split_strain() there (both are local in z), without computing the whole grid (frame storage)."""
         sel = np.ix_(np.arange(self.nz), iy, ix)
-        uz, vz, M, bz = self.uz[sel], self.vz[sel], self.l2m[sel], self.bz[sel]
+        uz, vz, M, rho = self.uz[sel], self.vz[sel], self.l2m[sel], self.rho[sel]
         eta = self._dzm(uz) / self.dz
-        rho = np.where(bz > 0, 1.0 / np.where(bz > 0, bz, 1), 0.0)
         vc = vz.copy()
         vc[1:] = 0.5 * (vz[1:] + vz[:-1])
         Z = np.sqrt(np.maximum(M, 0) * rho)
@@ -624,7 +630,7 @@ class Sim:
             self.wall_rec.append(dw)
         if self._nb and self._rec_nb:
             dR.append(float(KN.record(self.uz, self.dpe_re, self.dif_re, 1.0 / self.dz, self._rows)) + dw)
-            us.append(float(self.uz[self.k_surf].mean()))
+            us.append(float(self.uz[self.k_top].mean()))
             etaz.append(self._rows.astype(np.float32))
             T.append(self.t * 1e12)
             return
@@ -634,7 +640,7 @@ class Sim:
         else:
             prof = (self.pe * eta).mean(axis=(1, 2))           # <dEps>(z)
             dR.append(float(np.real(1j * self.k0 * np.sum(prof * self.E2) * self.dz)))
-        us.append(float(self.uz[self.k_surf].mean()))
+        us.append(float(self.uz[self.k_top].mean()))
         etaz.append(eta.mean(axis=(1, 2)).astype(np.float32))
         T.append(self.t * 1e12)
 

@@ -228,8 +228,8 @@ app.cellFresh = () => app.cell && app.cellKey === cellKeyOf(app.P) + '|' + app.b
 
 // Voxel grids of the structure with some variables changed (e.g. { U: 2 } or { K: 12 }), on the same calculation
 // cell as the current one. withDefect: also the defect structure of the active defect case. Used by stage 3 (defect
-// by a changed variable, sweeps).
-app.buildVariant = async (overrides, withDefect = false) => {
+// by a changed variable, sweeps). dz: another depth voxel (cellCheck.js).
+app.buildVariant = async (overrides, withDefect = false, dz = app.P.phonon.cell.dz) => {
   const cell = await app.ensureCell();
   if (!cell) throw new Error('셀 · 복셀 단계를 먼저 계산할 수 있어야 합니다');
   const P2 = structuredClone(app.P);
@@ -246,8 +246,8 @@ app.buildVariant = async (overrides, withDefect = false) => {
     if (errs.length) throw new Error('구조 오류: ' + errs[0]);
     const C = app.P.phonon.cell;
     const win = { from: C.zFrom, to: C.zTo };
-    const ref = await voxelize(b.ref[b.ref.length - 1], b.W, b.D, cell.region, C.dx, C.dz, null, win);
-    const def = withDefect && b.def ? await voxelize(b.def.states[b.def.states.length - 1], b.W, b.D, cell.region, C.dx, C.dz, null, win) : null;
+    const ref = await voxelize(b.ref[b.ref.length - 1], b.W, b.D, cell.region, C.dx, dz, null, win);
+    const def = withDefect && b.def ? await voxelize(b.def.states[b.def.states.length - 1], b.W, b.D, cell.region, C.dx, dz, null, win) : null;
     return { ref, def };
   } finally { freeBuild(b); }
 };
@@ -413,7 +413,7 @@ function sampleDialog() {
 }
 app.loadProject = p => {
   app.P = preparePhonon(p);
-  app.cell = null; app.cellKey = null; app.cellErr = null; app.res3 = null; app.res3s = null; app.res3sweep = null; app.res3conv = null; app.res4 = null; app.res3heat = null; app.res4heat = null; app.res3cond = null;
+  app.cell = null; app.cellKey = null; app.cellErr = null; app.res3 = null; app.res3s = null; app.res3sweep = null; app.res3conv = null; app.res3cells = null; app.res4 = null; app.res3heat = null; app.res4heat = null; app.res3cond = null;
   app.ui = { view3d: app.ui.view3d, vpEl: app.ui.vpEl };
   $('#stage').dataset.stage = '';
   app.changed('geom', { delay: 10 });

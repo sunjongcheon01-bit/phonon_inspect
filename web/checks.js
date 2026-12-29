@@ -2,7 +2,8 @@
 // stage-3 and stage-4 panels, each with a traffic light and, where there is an obvious fix, a button that applies it.
 //   structure / cell   the area does not wrap (seam at the periodic boundary), no repeat found
 //   materials          a material without acoustic properties
-//   thin films         thinner than 3 depth voxels (they vanish or alias)
+//   thin films         thinner than 3 depth voxels (they vanish or alias); fewer than 12: the echoes' size and shape are off, asks
+//                      for the check with half the voxel (cellCheck.js) and then shows what it found
 //   optics             RCWA orders below the diffracted orders / the recommendation, cell much wider than the light
 //   time               the echo of the deepest interface arrives after the calculation time
 //   time step          the viscous limit shortens the time step with large attenuation / fine dz (stable, slower)
@@ -15,6 +16,7 @@ import { missingMats, matProps } from './stageCell.js';
 import { thinFilms } from './voxel.js';
 import { calcOf, defectDef, setCalc, resultKey, timeStep } from './settings.js';
 import { rcwaAdvice, estimates } from './stageCalc.js';
+import { FEW, cellsSaid, runCells } from './cellCheck.js';
 
 const LV = { ok: ['✓', 'var(--ok-ink,#11734b)'], warn: ['!', 'var(--warn-ink,#8a5a00)'], bad: ['✕', 'var(--bad-ink,#a82424)'], info: ['·', 'var(--muted,#888)'] };
 const nameOf = (app, id) => app.P.materials.find(m => m.id === id)?.name || id;
@@ -70,6 +72,12 @@ export function checks(app, extra = []) {
     const fx = dzFix(dz);
     out.push({ lv: 'warn', area: '얇은 막', text: `깊이 복셀 3칸보다 얇음: ${[...thin].map(([m, t]) => `${nameOf(app, m)} ${t.toFixed(1)} nm`).join(', ')} (dz ${g.hz} nm)`, fix: fx });
   } else out.push({ lv: 'ok', area: '얇은 막', text: `모든 막이 깊이 복셀 3칸 이상 (dz ${g.hz} nm)` });
+  const said = cellsSaid(app), few = g._few ??= thinFilms(g, FEW);
+  if (said) out.push(said.far ? { lv: 'warn', area: '셀 크기', text: `${said.text} — 10% 넘게 달라져 셀이 아직 큽니다`, fix: dzFix(cellC.dz / 2) } : { lv: 'ok', area: '셀 크기', text: said.text });
+  else if (few.size) {
+    const [m, t] = [...few].sort((a, b) => a[1] - b[1])[0];
+    out.push({ lv: 'warn', area: '셀 크기', text: `가장 얇은 막(${nameOf(app, m)} ${t.toFixed(0)} nm)이 깊이 복셀 ${Math.round(t / g.hz)}칸뿐입니다 — 메아리의 크기와 모양이 수십 % 다를 수 있음`, fix: ['작은 셀로 확인 (1D)', () => runCells(app)] });
+  }
   // the viscous limit on the time step (stable, but slower)
   const dc = dtCost(app, g);
   if (dc > 1.3) out.push({ lv: 'warn', area: '시간 간격', text: `감쇠(배율 ${C.atten})가 커서 시간 간격이 ${dc.toFixed(1)}배 짧아집니다 (안정하지만 그만큼 느림) — 감쇠 배율 범위를 보는 것이 아니면 1 근처를 권함` });

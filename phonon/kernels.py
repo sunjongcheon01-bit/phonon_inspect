@@ -1,7 +1,7 @@
 """Compiled (numba, multi-core) versions of the 3D staggered-grid update and the signal record of fdtd.Sim.
 
 They do exactly what Sim.step / Sim._record do with numpy (same stencils, same order: velocities, damping of v_z,
-displacement, stresses from the new velocities, damping of v_x / v_y afterwards), but in one pass per field without
+displacement, stresses from the new velocities and their damping, damping of v_x / v_y afterwards), but in one pass per field without
 temporary arrays, and in parallel over depth rows. x and y are periodic, z ends: Zm(f)[0] = f[0], Zp(f)[-1] = -f[-1].
 mx / my: mirror (symmetry) planes instead of periodicity in x / y, at both ends of the domain, on the cell faces
 where v_x (v_y) lives: there v_x = sigma_xy = sigma_xz = 0 (v_y = sigma_xy = sigma_yz = 0), i.e. the field is the
@@ -101,19 +101,19 @@ if AVAILABLE:
                         ryz = 0.0
                     if visc:
                         t = tau[k, j, i]
-                        e = exx_[k, j, i] + dt * rxx; exx_[k, j, i] = e; sxx[k, j, i] = e + t * rxx
-                        e = eyy_[k, j, i] + dt * ryy; eyy_[k, j, i] = e; syy[k, j, i] = e + t * ryy
+                        e = (exx_[k, j, i] + dt * rxx) * dk; exx_[k, j, i] = e; sxx[k, j, i] = e + t * rxx
+                        e = (eyy_[k, j, i] + dt * ryy) * dk; eyy_[k, j, i] = e; syy[k, j, i] = e + t * ryy
                         e = (ezz_[k, j, i] + dt * rzz) * dk; ezz_[k, j, i] = e; szz[k, j, i] = e + t * rzz
-                        e = exy_[k, j, i] + dt * rxy; exy_[k, j, i] = e; sxy[k, j, i] = e + txy[k, j, i] * rxy
-                        e = exz_[k, j, i] + dt * rxz; exz_[k, j, i] = e; sxz[k, j, i] = e + txz[k, j, i] * rxz
-                        e = eyz_[k, j, i] + dt * ryz; eyz_[k, j, i] = e; syz[k, j, i] = e + tyz[k, j, i] * ryz
+                        e = (exy_[k, j, i] + dt * rxy) * dk; exy_[k, j, i] = e; sxy[k, j, i] = e + txy[k, j, i] * rxy
+                        e = (exz_[k, j, i] + dt * rxz) * dk; exz_[k, j, i] = e; sxz[k, j, i] = e + txz[k, j, i] * rxz
+                        e = (eyz_[k, j, i] + dt * ryz) * dk; eyz_[k, j, i] = e; syz[k, j, i] = e + tyz[k, j, i] * ryz
                     else:
-                        sxx[k, j, i] += dt * rxx
-                        syy[k, j, i] += dt * ryy
+                        sxx[k, j, i] = (sxx[k, j, i] + dt * rxx) * dk
+                        syy[k, j, i] = (syy[k, j, i] + dt * ryy) * dk
                         szz[k, j, i] = (szz[k, j, i] + dt * rzz) * dk
-                        sxy[k, j, i] += dt * rxy
-                        sxz[k, j, i] += dt * rxz
-                        syz[k, j, i] += dt * ryz
+                        sxy[k, j, i] = (sxy[k, j, i] + dt * rxy) * dk
+                        sxz[k, j, i] = (sxz[k, j, i] + dt * rxz) * dk
+                        syz[k, j, i] = (syz[k, j, i] + dt * ryz) * dk
 
     @njit(parallel=True, fastmath=True, cache=True)
     def damp_lateral(vx, vy, damp, k0):

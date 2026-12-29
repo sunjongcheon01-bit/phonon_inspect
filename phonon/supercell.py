@@ -103,7 +103,7 @@ class Tiled:
     def __init__(self, sim, N):
         self.sim, self.N = sim, N
         self.nx, self.ny, self.nz = sim.nx * N, sim.ny * N, sim.nz
-        self.dx, self.dy, self.dz, self.k_surf = sim.dx, sim.dy, sim.dz, sim.k_surf
+        self.dx, self.dy, self.dz, self.k_surf, self.k_top = sim.dx, sim.dy, sim.dz, sim.k_surf, sim.k_top
 
     def _t(self, a):
         return np.tile(a, (1, self.N, self.N)) if a.ndim == 3 else np.tile(a, (self.N, self.N))
@@ -236,7 +236,7 @@ class Mirrored:
         self.nx = sim.nx * (2 if mx else 1)
         self.ny = sim.ny * (2 if my else 1)
         self.nz = sim.nz
-        self.dx, self.dy, self.dz, self.k_surf = sim.dx, sim.dy, sim.dz, sim.k_surf
+        self.dx, self.dy, self.dz, self.k_surf, self.k_top = sim.dx, sim.dy, sim.dz, sim.k_surf, sim.k_top
 
     def _u(self, a):
         return unfold(a, *self.m)

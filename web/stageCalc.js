@@ -16,6 +16,7 @@ import { pairOf, metrics, verdict, judgeOpts, echoChoices } from './compareViews
 import { heatKey, decodeHeat } from './heatViews.js';
 import { parseConds, condRow, condKey } from './condViews.js';
 import { checkPanel } from './checks.js';
+import { cellsButton } from './cellCheck.js';
 
 export function matsCfg(app) {
   const c = app.cell, out = {};
@@ -417,7 +418,7 @@ function renderLeft(app) {
   const estEl = h('div', { class: 'small muted', style: 'margin-top:6px' });
   const stale = h('div', { class: 'note', style: 'margin-top:8px' }, '보이는 결과는 이전 설정의 결과입니다 — 다시 계산하세요');
   const advEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' });
-  const chkEl = h('div');
+  const chkEl = h('div'), cellsEl = h('div');
   const refresh = () => {
     chkEl.replaceChildren(checkPanel(app, [], { busy }));
     const adv = rcwaAdvice(app);
@@ -434,6 +435,7 @@ function renderLeft(app) {
     descEl.textContent = d ? d.error || `${d.desc} — 계산 버튼이 정상 구조와 불량 구조를 함께 계산합니다 (판정은 4단계 불량 검사).` : '불량 구조 없음: 정상 구조만 계산합니다 (불량은 1단계 결함 케이스에서 그립니다).';
     btn1.textContent = `1D 계산 — 층별 평균${tag}${est ? ` (약 ${dur(est.t1)})` : ''}`;
     btn3.textContent = `3D 계산 — 실제 형상${tag}${est ? ` (약 ${dur(est.t3)})` : ''}`;
+    cellsEl.replaceChildren(cellsButton(app, busy, est?.t1));
     if (est) {
       const big = est.t3 > WARN_T || est.mem3 > WARN_M;
       estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}칸 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 칸 × ${Math.round(est.steps).toLocaleString()} 스텝 · 3D 메모리 약 ${bytes(est.mem3)}`,
@@ -473,7 +475,7 @@ function renderLeft(app) {
         h('button', { class: (C.optGroup || 0) === v ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'optGroup', v) }, l)))) : null,
     advEl,
     h('h3', {}, '계산'),
-    chkEl,
+    chkEl, cellsEl,
     h('div', { style: 'display:grid;gap:6px' },
       h('button', { disabled: busy, onclick: () => runCalc(app, 'optics') }, `빛 흡수 · 측정 감도만 (RCWA)${hasDefect(app) ? ` — ${whichOf(app) === 'def' ? '불량' : '정상'} 구조` : ''}`),
       btn1, btn3),
