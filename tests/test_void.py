@@ -2,7 +2,8 @@
 
   python tests/test_void.py
 Both programs left the edges at the inner corners of a void without shear stiffness until 2026-12-29: 1.47, 1.22, 1.12 x the exact size here
-for a radius of 3, 5, 8 cells. What is left is mostly the ball itself, drawn cell by cell: 20, 5, 2 % too large.
+for a radius of 3, 5, 8 cells, then 1.15, 1.07, 1.03 x because the ball itself, drawn in whole cells, was 20, 5, 2 % too large. Now a cell that the
+wall runs through counts for what it holds (phonon/mix.py).
 """
 import os
 import sys
@@ -13,13 +14,14 @@ sys.path[:0] = [os.path.join(os.path.dirname(__file__), '..'), os.path.dirname(_
 import ball  # noqa: E402
 from phonon import fdtd as F  # noqa: E402
 from phonon import materials as M  # noqa: E402
+from phonon import mix as MX  # noqa: E402
 from phonon.structure import Grid  # noqa: E402
 
 A = 100e-9                                                       # radius (m); depth of the ball, where the wave starts, half the period, in radii
 DEEP, START, HALF, END = 33, 16, 15, 22
 MAT = M.get('ox')
 vL, vT = MAT.vL, MAT.vT
-TOL = {3: 0.18, 5: 0.09, 8: 0.06}
+TOL = {2: 0.05, 3: 0.04, 5: 0.05}
 
 
 def wave(t):
@@ -34,13 +36,25 @@ def points(n):
     return {'back': ('z', 0, -3 * n), 'slanted': ('z', q, -q), 'aside': ('z', 3 * n, 0)}
 
 
-def run(n, hollow):
+def ball_cells(ids, n, s=8):
+    """What the cells hold in 16ths, as web/mix.js has it: a quarter of a ball of n cells, its middle at depth DEEP n."""
+    k0, m = (DEEP - 1) * n - 1, n + 1
+    x, z = (np.arange(m * s) + 0.5) / s / n, (np.arange((2 * n + 2) * s) + 0.5) / s / n - 1 - 1 / n
+    full = (z[:, None, None] ** 2 + x[:, None] ** 2 + x ** 2 >= 1).reshape(2 * n + 2, s, m, s, m, s).mean((1, 3, 5))
+    q = np.round(full * 16).astype(int)
+    mix = ids.astype(np.uint16)
+    mix[k0:k0 + 2 * n + 2, :m, :m] = np.where(q == 0, 0, np.where(q == 16, 1, q + 1))
+    return MX.settle(mix, np.array([[0, 0], [1, 0]] + [[v / 16, 0] for v in range(1, 16)]))
+
+
+def run(n, hollow, shares=True):
     h, N, nz = A * 1e9 / n, HALF * n if hollow else 4, (DEEP + 6) * n
     ids = np.ones((nz, N, N), np.uint8)
     if hollow:
         x, z = (np.arange(N) + 0.5) / n, (np.arange(nz) + 0.5) / n - DEEP
         ids[z[:, None, None] ** 2 + x[:, None] ** 2 + x ** 2 < 1] = 0
-    s = F.Sim(Grid(ids, ['ox'], h, h, h), optics='simple', atten=0)
+    mix, parts = ball_cells(ids, n) if hollow and shares else (None, None)
+    s = F.Sim(Grid(ids, ['ox'], h, h, h, mix=mix, parts=parts), optics='simple', atten=0)
     if hollow:
         s.mirror = (True, True)                                  # a quarter
     z = ((np.arange(s.nz) - s.k_surf + 0.5) / n - DEEP) * A      # of the cells; vz half a cell lower and half a step earlier

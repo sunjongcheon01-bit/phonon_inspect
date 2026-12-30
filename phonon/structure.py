@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import mix as MX
+
 
 @dataclass
 class Grid:
@@ -24,6 +26,8 @@ class Grid:
     hz: float
     name: str = ''
     info: dict = field(default_factory=dict)
+    mix: np.ndarray = None      # (nz, ny, nx) rows of parts, for the elastic part (mix.py); None: the cells are what ids says
+    parts: np.ndarray = None
 
     @property
     def shape(self):
@@ -85,7 +89,8 @@ def load_vox(path):
     with open(path, 'r', encoding='utf-8') as f:
         d = json.load(f)
     ids = np.frombuffer(base64.b64decode(d['ids']), dtype=np.uint8).reshape(d['nz'], d['ny'], d['nx']).copy()
-    return Grid(ids, list(d['mats']), d['hx'], d['hy'], d['hz'], name=d.get('name', str(path)),
+    mix, parts = MX.load(d.get('mix'), ids, len(d['mats']))
+    return Grid(ids, list(d['mats']), d['hx'], d['hy'], d['hz'], mix=mix, parts=parts, name=d.get('name', str(path)),
                 info={'source': d.get('source'), 'W': d['W'], 'D': d['D'], 'defectCase': d.get('defectCase')})
 
 

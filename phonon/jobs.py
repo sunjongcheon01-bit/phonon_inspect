@@ -44,7 +44,10 @@ def b64f(a):
 def grid_from_vox(d):
     from .structure import Grid
     ids = np.frombuffer(base64.b64decode(d['ids']), dtype=np.uint8).reshape(d['nz'], d['ny'], d['nx']).copy()
-    return Grid(ids, list(d['mats']), d['hx'], d['hy'], d['hz'], name=d.get('name', ''), info={'over': float(d.get('over') or 0)})
+    from .mix import load
+    over = float(d.get('over') or 0)
+    mix, parts = load(d.get('mix'), ids, len(d['mats']), over > 0)
+    return Grid(ids, list(d['mats']), d['hx'], d['hy'], d['hz'], name=d.get('name', ''), info={'over': over}, mix=mix, parts=parts)
 
 
 def apply_materials(cfg):
@@ -496,7 +499,8 @@ def worker_super(req, q):
         def mk(g, maps, mirror):
             if not any(mirror):
                 return F.Sim(g, wl=pump, probe_wl=probe, optics='rcwa', optmaps=maps, atten=atten, fluence=flu), None
-            gq = Grid(S.crop(g.ids, mx, my, X0, Y0, NX, NY), g.mats, g.hx, g.hy, g.hz, name=g.name, info=dict(g.info or {}))
+            gq = Grid(S.crop(g.ids, mx, my, X0, Y0, NX, NY), g.mats, g.hx, g.hy, g.hz, name=g.name, info=dict(g.info or {}),
+                      mix=None if g.mix is None else S.crop(g.mix, mx, my, X0, Y0, NX, NY), parts=g.parts)
             sq = F.Sim(gq, wl=pump, probe_wl=probe, optics='rcwa', optmaps=S.crop_maps(maps, mx, my, X0, Y0, NX, NY), atten=atten, fluence=flu)
             sq.mirror = (mx, my)
             return sq, S.Mirrored(sq, mx, my, X0, Y0)

@@ -16,6 +16,7 @@ lateral spread of the defect's echo; otherwise the result is "one defect in ever
 import numpy as np
 
 from . import fdtd as F
+from . import mix as MX
 from .structure import Grid
 
 N_AIR, SUB_EXTRA = 3, 300.0          # as fdtd.Sim's defaults (the maps must be on the same padded grid)
@@ -38,7 +39,7 @@ def merge_mats(gA, gB):
         if m not in mats:
             mats.append(m)
         lut[i + 1] = mats.index(m) + 1
-    return mats, gA.ids, lut[gB.ids]
+    return mats, gA.ids, lut[gB.ids], MX.common(gA, gB, mats, lut)
 
 
 def tile(a, N, centre=None):
@@ -135,21 +136,25 @@ def cut_depth(gA, gB, margin_nm=300.0):
     a, b = gA.ids[:nz], gB.ids[:nz]
     if a.shape != b.shape:
         return gA, gB, None
-    diff = np.where(np.any(a != b, axis=(1, 2)))[0]
+    ma, mb, _ = merge_mats(gA, gB)[3]
+    d = a != b if ma is None else (a != b) | (ma[:nz] != mb[:nz])
+    diff = np.where(np.any(d, axis=(1, 2)))[0]
     if not len(diff):
         return gA, gB, None
     kc = min(nz, int(diff[-1]) + 1 + int(round(margin_nm / gA.hz)))
     if kc >= nz:
         return gA, gB, None
-    mk = lambda g: Grid(g.ids[:kc].copy(), g.mats, g.hx, g.hy, g.hz, name=g.name, info=dict(g.info or {}))
+    mk = lambda g: Grid(g.ids[:kc].copy(), g.mats, g.hx, g.hy, g.hz, name=g.name, info=dict(g.info or {}),
+                        mix=None if g.mix is None else g.mix[:kc].copy(), parts=g.parts)
     return mk(gA), mk(gB), kc * gA.hz
 
 
 def grids(gA, gB, N):
     """Reference supercell (all reference cells) and defect supercell (centre cell from gB), on one material list."""
-    mats, a, b = merge_mats(gA, gB)
-    ref = Grid(tile(a, N), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} ref', info=dict(gA.info or {}))
-    dfc = Grid(tile(a, N, b), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} centre defect', info=dict(gA.info or {}))
+    mats, a, b, (ma, mb, parts) = merge_mats(gA, gB)
+    t = lambda c=None: None if ma is None else tile(ma, N, c)
+    ref = Grid(tile(a, N), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} ref', info=dict(gA.info or {}), mix=t(), parts=parts)
+    dfc = Grid(tile(a, N, b), mats, gA.hx, gA.hy, gA.hz, name=f'{N}x{N} centre defect', info=dict(gA.info or {}), mix=t(mb), parts=parts)
     return ref, dfc
 
 
@@ -184,7 +189,7 @@ def mirror_axes(g, sgA, sgB, maps, N):
     def ok(ax, X0, n):
         if n % 2 or N * n < 4:
             return False
-        arrs = [sgA.ids, sgB.ids, pump['q'], np.real(probe['Wpe']), np.imag(probe['Wpe']), np.real(probe['Wif']), np.imag(probe['Wif'])]
+        arrs = [*(g.mix for g in (sgA, sgB) if g.mix is not None), sgA.ids, sgB.ids, pump['q'], np.real(probe['Wpe']), np.imag(probe['Wpe']), np.real(probe['Wif']), np.imag(probe['Wif'])]
         if not all(_mirror_ok(np.asarray(x), ax, X0) for x in arrs):
             return False
         for k, a in (('Wsx', 2), ('Wsy', 1)):                 # on faces, and odd across the plane they move through

@@ -20,11 +20,13 @@ A 1D effective-medium run is the same solver on a 1 x 1 lateral grid with latera
 """
 import os
 import time
+from dataclasses import replace
 
 import numpy as np
 
 from . import kernels as KN
 from . import materials as M
+from . import mix as MX
 
 NM = 1e-9
 # Electronic (deformation-potential) generation in Si-type semiconductors (materials.ELEC): set per job from
@@ -94,6 +96,14 @@ def pad_ids(grid, n_air=3, sub_extra=300.0, sponge=250.0):
         top = int(round(sponge / hz))
         return np.concatenate([np.repeat(ids[:1], top, axis=0), ids, np.repeat(ids[-1:], nsub, axis=0)]), top
     return np.concatenate([np.zeros((n_air,) + ids.shape[1:], ids.dtype), ids, np.repeat(ids[-1:], nsub, axis=0)]), n_air
+
+
+def pad_mix(grid, *a):
+    """Grid.mix padded like pad_ids, with whole cells (rows 1.. n of the table are the materials alone)."""
+    out, top = pad_ids(grid, *a)
+    out = out.astype(grid.mix.dtype)
+    out[top:top + len(grid.mix)] = grid.mix
+    return out
 
 
 def buried(grid):
@@ -221,13 +231,19 @@ class Sim:
         probe_wl = probe_wl or wl
         hz = grid.hz
         self.nsp = int(round(sponge / hz))
+        n_pad = n_air
         ids, n_air = pad_ids(grid, n_air, sub_extra, sponge)
         self.buried = buried(grid)
         self.nsp_top = n_air if self.buried else 0              # absorbing layer at the top of a buried window
         self.k_surf = n_air
         self.k_top = n_air if self.buried else n_air - 1        # row of uz that is the surface itself (uz lies below its cell)
         self.ids = ids
+        self._fill = None                                        # filled share of the surface cells, when some are shared
         P = _props(grid, wl, probe_wl)
+        mix = None if grid.mix is None else pad_mix(grid, n_pad, sub_extra, sponge)
+        T = None if mix is None else MX.table(grid.parts, P)
+        if mix is not None and not effective_1d:
+            self._fill = T['fill'][mix[self.k_surf]].astype(np.float32)
         dt_ = np.float32 if f32 else np.float64
         self.dx, self.dy, self.dz = grid.hx * NM, grid.hy * NM, hz * NM
         # pump strength: fluence [mJ/cm^2] -> absolute temperature rise dT = F q / (rho c) (q: absorbed energy density per
@@ -262,6 +278,8 @@ class Sim:
                 cnt = np.maximum(f * ncell, 1e-30)                  # voxels per row and material
                 dTrm = pump['qm'] / cnt * Fq / P['cv']              # mean rise of each material in each row
                 self.dTmean = float((pump['qm'] * dTrm).sum() / (pump['qm'].sum() or 1.0))
+            if mix is not None:
+                rho, lam, mu, tauv, s0 = self._mix_1d(ids, mix, T, l2m_t, s0, atten, pump['qm'])
             nidx, pe = col(f @ P['nidx']), col(f @ P['pe'])
             dV, dA = grid.hx * grid.hy * hz, grid.hx * grid.hy
             self.Dpe = col(probe['Spe'] * dV).astype(np.complex64)
@@ -324,10 +342,40 @@ class Sim:
             tauv = av(tauv * (lam + 2 * mu)) / np.maximum(av(lam + 2 * mu), 1e-30)   # averaged viscous modulus
             rho, lam, mu, s0, nidx, pe = av(rho), av(lam), av(mu), av(s0), av(nidx), av(pe)
             self.dx = self.dy = 1.0
+            if mix is not None:
+                nm1 = len(grid.mats) + 1
+                qm = np.stack([np.bincount(a.ravel(), weights=b.ravel(), minlength=nm1) for a, b in zip(ids, q)])
+                rho, lam, mu, tauv, s0 = self._mix_1d(ids, mix, T, P['lam'] + 2 * P['mu'], s0, atten, qm)
         cr = None
         if not effective_1d and not np.array_equal(P['c13'], P['lam']):       # crystalline Si (materials.cubic)
             cr = P['c13'][ids], (P['D'][ids] if P['D'].any() else None)
+        if mix is not None and not effective_1d:
+            s0 = s0 * self._heated(ids, mix, T, P['lam'] + 2 * P['mu'])
+            rho, mu, tauv = T['rho'][mix], T['mu'][mix], T['tau'][mix] * atten
+            lam = (T['M'] - 2 * T['mu'])[mix]                         # (c33 = lam + 2 mu below; c13 comes apart)
+            cr = T['c13'][mix], (T['D'][mix] if T['D'].any() else None)
         self._setup(rho, lam, mu, s0, tauv, nidx, pe, dt_, cfl, atten, grid, k0, cr)
+
+    @staticmethod
+    def _heated(ids, mix, T, M0):
+        """The light heats whole cells (ids); what the source of a shared cell is multiplied by, so that the energy stays the same. Stacked:
+        the thermal strain stays (stress over stiffness); side by side: the stress stays. M0: c33 of each material."""
+        a, b = np.unique(ids.astype(np.int64) * len(T['M']) + mix, return_inverse=True)
+        m, c = a // len(T['M']), a % len(T['M'])
+        f = T['w'][c] * T['M'][c] / np.where(M0[m] > 0, M0[m], 1) + 1 - T['w'][c]
+        return np.where((m == 0) | (T['M'][c] == 0), 0.0, f).astype(np.float32)[b.reshape(ids.shape)]
+
+    @classmethod
+    def _mix_1d(cls, ids, mix, T, M0, s0, atten, qm):
+        """rho, lam, mu, tau, source of the laterally averaged run. qm: absorbed energy per row and material, the weights of the source."""
+        r = lambda c: MX.rows(mix, c).reshape(-1, 1, 1)
+        M, mu, n = r(T['M']), r(T['mu']), qm.shape[1]
+        h = np.stack([[np.bincount(a.ravel(), b, n), np.bincount(a.ravel(), minlength=n)] for a, b in
+                      ((ids[k], cls._heated(ids[k], mix[k], T, M0).ravel()) for k in range(len(ids)))])      # (row, sum | count, material)
+        w = np.where(qm.sum(1, keepdims=True) > 0, qm / np.maximum(h[:, 1], 1), 1.0)
+        w[:, 0] = 0
+        s0 = s0 * ((w * h[:, 0]).sum(1) / np.maximum((w * h[:, 1]).sum(1), 1e-300)).reshape(-1, 1, 1)
+        return r(T['rho']), M - 2 * mu, mu, r(T['tau'] * T['M']) / np.maximum(M, 1e-30) * atten, s0
 
     # ---- electronic (deformation-potential) source ----
     @staticmethod
@@ -630,13 +678,18 @@ class Sim:
     def strain(self):
         return self._dzm(self.uz) / self.dz                         # eta_zz at cell centres
 
+    def _surface(self):
+        """Mean motion of the surface; a cell partly filled counts for its filled part."""
+        u = self.uz[self.k_top]
+        return float(u.mean() if self._fill is None else (u * self._fill).mean())
+
     def _record(self, T, dR, us, etaz):
         dw = self.wall_signal()
         if self.walls:
             self.wall_rec.append(dw)
         if self._nb and self._rec_nb:
-            dR.append(float(KN.record(self.uz, self.dpe_re, self.dif_re, 1.0 / self.dz, self._rows)) + dw)
-            us.append(float(self.uz[self.k_top].mean()))
+            dR.append(float(KN.record(self.uz, self.dpe_re, self.dif_re, 1.0 / self.dz, self._rows, self.ids, self._fill is not None)) + dw)
+            us.append(self._surface())
             etaz.append(self._rows.astype(np.float32))
             T.append(self.t * 1e12)
             return
@@ -646,7 +699,9 @@ class Sim:
         else:
             prof = (self.pe * eta).mean(axis=(1, 2))           # <dEps>(z)
             dR.append(float(np.real(1j * self.k0 * np.sum(prof * self.E2) * self.dz)))
-        us.append(float(self.uz[self.k_top].mean()))
+        us.append(self._surface())
+        if self._fill is not None:
+            eta = eta * (self.ids > 0)
         etaz.append(eta.mean(axis=(1, 2)).astype(np.float32))
         T.append(self.t * 1e12)
 

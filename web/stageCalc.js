@@ -9,14 +9,14 @@
 import { h, hashOf } from '/optic/web/core/util.js';
 import { renderCenter } from './calcViews.js';
 import { acKey, missingMats } from './stageCell.js';
-import { voxFile } from './voxel.js';
+import { voxFile, narrow } from './voxel.js';
 import { runJob, pollJob, decodeRun, decodeOptics, checkOrphans } from './jobs.js';
 import { calcOf, defOf, setCalc, setDef, defectDef, hasDefect, resultKey, speed, timeStep } from './settings.js';
 import { pairOf, metrics, verdict, judgeOpts, echoChoices } from './compareViews.js';
 import { heatKey, decodeHeat } from './heatViews.js';
 import { parseConds, condRow, condKey } from './condViews.js';
 import { checkPanel } from './checks.js';
-import { cellsButton } from './cellCheck.js';
+import { cellsButton, wideButton } from './cellCheck.js';
 
 export function matsCfg(app) {
   const c = app.cell, out = {};
@@ -435,7 +435,7 @@ function renderLeft(app) {
     descEl.textContent = d ? d.error || `${d.desc} — 계산 버튼이 정상 구조와 불량 구조를 함께 계산합니다 (판정은 4단계 불량 검사).` : '불량 구조 없음: 정상 구조만 계산합니다 (불량은 1단계 결함 케이스에서 그립니다).';
     btn1.textContent = `1D 계산 — 층별 평균${tag}${est ? ` (약 ${dur(est.t1)})` : ''}`;
     btn3.textContent = `3D 계산 — 실제 형상${tag}${est ? ` (약 ${dur(est.t3)})` : ''}`;
-    cellsEl.replaceChildren(cellsButton(app, busy, est?.t1));
+    cellsEl.replaceChildren(cellsButton(app, busy, est?.t1), ...(narrow(app.cell?.ref) < Infinity ? [wideButton(app, busy)] : []));
     if (est) {
       const big = est.t3 > WARN_T || est.mem3 > WARN_M;
       estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}칸 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 칸 × ${Math.round(est.steps).toLocaleString()} 스텝 · 3D 메모리 약 ${bytes(est.mem3)}`,

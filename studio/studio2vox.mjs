@@ -105,11 +105,19 @@ for (let k = 0; k < nz; k++) {
     if (polys.length) fill(polys, plane, mats.indexOf(s.mat) + 1);
   });
 }
+// boundaries through the cells (web/mix.js)
+const { Mixer, mixFile } = await import(pathToFileURL(path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'web', 'mix.js')).href);
+const mixer = new Mixer({ nx, ny, nz, hx, hy, hz, zTop, x0: 0, y0: 0, W, D, nm: mats.length, ids,
+  solids: st.solids.map((s, i) => ({ id: mats.indexOf(s.mat) + 1, z0: boxes[i].min[2], z1: boxes[i].max[2] })),
+  slice: (i, z) => { const cs = st.solids[i].m.slice(z), polys = polysOf(cs); cs.delete(); return polys; } });
+const tm = Date.now();
+for (let k = 0; k < nz; k++) mixer.layer(k);
+console.error(`boundaries through ${mixer.at.length} voxels, ${mixer.rows.length} kinds (${((Date.now() - tm) / 1000).toFixed(1)} s)`);
 const out = {
   format: 'phonon_inspect.vox/1', source: args.project || `template:${args.template}`, name: P.name,
   defectCase: items.length ? items.map(d => d.kind).join(',') : null,
   W, D, nx, ny, nz, hx, hy, hz, zTop, zBot, mats,          // ids: 0 = void, m = mats[m-1]
-  ids: Buffer.from(ids).toString('base64'),
+  ids: Buffer.from(ids).toString('base64'), ...mixFile(mixer.result()),
 };
 const o = args.out || 'out/studio.vox.json';
 fs.mkdirSync(path.dirname(o), { recursive: true });

@@ -132,8 +132,9 @@ if AVAILABLE:
             u[n] += dt * f[idx[n]]
 
     @njit(parallel=True, fastmath=True, cache=True)
-    def record(uz, dpe_re, dif_re, idz, rows):
-        """sum(Re(Dpe) eta) + sum(Re(Dif) uz) and the lateral mean of eta per row (written to rows)."""
+    def record(uz, dpe_re, dif_re, idz, rows, ids, part):
+        """sum(Re(Dpe) eta) + sum(Re(Dif) uz) and the lateral mean of eta per row (written to rows).
+        part: some cells are shared (mix.py); then only cells whose middle is filled (ids) count in that mean."""
         nz, ny, nx = uz.shape
         acc = np.zeros(nz)
         for k in prange(nz):
@@ -143,7 +144,8 @@ if AVAILABLE:
                 for i in range(nx):
                     e = (uz[k, j, i] - (uz[k - 1, j, i] if k > 0 else 0.0)) * idz
                     a += dpe_re[k, j, i] * e + dif_re[k, j, i] * uz[k, j, i]
-                    m += e
+                    if not part or ids[k, j, i] > 0:
+                        m += e
             acc[k] = a
             rows[k] = m / (nx * ny)
         return acc.sum()

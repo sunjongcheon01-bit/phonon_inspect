@@ -2,8 +2,9 @@
 // stage-3 and stage-4 panels, each with a traffic light and, where there is an obvious fix, a button that applies it.
 //   structure / cell   the area does not wrap (seam at the periodic boundary), no repeat found
 //   materials          a material without acoustic properties
-//   thin films         thinner than 3 depth voxels (they vanish or alias); fewer than 12: the echoes' size and shape are off, asks
+//   thin films         thinner than 3 depth voxels (they vanish or alias); fewer than 12 (also across a pattern): the echoes' size and shape are off, asks
 //                      for the check with half the voxel (cellCheck.js) and then shows what it found
+//   defect             thinner than 4 voxels: its signal is off (an empty ball 4 across: 4 %, 2 across: 57 %; tests/test_void.py)
 //   optics             RCWA orders below the diffracted orders / the recommendation, cell much wider than the light
 //   time               the echo of the deepest interface arrives after the calculation time
 //   time step          the viscous limit shortens the time step with large attenuation / fine dz (stable, slower)
@@ -13,13 +14,15 @@
 // Extra items (stage 4: supercell vs spot) are passed in by the caller.
 import { h } from '/optic/web/core/util.js';
 import { missingMats, matProps } from './stageCell.js';
-import { thinFilms } from './voxel.js';
+import { thinFilms, narrow } from './voxel.js';
+import { defectSize } from './mix.js';
 import { calcOf, defectDef, setCalc, resultKey, timeStep } from './settings.js';
 import { rcwaAdvice, estimates } from './stageCalc.js';
 import { FEW, cellsSaid, runCells } from './cellCheck.js';
 
 const LV = { ok: ['✓', 'var(--ok-ink,#11734b)'], warn: ['!', 'var(--warn-ink,#8a5a00)'], bad: ['✕', 'var(--bad-ink,#a82424)'], info: ['·', 'var(--muted,#888)'] };
 const nameOf = (app, id) => app.P.materials.find(m => m.id === id)?.name || id;
+const SMALL = 4;                                                 // voxels across the defect
 const half = x => Math.max(0.5, Math.floor(x * 2) / 2);
 
 // depth (nm) of the deepest interface (a uniform substrate below it gives no echo), sampled on a few columns
@@ -77,6 +80,22 @@ export function checks(app, extra = []) {
   else if (few.size) {
     const [m, t] = [...few].sort((a, b) => a[1] - b[1])[0];
     out.push({ lv: 'warn', area: '셀 크기', text: `가장 얇은 막(${nameOf(app, m)} ${t.toFixed(0)} nm)이 깊이 복셀 ${Math.round(t / g.hz)}칸뿐입니다 — 메아리의 크기와 모양이 수십 % 다를 수 있음`, fix: ['작은 셀로 확인 (1D)', () => runCells(app)] });
+  }
+  // the width of the cells
+  const wide = cellsSaid(app, true), nw = narrow(g), dxFix = dx => (dx < Math.max(g.hx, g.hy) ? [`dx ${dx} nm로 (3D 약 ${Math.max(2, Math.round((g.hx / dx) ** 3))}배 느림)`, () => { cellC.dx = dx; app.changed('cell'); }] : null);
+  if (wide) out.push(wide.far ? { lv: 'warn', area: '가로 셀', text: `${wide.text} — 10% 넘게 달라져 가로 셀이 아직 큽니다`, fix: dxFix(half(cellC.dx / 2)) } : { lv: 'ok', area: '가로 셀', text: wide.text });
+  else if (nw < FEW) out.push({ lv: 'warn', area: '가로 셀', text: `가장 좁은 무늬가 가로 복셀 ${nw}칸(${(nw * g.hx).toFixed(0)} nm)뿐입니다 — 3D 메아리의 모양이 수십 % 다를 수 있음`, fix: ['가로 셀도 확인 (3D)', () => runCells(app, true)] });
+  // the defect
+  if (c.def) {
+    const s = c._defect ??= { of: defectSize(g, c.def) }, d = s.of;
+    if (!d) out.push({ lv: 'bad', area: '불량 크기', text: '정상과 불량의 복셀이 똑같습니다 — 불량이 계산 셀 밖에 있거나 복셀보다 훨씬 작습니다' });
+    else if (d.cells < SMALL - 0.05) {
+      const z = d.axis === 'z', want = half(d.nm / SMALL);
+      out.push({ lv: 'warn', area: '불량 크기', text: `불량의 두께 약 ${d.nm.toFixed(1)} nm가 ${z ? '깊이' : '가로'} 복셀 ${d.cells.toFixed(1)}칸뿐입니다 — 불량 신호의 크기가 수십 % 다를 수 있음`
+        + (d.empty && d.cells < 2 ? '. 2칸보다 얇은 빈틈은 통째로 비거나 메워집니다' : '') + (d.seen ? '' : '. 빛 계산에는 이 불량이 나타나지 않습니다'),
+        tip: `불량이 ${SMALL}칸 이상이면 둥근 보이드에서 되돌아오는 신호의 크기가 이론과 4% 안으로 맞고(파형은 13% 다름), 2칸이면 57% 큽니다`,
+        fix: z ? dzFix(want) : dxFix(want) });
+    } else out.push({ lv: 'ok', area: '불량 크기', text: `불량의 두께가 복셀 ${d.cells.toFixed(1)}칸 (${d.nm.toFixed(0)} nm)` });
   }
   // the viscous limit on the time step (stable, but slower)
   const dc = dtCost(app, g);

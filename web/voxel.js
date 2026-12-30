@@ -8,6 +8,7 @@
 // ids[(k * ny + j) * nx + i], k = 0 at the top, 0 = void, m = mats[m - 1].
 import { slicePolys } from '/optic/web/model/cell.js';
 import { tick } from '/optic/web/core/util.js';
+import { Mixer, mixFile } from './mix.js';
 
 // Smallest lattice vectors along x and along y (for a rectangular periodic cell), or null.
 export function rectCell(a1, a2) {
@@ -59,12 +60,16 @@ export async function voxelize(state, W, D, region, dx, dz, progress, win) {
   const nz = Math.max(1, Math.round((zTop - zBot) / dz)), hz = (zTop - zBot) / nz;
   const mats = [...new Set(state.solids.map(s => s.mat))];
   const ids = new Uint8Array(nx * ny * nz);
+  const mixer = new Mixer({ nx, ny, nz, hx, hy, hz, zTop, x0, y0, W, D, nm: mats.length, ids,
+    solids: state.solids.map(s => { const b = s.m.boundingBox(); return { id: mats.indexOf(s.mat) + 1, z0: b.min[2], z1: b.max[2] }; }),
+    slice: (i, z) => slicePolys({ solids: [state.solids[i]] }, z)[0]?.polys || [] });
   for (let k = 0; k < nz; k++) {
     const z = zTop - (k + 0.5) * hz, plane = ids.subarray(k * nx * ny, (k + 1) * nx * ny);
     for (const { mat, polys } of slicePolys(state, z)) fillPlane(polys, plane, nx, ny, hx, hy, x0, y0, W, D, mats.indexOf(mat) + 1);
+    mixer.layer(k);
     if (k % 40 === 39) { progress?.(k / nz); await tick(); }
   }
-  return { nx, ny, nz, hx, hy, hz, zTop, zBot, mats, ids, region, W, D, over: from, sTop: state.top };
+  return { nx, ny, nz, hx, hy, hz, zTop, zBot, mats, ids, mix: mixer.result(), region, W, D, over: from, sTop: state.top };
 }
 
 // Thinnest film along z between two different solids (excluding the top surface and the bottom), per material pair.
@@ -87,10 +92,41 @@ export function thinFilms(g, minCells = 3) {
   return out;
 }
 
+// Voxels across the narrowest pattern (a hole, a line, a wall): in each row, a material's width where it is widest, the shorter of along x and
+// along y; the area repeats. Infinity: flat films only.
+export function narrow(g) {
+  if (!g) return Infinity;
+  if (g._narrow) return g._narrow;
+  const { nx, ny, nz, ids } = g, n = nx * ny, len = [new Uint16Array(n), new Uint16Array(n)];
+  let out = Infinity, was = -1;
+  const run = (o, step, count, res, base) => {
+    let s = 0;
+    while (s < count && ids[o + s * step] === ids[o + ((s + count - 1) % count) * step]) s++;
+    if (s === count) { for (let i = 0; i < count; i++) res[base + i * step] = 65535; return; }
+    for (let i = 0; i < count;) {
+      let l = 1;
+      while (i + l < count && ids[o + ((s + i + l) % count) * step] === ids[o + ((s + i) % count) * step]) l++;
+      for (let q = 0; q < l; q++) res[base + ((s + i + q) % count) * step] = l;
+      i += l;
+    }
+  };
+  for (let k = 0; k < nz; k++) {
+    const o = k * n;
+    if (was >= 0) { let same = true; for (let q = 0; q < n && same; q++) same = ids[o + q] === ids[was + q]; if (same) continue; }
+    was = o;
+    for (let j = 0; j < ny; j++) run(o + j * nx, 1, nx, len[0], j * nx);
+    for (let i = 0; i < nx; i++) run(o + i, nx, ny, len[1], i);
+    const max = new Uint16Array(g.mats.length + 1);
+    for (let q = 0; q < n; q++) max[ids[o + q]] = Math.max(max[ids[o + q]], Math.min(len[0][q], len[1][q]));
+    for (const v of max) if (v && v < 65535) out = Math.min(out, v);
+  }
+  return (g._narrow = out);
+}
+
 // Base64 of the ids for the server (U-b) and the studio2vox file format.
 export function voxFile(g, name) {
   let s = '';
   for (let i = 0; i < g.ids.length; i += 0x8000) s += String.fromCharCode.apply(null, g.ids.subarray(i, i + 0x8000));
   return { format: 'phonon_inspect.vox/1', source: 'web', name, W: g.region.Lx, D: g.region.Ly, nx: g.nx, ny: g.ny, nz: g.nz,
-    hx: g.hx, hy: g.hy, hz: g.hz, zTop: g.zTop, zBot: g.zBot, over: g.over || 0, mats: g.mats, ids: btoa(s) };
+    hx: g.hx, hy: g.hy, hz: g.hz, zTop: g.zTop, zBot: g.zBot, over: g.over || 0, mats: g.mats, ids: btoa(s), ...mixFile(g.mix) };
 }
