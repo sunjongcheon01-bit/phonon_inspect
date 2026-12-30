@@ -96,6 +96,14 @@ app.changed = (kind, opts = {}) => {
   if (opts.rerender !== false) renderStage();
 };
 
+async function loadEngine() { const w = await ManifoldModule(); w.setup(); initManifold(w); }
+// Out of memory (4 GB, whatever the PC has) the geometry engine is unusable: load it afresh. Every structure made before is gone with it.
+async function freshEngine() { tray.start('메모리 한도에 닿아 형상 엔진을 다시 불러오는 중'); app.build = null; app.buildKey = null; app.cell = null; app.cellKey = null; await loadEngine(); }
+// Another structure beside the one that is open (a changed variable). When it does not fit, the open one is built again before the error goes on.
+app.buildOther = async (P, items) => {
+  try { return await buildProject(P, items); }
+  catch (e) { if (e.outOfMemory) { await freshEngine(); await app.ensureBuild(); } throw e; }
+};
 app.ensureBuild = async () => {
   const key = buildKey(app.P);
   if (app.build && app.buildKey === key) return app.build;
@@ -106,13 +114,19 @@ app.ensureBuild = async () => {
   renderFlow();
   app.buildPromise = (async () => {
     try {
-      const res = await buildProject(app.P, activeCase(app.P).items, { progress: f => tray.progress(f), cancelled: () => job.cancelled || app.buildPending });
+      const run = stop => buildProject(app.P, activeCase(app.P).items, { progress: f => tray.progress(f), cancelled: () => job.cancelled || app.buildPending, stop });
+      // out of memory: the structure before took up some too, so try the whole once more; then up to the step that did not fit
+      let stop = null, full = !app.build, res;
+      for (;;) {
+        try { res = await run(stop); break; }
+        catch (e) { if (!e.outOfMemory || stop) throw e; if (full) stop = { ...e.outOfMemory }; full = true; await freshEngine(); }
+      }
       if (res) {
         freeBuild(app.build);
         app.build = res; app.buildKey = key; app.buildErr = null;
         if (app.cell) { app.cell.state = res.ref[res.ref.length - 1]; }
         const n = Object.keys(res.errors).length, nd = activeCase(app.P).items.filter(d => d.on !== false).length;
-        tray.done(n ? `구조 완료 · 오류 ${n}건` : `구조 완료 · ${res.ref.length}단계${nd ? ` · 불량 ${nd}개` : ''}`);
+        res.stop ? tray.error(res.stop.def ? '메모리 한도 · 불량 구조를 만들지 못했습니다' : `메모리 한도 · ${res.stop.i + 1}단계에서 멈췄습니다`) : tray.done(n ? `구조 완료 · 오류 ${n}건` : `구조 완료 · ${res.ref.length}단계${nd ? ` · 불량 ${nd}개` : ''}`);
       } else tray.done('구조 계산 취소됨');
     } catch (e) {
       app.buildErr = e.message; freeBuild(app.build); app.build = null; app.buildKey = null; app.cell = null; app.cellKey = null;
@@ -140,6 +154,7 @@ app.ensureCell = async () => {
   renderFlow();
   app.cellPromise = (async () => {
     try {
+      if (b.stop) throw new Error('구조가 메모리 한도로 끝까지 만들어지지 않았습니다. 구조 단계에서 적층 수나 영역을 줄이세요');
       const C = app.P.phonon.cell, st = b.ref[b.ref.length - 1];
       const { region, det, center, note } = chooseCell(app.P, st, b);
       const half = f => tray.progress(f);
@@ -238,7 +253,7 @@ app.buildVariant = async (overrides, withDefect = false, dz = app.P.phonon.cell.
     if (!x) throw new Error('구조 변수가 없습니다: ' + n);
     x.v = String(v);
   }
-  const b = await buildProject(P2, withDefect ? activeCase(P2).items : []);
+  const b = await app.buildOther(P2, withDefect ? activeCase(P2).items : []);
   if (!b) throw new Error('구조를 만들지 못했습니다');
   try {
     if (Math.abs(b.W - cell.ref.W) > 1e-6 || Math.abs(b.D - cell.ref.D) > 1e-6) throw new Error('변수를 바꾸면 영역 W × D가 달라집니다 — 영역을 바꾸지 않는 변수만 쓸 수 있습니다');
@@ -436,8 +451,7 @@ async function boot() {
   renderFlow();
   tray.start('형상 엔진 불러오는 중', false);
   try {
-    const wasm = await ManifoldModule();
-    wasm.setup(); initManifold(wasm);
+    await loadEngine();
   } catch (e) { tray.error('형상 엔진을 불러오지 못했습니다 (optic_RCWA_inspect 경로 확인): ' + (e.message || e)); console.error(e); return; }
   try { app.server = await (await fetch('/api/info')).json(); } catch { app.server = null; }
   app.ready = true;

@@ -1,6 +1,6 @@
 // Defect steps: local changes inserted between process steps. Each kind edits the build context with the same
 // helpers the Studio engine uses, so later process steps (fill, etch, CMP, coat, ...) act on the defect too.
-import { ev, mf, R, box, addSolid, voidMinus, voidPlus, subtractFrom, pushBand, buildBands, ZC } from './studio.js';
+import { ev, mf, R, box, addSolid, voidMinus, voidPlus, subtractFrom, pushBand, buildBands, realTop, ZC } from './studio.js';
 
 export const DEFECT_KINDS = {
   particle: { label: '파티클', desc: '표면 위(또는 지정 높이)에 놓인 구/박스. 이후 막이 덮으면 매립 파티클이 됩니다.' },
@@ -130,6 +130,25 @@ function skipStep(ctx, p, E) {
   return [b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]];
 }
 
+// One hole out of the solids found around (x, y): the piece nearest to that point, and the pieces that lie in the same
+// hole (films inside one another), so that neighbours within the search radius stay as they are.
+function nearestHole(list, x, y) {
+  const bs = list.map(m => { const { min: a, max: b } = m.boundingBox(); return { m, a, b, d: Math.hypot(Math.max(a[0] - x, 0, x - b[0]), Math.max(a[1] - y, 0, y - b[1])), c: Math.hypot((a[0] + b[0]) / 2 - x, (a[1] + b[1]) / 2 - y) }; });
+  const p = bs.reduce((q, s) => (s.d < q.d - 1e-3 || (s.d < q.d + 1e-3 && s.c < q.c) ? s : q)), area = s => (s.b[0] - s.a[0]) * (s.b[1] - s.a[1]);
+  const over = (s, t) => Math.max(0, Math.min(s.b[0], t.b[0]) - Math.max(s.a[0], t.a[0])) * Math.max(0, Math.min(s.b[1], t.b[1]) - Math.max(s.a[1], t.a[1]));
+  return bs.filter(s => s === p || over(s, p) > 0.5 * Math.min(area(s), area(p))).map(s => s.m);
+}
+// The parts of the empty space v that reach highest: open to the surface. A mouth closed by a film can have a sheet of no
+// thickness left up to the surface; it does not count.
+function openParts(v) {
+  const comps = v.decompose().map(R).filter(m => m.volume() > 1e-3).map(m => { const z = realTop(m); return z < m.boundingBox().max[2] - 1e-3 ? R(m.trimByPlane([0, 0, -1], -z)) : m; });
+  const top = m => m.boundingBox().max[2], zt = Math.max(...comps.map(top));
+  return comps.filter(m => top(m) > zt - 0.01);
+}
+const MERGED = '찾을 반지름 안에서 이웃 홀까지 이어져 있어 여러 홀이 함께 바뀝니다 — 반지름을 홀보다 약간 크게 줄이세요';
+// Whether what was found fills the search cylinder both ways: then it goes on into the neighbours.
+const fillsSearch = (lo, hi, r) => hi[0] - lo[0] > 2 * r - 0.5 && hi[1] - lo[1] > 2 * r - 0.5;
+
 // The hole near (x, y): the open empty space (or the listed materials) inside a search cylinder of radius r,
 // optionally re-centered on what was found. Returns { V (the hole, one solid), cx, cy, lo, hi }.
 function findHole(ctx, p, E, matIds) {
@@ -138,29 +157,30 @@ function findHole(ctx, p, E, matIds) {
   const target = (p.target || []).filter(m => matIds.has(m));
   const z0 = ctx.bottom + 0.01, z1 = ctx.top;
   const cyl = (cx, cy) => R(R(R(Mf.cylinder(z1 - z0, r, r, 64)).translate([cx, cy, z0])).intersect(ctx.clip));
-  const inside = c => {
+  const inside = (c, x, y) => {
     if (!target.length) {
-      const v = R(c.intersect(ctx.void));
-      if (v.isEmpty()) return null;
-      const comps = v.decompose().map(R);
-      return comps.reduce((a, m) => (m.boundingBox().max[2] > a.boundingBox().max[2] ? m : a));
+      const v = R(c.intersect(ctx.void)), open = v.isEmpty() ? [] : openParts(v);
+      return open.length ? nearestHole(open, x, y)[0] : null;
     }
     const parts = ctx.solids.filter(s => target.includes(s.mat)).map(s => R(s.m.intersect(c))).filter(m => !m.isEmpty());
-    return parts.length ? R(Mf.union(parts)) : null;
+    if (!parts.length) return null;
+    const near = nearestHole(R(Mf.union(parts)).decompose().map(R), x, y);
+    return near.length === 1 ? near[0] : R(Mf.compose(near));
   };
-  let cx = E(p.x), cy = E(p.y), V = inside(cyl(cx, cy));
+  let cx = E(p.x), cy = E(p.y), V = inside(cyl(cx, cy), cx, cy);
   if (!V) throw new Error(`이 위치(반지름 ${r} nm 원기둥 안)에 ${target.length ? '지정한 재료' : '빈 공간(홀)'}가 없습니다 — X·Y 위치·반지름을 확인하거나, 홀 식각 직후에 넣으세요`);
   if (p.snap) {
     for (let it = 0; it < 6; it++) {            // until the center settles (a first pass may see part of the hole)
       const b = V.boundingBox(), nx = (b.min[0] + b.max[0]) / 2, ny = (b.min[1] + b.max[1]) / 2;
       const moved = Math.hypot(nx - cx, ny - cy);
       cx = nx; cy = ny;
-      V = inside(cyl(cx, cy));
+      V = inside(cyl(cx, cy), cx, cy);
       if (!V) throw new Error('홀 중심 맞춤 후 홀을 찾지 못했습니다 — 반지름을 늘려 보세요');
       if (moved < 0.05) break;
     }
   }
   const b = V.boundingBox();
+  if (fillsSearch(b.min, b.max, r)) ctx.note = MERGED;
   return { V, cx, cy, lo: b.min, hi: b.max, target };
 }
 
@@ -341,10 +361,15 @@ function swapMaterial(ctx, p, E, matIds) {
   const r = E(p.r); if (!(r > 0)) throw new Error('찾을 반지름은 0보다 커야 합니다');
   const z0 = ctx.bottom + 0.01, z1 = ctx.top;
   const cyl = (cx, cy) => R(R(R(Mf.cylinder(z1 - z0, r, r, 64)).translate([cx, cy, z0])).intersect(ctx.clip));
-  const parts = c => ctx.solids.filter(s => target.includes(s.mat)).map(s => R(s.m.intersect(c))).filter(m => !m.isEmpty());
+  let others = false;   // whether the cylinder holds more than this hole
+  const parts = (c, x, y) => {
+    const all = ctx.solids.filter(s => target.includes(s.mat)).map(s => R(s.m.intersect(c))).filter(m => !m.isEmpty()); if (!all.length) return all;
+    const comps = R(Mf.union(all)).decompose().map(R), near = nearestHole(comps, x, y);
+    others = near.length < comps.length; return near;
+  };
   const bb = ps => { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (const m of ps) { const b = m.boundingBox(); for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], b.min[i]); hi[i] = Math.max(hi[i], b.max[i]); } } return [lo, hi]; };
-  let cx = E(p.x), cy = E(p.y), ps = parts(cyl(cx, cy));
+  let cx = E(p.x), cy = E(p.y), ps = parts(cyl(cx, cy), cx, cy);
   if (!ps.length) throw new Error(`이 위치(반지름 ${r} nm 원기둥 안)에 바뀌는 재료가 없습니다 — X·Y 위치·반지름을 확인하고, 그 재료가 만들어진 공정 단계 뒤에 넣으세요`);
   if (p.snap) {
     // re-center until the hole's center settles: from a point off the hole the first pass sees only part of it
@@ -352,7 +377,7 @@ function swapMaterial(ctx, p, E, matIds) {
       const [lo, hi] = bb(ps), nx = (lo[0] + hi[0]) / 2, ny = (lo[1] + hi[1]) / 2;
       const moved = Math.hypot(nx - cx, ny - cy);
       cx = nx; cy = ny;
-      ps = parts(cyl(cx, cy));
+      ps = parts(cyl(cx, cy), cx, cy);
       if (!ps.length) throw new Error('홀 중심 맞춤 후 바뀌는 재료를 찾지 못했습니다 — 반지름을 늘려 보세요');
       if (moved < 0.05) break;
     }
@@ -364,6 +389,11 @@ function swapMaterial(ctx, p, E, matIds) {
   const zb = p.ref === 'bottom' ? Math.min(hi[2], lo[2] + d1) : hi[2] - d0;
   if (!(zb > za + 1e-3)) throw new Error('깊이 범위가 바뀌는 재료 밖입니다');
   let tool = R(box(cx - r - 1, cy - r - 1, za, cx + r + 1, cy + r + 1, zb).intersect(cyl(cx, cy)));
+  if (others) {
+    const side = R(R(CS.union(ps.map(m => R(m.project())))).offset(0.2, 'Round', 2, 16));
+    tool = R(tool.intersect(R(R(side.extrude(zb - za + 2)).translate([0, 0, za - 1]))));
+  }
+  if (fillsSearch(lo, hi, r)) ctx.note = MERGED;
   const a0 = E(p.a0 || '0'), a1 = E(p.a1 || '360');
   if (a1 - a0 < 359.999) {
     if (!(a1 > a0)) throw new Error('방위각 범위가 비어 있습니다 (시작 < 끝)');
@@ -535,9 +565,8 @@ function makeDefect(ctx, p, E, matIds) {
           // the hole = the connected empty part that reaches highest (open to the surface); buried voids are skipped
           const v = R(c.intersect(ctx.void));
           if (v.isEmpty()) return [];
-          const comps = v.decompose().map(R);
-          const top = m => m.boundingBox().max[2], zt = Math.max(...comps.map(top));
-          return [comps.filter(m => top(m) > zt - 0.01).reduce((a, m) => (m.volume() > a.volume() ? m : a))];   // not the edge of a neighbour
+          const open = openParts(v); if (!open.length) return [];
+          return [open.reduce((a, m) => (m.volume() > a.volume() ? m : a))];   // not the edge of a neighbour
         }
         const cb = c.boundingBox();
         return ctx.solids.filter(s => target.includes(s.mat)).map(s => {

@@ -11,18 +11,28 @@ JS = """
 globalThis.Element ??= class {};
 const V = './vendor/optic/', S = await import(V + 'web/geom/studio.js'), { buildProject } = await import(V + 'web/geom/build.js'), { DEFECT_DEFAULTS } = await import(V + 'web/geom/defects.js');
 const wasm = await (await import(V + 'vendor/manifold/manifold.js')).default(); wasm.setup(); S.initManifold(wasm);
-const { W, steps, items } = JSON.parse(process.argv[1]);
-const b = await buildProject({ W: String(W), D: String(W), vars: [], steps: steps.map((s, i) => ({ id: 's' + i, on: true, ...s })), materials: ['si', 'ox', 'sin', 'w', 'tin', 'hk', 'be'].map(m => ({ id: m, name: m })) },
-  items.map((d, i) => ({ id: 'd' + i, on: true, ...DEFECT_DEFAULTS[d.kind], ...d })));
+const { W, D, steps, items, dies } = JSON.parse(process.argv[1]);
+const P = { W: String(W), D: String(D || W), vars: [], steps: steps.map((s, i) => ({ id: 's' + i, on: true, ...s })), materials: ['si', 'ox', 'sin', 'w', 'tin', 'hk', 'be'].map(m => ({ id: m, name: m })) }, list = items.map((d, i) => ({ id: 'd' + i, on: true, ...DEFECT_DEFAULTS[d.kind], ...d }));
+if (dies) {   // the engine gives up after so many results, as when its memory is full; then a build up to that step
+  let q = S.mf().Mf.prototype; while (!Object.hasOwn(q, 'asOriginal')) q = Object.getPrototypeOf(q);
+  const real = q.asOriginal; let n = 0, at = null, said = '';
+  q.asOriginal = function () { if (++n > dies) throw new WebAssembly.RuntimeError('memory access out of bounds'); return real.call(this); };
+  try { await buildProject(P, list); } catch (e) { at = e.outOfMemory; said = e.message; }
+  q.asOriginal = real;
+  const b = at && await buildProject(P, list, { stop: { ...at } });
+  process.stdout.write(JSON.stringify({ at, said, stop: b?.stop, errors: b?.errors, n: b?.ref.length }), () => process.exit(0));
+  await new Promise(() => {});
+}
+const b = await buildProject(P, list);
 if (Object.keys(b.errors).length) throw new Error(JSON.stringify(b.errors));
 const vol = s => { const o = {}; for (const q of s.solids) o[q.mat] = (o[q.mat] || 0) + q.m.volume(); return o; };
-process.stdout.write(JSON.stringify({ good: b.ref.map(vol), bad: b.def ? vol(b.def.states.at(-1)) : null }), () => process.exit(0));   // it would wait for ever
+process.stdout.write(JSON.stringify({ good: b.ref.map(vol), bad: b.def ? vol(b.def.states.at(-1)) : null, tops: b.ref.map(q => q.top) }), () => process.exit(0));   // it would wait for ever
 """
 
 
-def build(W, *steps, items=()):
+def build(W, *steps, items=(), D=None, dies=0):
     """Volume of every material [nm3] after each step, and at the end with the defects."""
-    q = json.dumps({'W': W, 'steps': [{'type': 'substrate', 'mat': 'si', 't': '60'}, *steps], 'items': list(items)})
+    q = json.dumps({'W': W, 'steps': [{'type': 'substrate', 'mat': 'si', 't': '60'}, *steps], 'items': list(items), 'D': D, 'dies': dies})
     r = subprocess.run(['node', '--input-type=module', '-e', JS, q], cwd=ROOT, capture_output=True, text=True, encoding='utf-8', timeout=60)
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
@@ -80,6 +90,40 @@ def test_covered():
                   {'type': 'lateral', 'd': '3.7', 'ref': 'surface', 'mats': ['ox']})['good']
         print(f"holes at {at}: {g[-2]['ox'] - g[-1]['ox']:.0f} of {g[-2]['ox']:.0f} nm3 oxide lost")
         assert abs(g[-1]['ox'] / g[-2]['ox'] - 1) < 1e-6
+
+
+def test_top():
+    """A sheet without thickness that an etch leaves is not the top of the structure: the next fill ends where the oxide does."""
+    lines = {**hole(120, 60, 28.2, 148.3, 1.5), 'mask': 'lines', 'pY': '90.3', 'offY': '45.15'}
+    t = build(120, film('ox', 48.2), lines, {'type': 'lateral', 'ref': 'surface', 'mats': [], 'd': '3.3'}, {'type': 'fill', 'mat': 'w'}, D=90.3)['tops']
+    print(f'top after an etch of 3.3 nm {t[-2]:.3f}, after the fill {t[-1]:.3f} nm (44.9)')
+    assert abs(t[-2] - 44.9) < 1e-3 and abs(t[-1] - 44.9) < 1e-3
+
+
+def test_tall():
+    """A tall stack, worked out in pieces of its height, grows by the same volumes per pair as a small one."""
+    def at(n):
+        return build(150, *[film('ox', 25), film('sin', 30)] * n, hole(150, 75, 50, 55 * n), {'type': 'lateral', 'd': '8', 'mats': ['sin']}, {'type': 'liner', 'mat': 'hk', 't': '5', 'mode': 'in'})['good'][-1]
+    a, b, v = at(4), at(5), at(110)
+    off = {m: v[m] / (a[m] + 106 * (b[m] - a[m])) - 1 for m in ('ox', 'sin', 'hk')}
+    print('110 pairs against 4 and 5: ' + ', '.join(f'{m} {q:+.1e}' for m, q in off.items()))
+    assert max(map(abs, off.values())) < 1e-5
+
+
+def test_one_hole():
+    """A hole defect changes the hole at its place only, although its search radius (60 nm) takes in the neighbours."""
+    for d in ({'kind': 'holecd'}, {'kind': 'unetch', 'h': '30'}):
+        v = [build(120, film('ox', 100), hole(40, 20, 12, 80), items=[{**d, 'x': '61', 'y': '20', 'afterStep': 'e', 'r': r}]) for r in ('60', '16')]
+        a, b = (q['bad']['ox'] - q['good'][-1]['ox'] for q in v)
+        print(f"{d['kind']}: oxide {a:+.0f} nm3 with the wide search, {b:+.0f} with one that reaches this hole only")
+        assert abs(b) > 100 and abs(a / b - 1) < 1e-3
+
+
+def test_memory():
+    """Out of memory the build says where, and can then be made up to there (the page loads the engine afresh in between)."""
+    b = build(100, film('ox', 100), hole(), {'type': 'coat', 'mat': 'hk', 't': '5'}, dies=5)
+    print(f"stopped at step {b['at']['i'] + 1} of {b['n']}: {b['said'][:40]}...")
+    assert b['at']['i'] > 0 and b['stop'] == b['at'] and '메모리' in b['said'] and b['said'] in b['errors'].values()
 
 
 if __name__ == '__main__':

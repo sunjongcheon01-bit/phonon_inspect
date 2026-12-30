@@ -1,7 +1,7 @@
 // Builds the reference structure (all process steps) and, for the active defect case, the defect structure
 // (the same steps with the case's defect steps inserted). The defect build reuses the reference state up to
 // the first defect, and keeps the reference top/bottom heights so a local defect does not shift later steps.
-import { ev, varEnv, DEFAULTS, runStep, updateBounds, box, setReg, R, ZC } from './studio.js';
+import { ev, varEnv, DEFAULTS, runStep, updateBounds, box, setReg, R, ZC, isDead } from './studio.js';
 import { runDefect, openSealed } from './defects.js';
 import { yieldPaint } from '../core/util.js';
 
@@ -20,11 +20,17 @@ export function freeBuild(b) {
 
 // Flattens this step's results so they drop their boolean history, then frees everything the step no longer needs.
 function settle(ctx, reg) {
-  const mine = new Set(reg), flat = m => (mine.has(m) ? R(m.asOriginal()) : m);
+  // Each one is freed as soon as its flat copy is there, so that large results do not all exist twice.
+  const mine = new Set(reg), done = new Map(), flat = m => {
+    if (!mine.has(m)) return m;
+    if (!done.has(m)) { const o = R(m.asOriginal()); o.numTri(); done.set(m, o); try { m.delete(); } catch {} }
+    return done.get(m);
+  };
   ctx.solids = ctx.solids.map(x => ({ mat: x.mat, m: flat(x.m) }));
   ctx.void = flat(ctx.void);
   if (ctx.sealed) ctx.sealed = ctx.sealed.map(flat);
   for (const e of ctx.edits || []) e.hole = flat(e.hole);
+  updateBounds(ctx);   // after flattening: before it a solid can still reach out to pieces without volume
   const live = new Set(ctx.solids.map(x => x.m)); live.add(ctx.void); for (const m of ctx.sealed || []) live.add(m);
   for (const e of ctx.edits || []) live.add(e.hole);
   const kept = [];
@@ -34,12 +40,18 @@ function settle(ctx, reg) {
 
 const snapOf = ctx => ({ solids: ctx.solids.slice(), top: ctx.top, bottom: ctx.bottom, void: ctx.void, sealed: ctx.sealed?.slice(), last: ctx.last, lastC: ctx.last?.c, lastWide: ctx.last?.wide, lastFilm: ctx.last?.film, lastWalls: ctx.last?.walls });
 
+export const MEM_MSG = '구조가 너무 커서 형상 엔진의 메모리 한도(4GB)를 넘었습니다. PC 메모리와는 관계없는 한도입니다. 적층 수나 영역(W, D)을 줄이거나, 막·식각 단계를 줄여 보세요';
+
+// When the engine runs out of memory it is unusable: the build throws an error with outOfMemory = where that was
+// ({ def: in the defect structure, i: step }), and the caller loads the engine afresh. stop = such a place: the build
+// then leaves out that step and the ones after it (or, for the defect structure, only the defects) and says why.
 // Returns { W, D, vEnv, regs, ref: [state per step], def: { states, defStates, boxes } | null, errors }.
 // `cancelled()` is polled between steps; a cancelled build is freed and returns null.
-export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
+export async function buildProject(P, caseItems, { progress, cancelled, stop = null } = {}) {
   const regs = [];
   const newReg = () => { const r = []; regs.push(r); setReg(r); return r; };
   const out = { regs, errors: {}, notes: {}, ref: [], def: null };   // notes: defects that were made, but look unintended
+  const here = { def: false, i: 0 };
   try {
     const base = newReg();
     const { env: vEnv } = varEnv(P);
@@ -52,7 +64,9 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
     base.push(ctx.clip, ctx.void);
     const steps = P.steps, N = steps.length;
     ctx.growth = steps.reduce((g, s) => { try { return g + (s.on === false ? 0 : s.type === 'lateral' ? Math.max(0, ev(s.d, vEnv)) || 0 : s.type === 'liner' ? Math.max(0, ev(s.t, vEnv)) || 0 : 0); } catch { return g; } }, 0);
-    const items = (caseItems || []).filter(d => d.on !== false);
+    let items = (caseItems || []).filter(d => d.on !== false);
+    const last = stop && !stop.def ? stop.i : N, skipped = `앞의 ${last + 1}단계가 메모리 한도로 멈춰서 계산하지 않았습니다`;
+    if (stop) { for (const d of items) out.errors[d.id] = stop.def ? MEM_MSG : skipped; items = []; out.stop = stop; }
     const at = new Map();  // step index -> defect items inserted after it
     for (const d of items) {
       let i = steps.findIndex(s => s.id === d.afterStep);
@@ -62,19 +76,20 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
     }
     const total = N + (items.length ? N - Math.min(...at.keys()) : 0);
     let done = 0;
-    const step = async (c, s) => {
-      const reg = newReg();
-      if (s.on !== false) {
+    const step = async (c, i) => {
+      const s = steps[i], reg = newReg();
+      Object.assign(here, { def: c !== ctx, i });
+      if (i >= last) { if (s.on !== false) out.errors[s.id] = i === last ? MEM_MSG : skipped; }
+      else if (s.on !== false) {
         try { runStep(c, { ...DEFAULTS[s.type], ...s }, matIds); openSealed(c, s.type === 'place'); }
-        catch (e) { out.errors[s.id] = e.message || String(e); }
+        catch (e) { if (isDead(e)) throw e; out.errors[s.id] = e.message || String(e); }
         settle(c, reg);
-        updateBounds(c);   // after settle: before it a solid can still reach out to pieces without volume
       }
       progress?.(++done / total);
       await yieldPaint();
       if (cancelled?.()) throw new Error('cancelled');
     };
-    for (let i = 0; i < N; i++) { await step(ctx, steps[i]); out.ref.push(snapOf(ctx)); }
+    for (let i = 0; i < N; i++) { await step(ctx, i); out.ref.push(snapOf(ctx)); }
     if (items.length) {
       const k = Math.min(...at.keys());
       const st = out.ref[k];
@@ -87,18 +102,19 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
       const applyDefects = i => {
         for (const d of at.get(i) || []) {
           const reg = newReg();
+          Object.assign(here, { def: true, i });
           dc.note = null;
           try { const bx = runDefect(dc, d, matIds).slice(); def.boxes.push(bx); def.boxOf[d.id] = bx; if (dc.note) out.notes[d.id] = dc.note; }
-          catch (e) { out.errors[d.id] = e.message || String(e); }
+          catch (e) { if (isDead(e)) throw e; out.errors[d.id] = e.message || String(e); }
           settle(dc, reg);
-          updateBounds(dc); dc.top = out.ref[i].top; dc.bottom = out.ref[i].bottom;
+          dc.top = out.ref[i].top; dc.bottom = out.ref[i].bottom;
           def.defStates[d.id] = withBoxes(snapOf(dc));
         }
       };
       applyDefects(k);
       for (let i = k + 1; i < N; i++) {
         const before = snapOf(dc);
-        await step(dc, steps[i]);
+        await step(dc, i);
         if (steps[i].type === 'flip' && steps[i].on !== false && !out.errors[steps[i].id]) {
           const zs = before.top + before.bottom, q = steps[i].axis === 'y' ? 0 : 1, L = q ? D : W;   // as the flip step turns it
           for (const b of def.boxes) { [b[q], b[q + 3]] = [L - b[q + 3], L - b[q]]; [b[2], b[5]] = [zs - b[5], zs - b[2]]; }
@@ -116,6 +132,7 @@ export async function buildProject(P, caseItems, { progress, cancelled } = {}) {
     return out;
   } catch (e) {
     setReg(null);
+    if (isDead(e)) throw Object.assign(new Error(MEM_MSG), { outOfMemory: here });   // nothing left to free
     freeBuild(out);
     if (e.message === 'cancelled') return null;
     throw e;

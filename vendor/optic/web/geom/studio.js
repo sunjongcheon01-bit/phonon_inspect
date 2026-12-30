@@ -1,6 +1,7 @@
 // Process-step geometry engine, copied from Cell Stack Studio (cell-stack-studio.html @ 6d9b5a8, branch ver2: expressions,
 // defaults, templates, fields and the Manifold engine through updateBounds, plus CONDUCTORS; fmt as of 1cdcf9c;
-// profileCS margin as of 0b2530a; liners on side-etched walls as of f775400, whose area-edge fix is growth and wrapCS here).
+// profileCS margin as of 0b2530a; liners on side-etched walls as of f775400, whose area-edge fix is growth and wrapCS here;
+// booleans in height pieces, shapeLevels and realTop as of a4c3762).
 // Keep the step semantics identical so Studio projects build the same structure here. Local changes are marked
 // "OIS:" (optics-inspect-sim) and "AOS:" (array-optics-sim).
 // To update: regenerate from the new Studio file and re-apply the OIS: changes.
@@ -518,18 +519,19 @@ function addSolid(ctx, mat, m) {
   if (!m || m.isEmpty()) return;
   ctx.solids.push({ mat, m });
 }
-function voidMinus(ctx, m) { if (m && !m.isEmpty()) ctx.void = R(ctx.void.subtract(m)); }
-function voidPlus(ctx, m) { if (m && !m.isEmpty()) ctx.void = R(ctx.void.add(m)); }
+const noSolid = m => !m || (Array.isArray(m) ? !m.length : m.isEmpty());
+function voidMinus(ctx, m) { if (!noSolid(m)) ctx.void = byHeight([ctx.void, m], ([v, x]) => [R(v.subtract(x))])[0]; }
+function voidPlus(ctx, m) { if (!noSolid(m)) ctx.void = byHeight([ctx.void, m], ([v, x]) => [R(v.add(x))])[0]; }
 // Remove `tool` from solids (optionally only the listed materials). Returns the removed pieces when filtered.
 function subtractFrom(ctx, tool, matsF) {
-  const tb = tool.boundingBox();
+  const tb = Array.isArray(tool) ? { min: [0, 0, tool[0].a], max: [ctx.W, ctx.D, tool[tool.length - 1].b] } : tool.boundingBox();
   const filtered = matsF && matsF.length;
   const removed = [];
   ctx.solids = ctx.solids.flatMap(s => {
     if (filtered && !matsF.includes(s.mat)) return [s];
     if (!overlap(s.m.boundingBox(), tb)) return [s];
-    if (filtered) { const piece = R(s.m.intersect(tool)); if (piece.isEmpty()) return [s]; removed.push(piece); }
-    const n = R(s.m.subtract(tool));
+    const [n, piece] = byHeight([s.m, tool], ([m, t]) => (filtered ? [R(m.subtract(t)), R(m.intersect(t))] : [R(m.subtract(t))]));
+    if (filtered) { if (piece.isEmpty()) return [s]; removed.push(piece); }
     return n.isEmpty() ? [] : [{ mat: s.mat, m: n }];
   });
   return removed;
@@ -586,6 +588,52 @@ function zEvents(m, lo, hi, tol, levels) {
     for (let i = 1; i < n; i++) levels.push(Math.round((s0 + (s1 - s0) * i / n) * 20) / 20);
   }
 }
+// The same for large solids, whose walls are made of many pieces: points in the middle of a flat face or a straight edge
+// (left by cuts, or where the side of the area crosses a triangle) are no features and get no level. They would
+// multiply from step to step. Between the features each interval is divided by its most tilted face, to a third of tol.
+function shapeLevels(list, lo, hi, tol) {
+  const F = [lo, hi], tilt = [];
+  for (const m of list) {
+    const mesh = m.getMesh(), np = mesh.numProp, v = mesh.vertProperties, tv = mesh.triVerts, nt = tv.length / 3, nv = v.length / np;
+    const same = new Uint32Array(nv).map((_, i) => i), from = mesh.mergeFromVert ?? [], to = mesh.mergeToVert ?? [];
+    from.forEach((a, i) => { same[a] = to[i]; });
+    const N = new Float64Array(3 * nt), len = new Float64Array(nt), head = new Int32Array(nv).fill(-1), next = new Int32Array(3 * nt);
+    for (let k = 0; k < nt; k++) {
+      const a = tv[3 * k] * np, b = tv[3 * k + 1] * np, c = tv[3 * k + 2] * np;
+      const ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
+      const x = uy * wz - uz * wy, y = uz * wx - ux * wz, z = ux * wy - uy * wx, l = len[k] = Math.hypot(x, y, z);
+      if (l > 0) { N[3 * k] = x / l; N[3 * k + 1] = y / l; N[3 * k + 2] = z / l; }
+      for (let j = 0; j < 3; j++) { const p = same[tv[3 * k + j]]; next[3 * k + j] = head[p]; head[p] = 3 * k + j; }
+      const z0 = Math.max(lo, Math.min(v[a + 2], v[b + 2], v[c + 2])), z1 = Math.min(hi, Math.max(v[a + 2], v[b + 2], v[c + 2])), nh = Math.hypot(N[3 * k], N[3 * k + 1]);
+      if (z1 - z0 > 1e-6 && Math.abs(N[3 * k + 2]) > 1e-3) tilt.push([z0, z1, Math.abs(N[3 * k + 2]) / Math.max(nh, 1e-9)]);
+    }
+    // Is triangle k in the plane of triangle p (to 0.001 nm), facing the same way?
+    const inPlane = (k, p, o) => {
+      if (len[k] > 1e-6 && N[3 * k] * N[3 * p] + N[3 * k + 1] * N[3 * p + 1] + N[3 * k + 2] * N[3 * p + 2] < 0.9) return false;
+      for (let j = 0; j < 3; j++) { const q = tv[3 * k + j] * np; if (Math.abs((v[q] - v[o]) * N[3 * p] + (v[q + 1] - v[o + 1]) * N[3 * p + 1] + (v[q + 2] - v[o + 2]) * N[3 * p + 2]) > 1e-3) return false; }
+      return true;
+    };
+    const plain = i => {
+      const widest = skip => { let p = -1; for (let h = head[i]; h >= 0; h = next[h]) { const k = (h / 3) | 0; if ((p < 0 || len[k] > len[p]) && !(skip >= 0 && inPlane(k, skip, i * np))) p = k; } return p; };
+      const p = widest(-1); if (p < 0) return true;
+      const q = widest(p); if (q < 0) return Math.abs(N[3 * p + 2]) < 0.999;
+      for (let h = head[i]; h >= 0; h = next[h]) { const k = (h / 3) | 0; if (!inPlane(k, p, i * np) && !inPlane(k, q, i * np)) return false; }
+      const x = N[3 * p + 1] * N[3 * q + 2] - N[3 * p + 2] * N[3 * q + 1], y = N[3 * p + 2] * N[3 * q] - N[3 * p] * N[3 * q + 2], z = N[3 * p] * N[3 * q + 1] - N[3 * p + 1] * N[3 * q];
+      return Math.abs(z) > 0.05 * Math.hypot(x, y, z);   // a level edge is a feature
+    };
+    const seen = new Set();
+    for (let i = 0; i < nv; i++) { const z = v[i * np + 2]; if (same[i] === i && z > lo && z < hi && !seen.has(z) && !plain(i)) { seen.add(z); F.push(z); } }
+  }
+  const L = uniqSorted(F, 0.02), n = L.length - 1, most = new Float64Array(n);
+  for (const [z0, z1, s] of tilt) {
+    let a = 0, b = n; while (b - a > 1) { const h = (a + b) >> 1; if (L[h] <= z0) a = h; else b = h; }
+    // (slivers left by rounding say nothing about the face they lie in)
+    for (let k = a; k < n && L[k] < z1; k++) if (s > most[k] && Math.min(z1, L[k + 1]) - Math.max(z0, L[k]) > 0.01 * (L[k + 1] - L[k])) most[k] = s;
+  }
+  const out = [];
+  for (let k = 0; k < n; k++) { const d = Math.min(64, Math.max(1, Math.ceil(3 * (L[k + 1] - L[k]) * most[k] / tol))); for (let i = 0; i < d; i++) out.push(L[k] + (L[k + 1] - L[k]) * i / d); }
+  return [...out, hi];
+}
 const uniqSorted = (a, eps = 1e-4) => { a.sort((x, y) => x - y); return a.filter((z, i) => i === 0 || z - a[i - 1] > eps); };
 // Sorted levels at least eps apart, always keeping the lowest and the highest, and the last one before a wider gap: without
 // it a band would start at the level below and take what lies there (a thin film on a hole's floor) up the whole gap.
@@ -640,9 +688,10 @@ function wrapSolids(ctx, ms, t) {
 function dilateBands(ctx, tg, t, opt = {}) {
   let lo = Infinity, hi = -Infinity;
   for (const m of tg) { const b = m.boundingBox(); lo = Math.min(lo, b.min[2]); hi = Math.max(hi, b.max[2]); }
-  const base = [lo, hi], tol = Math.max((opt.tolK ?? BAND_TOL) * t, 0.2);
+  let base = [lo, hi]; const tol = Math.max((opt.tolK ?? BAND_TOL) * t, 0.2);
   const merge = opt.merge ?? BAND_MERGE, kernel = opt.kernel ?? [[t, t]];
-  for (const m of tg) zEvents(m, lo, hi, tol, base);
+  if (tg.reduce((a, m) => a + m.numTri(), 0) >= CUT_BANDS) base = shapeLevels(tg, lo, hi, tol);
+  else for (const m of tg) zEvents(m, lo, hi, tol, base);
   const TL = uniqSorted(base, 0.02);
   // Bands only start and end at the merged levels ML. Each band still takes in every target interval it
   // reaches, so merging never loses a thin layer; flat tops and bottoms only grow outward a little.
@@ -682,7 +731,7 @@ function dilateBands(ctx, tg, t, opt = {}) {
     if (id !== key) { const list = [...pick].map(([k, q]) => off[q][k]); cs = R((list.length === 1 ? list[0] : R(CS.union(list))).intersect(rect)); key = id; }
     pushBand(bands, a, b, cs);
   }
-  return buildBands(bands);
+  return opt.raw ? (bands.length ? bands : null) : buildBands(bands);
 }
 // Directional (top-down) etch region: the part of each column within t below the first solid seen from
 // above. At height z a point is reached when its column is empty from z + t all the way up, so with the
@@ -691,8 +740,9 @@ function dilateBands(ctx, tg, t, opt = {}) {
 // reached, because a solid above them blocks the column.
 function directionalBands(ctx, front, t) {
   const fb = front.boundingBox(), lo = fb.min[2], hi = fb.max[2];
-  const base = [lo, hi];
-  zEvents(front, lo, hi, Math.max(0.25 * t, 0.2), base);
+  let base = [lo, hi];
+  if (front.numTri() >= CUT_BANDS) base = shapeLevels([front], lo, hi, Math.max(0.25 * t, 0.2));
+  else zEvents(front, lo, hi, Math.max(0.25 * t, 0.2), base);
   const TL = uniqSorted(base, 0.02);
   if (TL.length > COAT_MAX_LEVELS) throw new Error('에치백 높이 구간이 너무 많습니다');
   const rect = R(CS.square([ctx.W, ctx.D]));
@@ -865,6 +915,10 @@ function stackBands(bands) {
       lo = P; loPolys = polys; loRings = rings;
     }
   }
+  return meshSolid(pos, nv, tri, expect);
+}
+// Solid from exact vertex positions and triangles; expect = the volume it must have. Throws if it does not check out.
+function meshSolid(pos, nv, tri, expect) {
   const f32 = new Float32Array(pos.subarray(0, 3 * nv));
   const m0 = R(new Mf(new MfMesh({ numProp: 3, vertProperties: f32, triVerts: new Uint32Array(tri) })));
   // Mesh input is single precision; put the exact positions back (the rounding alone moves volumes visibly).
@@ -890,8 +944,188 @@ function stackBands(bands) {
   }));
   m.numTri(); drop(m0);
   const vol = m.volume();
-  if (!(Math.abs(vol - expect) <= 1e-5 * expect + 1e-3)) throw new Error(`band mesh volume ${vol} != ${expect}`);
+  if (!(Math.abs(vol - expect) <= 1e-5 * expect + 1e-3)) throw new Error(`mesh volume ${vol} != ${expect}`);
   return m;
+}
+/* ---- Booleans of tall structures ---- */
+// A boolean compares the triangles of its two solids, and a flat wall is made of slivers as tall as the wall itself. In a
+// stack of n layers nearly every wall triangle meets every layer, so memory grows with n² and reaches the 4 GB
+// limit of WebAssembly at a few hundred layers. Cut into pieces of a few layers it grows with n only.
+// byHeight(srcs, make): make(srcs) gives a list of solids. Large sources are cut at common heights, make runs on one
+// piece at a time, and its results are sewn together again. Cuts run where no source has a vertex, so both sides of a
+// cut show the same cross-section. A source is a solid or a list of bands (dilateBands with raw), which is then never
+// built as a whole.
+// Cut from this many triangles on (below it one go is faster and needs well under 1 GB); less for a film around a whole
+// structure (bands), whose surface runs along that of the structure everywhere. CUT_TRI: triangles per piece.
+const CUT_MIN = 130000, CUT_BANDS = 60000, CUT_TRI = 12000;
+const isDead = e => e instanceof WebAssembly.RuntimeError;   // out of memory: the engine is unusable from then on
+const emptySolid = () => R(new Mf(new MfMesh({ numProp: 3, vertProperties: new Float32Array(0), triVerts: new Uint32Array(0) })));
+const triCount = m => (Array.isArray(m) ? m.reduce((q, x) => q + 4 * x.cs.numVert(), 0) : m.numTri());
+const bandsIn = (bands, z0, z1) => bands.filter(x => x.b > z0 && x.a < z1).map(x => ({ a: Math.max(x.a, z0), b: Math.min(x.b, z1), cs: x.cs }));
+function byHeight(srcs, make) {
+  const isB = Array.isArray, plain = () => make(srcs.map(m => (isB(m) ? buildBands(m) ?? emptySolid() : m)));
+  const n = srcs.reduce((a, m) => a + triCount(m), 0);
+  if (n < (srcs.some(isB) ? CUT_BANDS : CUT_MIN)) return plain();
+  const outer = curReg, tmp = new Set();
+  try {
+    const ends = srcs.map(m => { if (isB(m)) return [m[0].a, m[m.length - 1].b]; const b = m.boundingBox(); return [b.min[2], b.max[2]]; });
+    let cuts = cutLevels(srcs, Math.max(...ends.map(e => e[0])), Math.min(...ends.map(e => e[1])), Math.ceil(n / CUT_TRI));
+    if (!cuts.length) return plain();
+    const keep = m => { tmp.add(m); m.numTri(); return m; }, free = m => { if (tmp.delete(m)) m.delete(); };
+    const split = (m, cs) => {
+      if (!cs.length) return [m];
+      if (m.isEmpty()) return [m, ...cs.map(() => m)];   // cutting an empty solid would be an error
+      const h = cs.length >> 1, [up, dn] = m.splitByPlane([0, 0, 1], cs[h]).map(keep), out = [...split(dn, cs.slice(0, h)), ...split(up, cs.slice(h + 1))];
+      for (const x of [up, dn]) if (!out.includes(x)) free(x);
+      return out;
+    };
+    // Results of one piece: [{ pos, tri, vol }, …].
+    const work = (pcs, z0, z1) => {
+      const reg = curReg = [];
+      try {
+        return make(pcs.map((m, q) => m ?? buildBands(bandsIn(srcs[q], z0, z1)) ?? emptySolid())).map(m => {
+          const st = m.status(); if (st.value ?? st) throw new Error('boolean status ' + (st.value ?? st));
+          return { ...exactMesh(m), vol: m.volume() };
+        });
+      } finally { reg.forEach(drop); curReg = outer; }
+    };
+    const pieces = srcs.map(m => (isB(m) ? null : split(m, cuts))), end = k => (k < 0 ? -Infinity : k < cuts.length ? cuts[k] : Infinity);
+    let parts = [];
+    for (let k = 0; k <= cuts.length; k++) {
+      parts.push(work(pieces.map(p => p && p[k]), end(k - 1), end(k)));
+      pieces.forEach(p => { if (p && !p.includes(p[k], k + 1)) free(p[k]); });
+    }
+    // Where the two sides of a cut do not meet (rounding, in rare cases) the pieces around it are worked out again as one.
+    for (;;) {
+      const sewn = parts[0].map((_, q) => sewPieces(parts.map(p => p[q]), cuts)), bad = new Set(sewn.flatMap(x => x.bad));
+      if (!bad.size) { const vol = parts[0].map((_, q) => parts.reduce((a, p) => a + p[q].vol, 0)); parts = null; return sewn.map((x, q) => { sewn[q] = null; return x.n ? meshSolid(x.pos, x.n, x.tri, vol[q]) : emptySolid(); }); }
+      if (bad.size > 0.3 * cuts.length + 2) throw new Error('pieces do not meet at ' + bad.size + ' cuts');
+      const next = [], left = [];
+      for (let k = 0; k <= cuts.length; k++) {
+        let e = k; while (bad.has(e)) e++;
+        if (e === k) next.push(parts[k]);
+        else {
+          const z0 = end(k - 1), z1 = end(e), cs = [z0, z1].filter(isFinite);
+          const pcs = srcs.map(m => (isB(m) ? null : split(m, cs)[isFinite(z0) ? 1 : 0]));
+          next.push(work(pcs, z0, z1)); for (const m of [...tmp]) free(m);
+        }
+        if (e < cuts.length) left.push(cuts[e]);
+        k = e;
+      }
+      parts = next; cuts = left;
+    }
+  } catch (e) { if (isDead(e)) throw e; console.warn('높이 구간별 계산 실패, 한 번에 계산합니다', e); return plain(); }
+  finally { curReg = outer; tmp.forEach(drop); }
+}
+// About n − 1 heights between lo and hi that leave pieces with similar numbers of vertices, each in the middle of a wide
+// gap without vertices.
+function cutLevels(srcs, lo, hi, n) {
+  const zs = [], add = z => { if (z > lo && z < hi) zs.push(z); };
+  for (const m of srcs) {
+    if (Array.isArray(m)) { for (const x of m) for (let i = x.cs.numVert(); i > 0; i--) { add(x.a); add(x.b); } continue; }
+    const g = m.getMesh(), np = g.numProp, v = g.vertProperties; for (let i = 2; i < v.length; i += np) add(v[i]);
+  }
+  const z = Float64Array.from(zs).sort(), step = z.length / n, cuts = [], GAP = 0.05;
+  for (let k = 1; k < n; k++) {
+    let best = 0, at = 0;
+    for (let i = Math.max(1, Math.round((k - 0.4) * step)), e = Math.min(z.length - 1, (k + 0.4) * step); i <= e; i++) if (z[i] - z[i - 1] > best) { best = z[i] - z[i - 1]; at = (z[i] + z[i - 1]) / 2; }
+    if (best > GAP) cuts.push(at);
+  }
+  return cuts;
+}
+// Vertices (double precision, which getMesh does not give; warp visits them in the same order) and triangles.
+function exactMesh(m) {
+  if (m.isEmpty()) return { pos: new Float64Array(0), tri: new Uint32Array(0) };
+  const g = m.getMesh(), nv = g.vertProperties.length / g.numProp, pos = new Float64Array(3 * nv);
+  let k = 0;
+  const w = m.warp(p => { if (k < pos.length) { pos[k] = p[0]; pos[k + 1] = p[1]; pos[k + 2] = p[2]; } k += 3; }); w.numTri(); w.delete();
+  if (k !== pos.length) throw new Error('vertex order');
+  for (let i = 0; i < nv; i++) if (Math.fround(pos[3 * i + 2]) !== g.vertProperties[i * g.numProp + 2]) throw new Error('vertex order');
+  return { pos, tri: dropSheets(pos, g.triVerts) };
+}
+// Triangles without the closed sheets of no thickness that booleans leave where faces of both solids coincide (along the
+// sides of the area). They hold no volume, and a piece can have one where its neighbour has none.
+function dropSheets(pos, T) {
+  const up = new Int32Array(pos.length / 3).map((_, i) => i), root = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+  for (let t = 0; t < T.length; t += 3) { const a = root(T[t]); up[root(T[t + 1])] = a; up[root(T[t + 2])] = a; }
+  const vol = new Float64Array(up.length), area = new Float64Array(up.length);   // six and two times, by part; the part's root is the origin
+  for (let t = 0; t < T.length; t += 3) {
+    const o = root(T[t]), [a, b, c] = [T[t], T[t + 1], T[t + 2]].map(i => [pos[3 * i] - pos[3 * o], pos[3 * i + 1] - pos[3 * o + 1], pos[3 * i + 2] - pos[3 * o + 2]]);
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    vol[o] += a[0] * nx + a[1] * ny + a[2] * nz; area[o] += Math.hypot(nx, ny, nz);
+  }
+  const flat = o => Math.abs(vol[o]) <= 1e-5 * area[o];   // volume / area below some 1e-6 nm
+  let any = false; for (let i = 0; i < up.length && !any; i++) any = up[i] === i && flat(i);
+  return any ? T.filter((_, k) => !flat(root(T[k - k % 3]))) : T;
+}
+// Joins pieces stacked at the heights cuts: the faces on a cut are dropped and the outlines left there sewn together. A
+// straight outline can have more points on one side than on the other: its triangles are then split at those points. Where
+// the two sides still do not meet, points further apart (up to 1e-3 nm) count as the same.
+// Returns { pos, tri, n } (n points), or bad = the cuts where the sides do not meet.
+function sewPieces(parts, cuts, tols = cuts.map(() => 1e-5)) {
+  const start = [0]; let nv = 0;
+  for (const p of parts) start.push(nv += p.pos.length / 3);
+  const pos = new Float64Array(3 * nv), same = new Int32Array(nv).map((_, i) => i), at = new Int8Array(nv);   // at: on the cut below (1) or above (2) its piece
+  parts.forEach((p, k) => {
+    pos.set(p.pos, 3 * start[k]);
+    for (let i = start[k]; i < start[k + 1]; i++) {
+      const z = pos[3 * i + 2];
+      if (k > 0 && Math.abs(z - cuts[k - 1]) < tols[k - 1]) { at[i] = 1; pos[3 * i + 2] = cuts[k - 1]; }
+      else if (k < cuts.length && Math.abs(z - cuts[k]) < tols[k]) { at[i] = 2; pos[3 * i + 2] = cuts[k]; }
+    }
+  });
+  // Points of each cut in a grid of 1 nm squares, equal ones made one.
+  const grids = cuts.map((_, c) => {
+    const TOL = tols[c], G = new Map(), key = (i, j) => i * 67108864 + j;
+    const find = (x, y) => { for (const i of new Set([Math.floor(x - TOL), Math.floor(x + TOL)])) for (const j of new Set([Math.floor(y - TOL), Math.floor(y + TOL)])) for (const v of G.get(key(i, j)) ?? []) if (Math.abs(pos[3 * v] - x) < TOL && Math.abs(pos[3 * v + 1] - y) < TOL) return v; return -1; };
+    for (const [k, side] of [[c, 2], [c + 1, 1]]) for (let i = start[k]; i < start[k + 1]; i++) {
+      if (at[i] !== side) continue;
+      const x = pos[3 * i], y = pos[3 * i + 1], v = find(x, y);
+      if (v >= 0) same[i] = v; else { const q = key(Math.floor(x), Math.floor(y)); (G.get(q) ?? G.set(q, []).get(q)).push(i); }
+    }
+    // points strictly inside edge a→b, in order
+    return (a, b) => {
+      const ax = pos[3 * a], ay = pos[3 * a + 1], dx = pos[3 * b] - ax, dy = pos[3 * b + 1] - ay, L = Math.hypot(dx, dy), hit = new Map();
+      const n = Math.max(1, Math.ceil(L));   // walk along the edge in steps of at most 1 nm, looking at the squares around
+      for (let s = 0; s <= n; s++) {
+        const i0 = Math.floor(ax + dx * s / n), j0 = Math.floor(ay + dy * s / n);
+        for (let i = i0 - 1; i <= i0 + 1; i++) for (let j = j0 - 1; j <= j0 + 1; j++) for (const v of G.get(key(i, j)) ?? []) {
+          if (v === a || v === b || hit.has(v)) continue;
+          const rx = pos[3 * v] - ax, ry = pos[3 * v + 1] - ay, t = (rx * dx + ry * dy) / (L * L);
+          if (t > 0 && t < 1 && Math.abs(rx * dy - ry * dx) < TOL * L) hit.set(v, t);
+        }
+      }
+      return [...hit].sort((p, q) => p[1] - q[1]).map(h => h[0]);
+    };
+  });
+  const tri = [], open = cuts.map(() => new Map());   // open: edges on each cut, both directions counted against each other
+  parts.forEach((p, k) => {
+    const o = start[k], T = p.tri;
+    for (let q = 0; q < T.length; q += 3) {
+      const v = [T[q] + o, T[q + 1] + o, T[q + 2] + o], s = v.map(i => at[i]);
+      if (s[0] && s[0] === s[1] && s[1] === s[2]) continue;
+      const u = v.map(i => same[i]);
+      if (u[0] === u[1] || u[1] === u[2] || u[2] === u[0]) continue;
+      const e = s[0] && s[0] === s[1] ? 0 : s[1] && s[1] === s[2] ? 1 : s[2] && s[2] === s[0] ? 2 : -1;
+      if (e < 0) { tri.push(u[0], u[1], u[2]); continue; }
+      const cut = s[e] === 1 ? k - 1 : k, a = u[e], b = u[(e + 1) % 3], c = u[(e + 2) % 3], run = [a, ...grids[cut](a, b), b];
+      for (let i = 0; i + 1 < run.length; i++) {
+        const p = run[i], q = run[i + 1], id = Math.min(p, q) * nv + Math.max(p, q), n = (open[cut].get(id) ?? 0) + (p < q ? 1 : -1);
+        tri.push(p, q, c); if (n) open[cut].set(id, n); else open[cut].delete(id);
+      }
+    }
+  });
+  if (open.some(m => m.size)) {
+    const bad = cuts.map((_, c) => c).filter(c => open[c].size && tols[c] > 5e-4);
+    return bad.length ? { bad } : sewPieces(parts, cuts, tols.map((t, c) => (open[c].size ? 10 * t : t)));
+  }
+  // leave out the points no triangle uses any more
+  const id = new Int32Array(nv).fill(-1); let n = 0;
+  for (let i = 0; i < tri.length; i++) { const v = tri[i]; if (id[v] < 0) id[v] = n++; tri[i] = id[v]; }
+  const out = new Float64Array(3 * n);
+  for (let v = 0; v < nv; v++) if (id[v] >= 0) for (let c = 0; c < 3; c++) out[3 * id[v] + c] = pos[3 * v + c];
+  return { pos: out, tri, n, bad: [] };
 }
 // For side etches, and liners after one (linerOnWalls): the columns of a changed hole (ctx.edits), widened by more (how far
 // side etches take the hole out of its defect box), and the same t + 1 wider, for what reaches in from outside.
@@ -1011,36 +1245,51 @@ function linerOnWalls(ctx, pat, t, mode, zHi) {
   const T = w.t + t;
   // the edge steps must stay finer than the film: at least 0.6 t is left where they cut in deepest
   const n = Math.max(8, Math.ceil(Math.PI / 2 / Math.asin(1 - ((w.t + 0.6 * t) / T) ** 2)));
-  const film = dilateBands(ctx, w.solids, T, { merge: 0, tolK: EXACT.tolK * t / T, kernel: mode === 'sw' ? [[T, 0]] : ballKernel(T, n) });
+  const near = dilateBands(ctx, w.solids, T, { raw: true, merge: 0, tolK: EXACT.tolK * t / T, kernel: mode === 'sw' ? [[T, 0]] : ballKernel(T, n) });
   pat.walls = both ? null : { ...w, t: T };
-  return film ? R(film.intersect(open)) : null;
+  if (!near) return null;
+  // What of it lies inside the solids stays in when it is cut from the empty space: the film alone shares its faces
+  // with them, which is slower.
+  const [film, rest] = byHeight([near, open, ctx.void], ([n, o, v]) => { const m = R(n.intersect(o)); return [R(m.intersect(v)), R(v.subtract(m))]; });
+  return { film, rest };
 }
 // Removes the selected materials (all when none) inside tool, optionally replacing them with fillMat. With
 // a selection, a material that is not etched shields what lies behind it: of the selected material in the
 // tool, only the pieces that touch the empty space themselves go (material under a coat of another
 // material stays, unless it is connected to an exposed piece).
 function etchExposed(ctx, tool, front, mats, fillMat, reach) {
-  tool = R(tool.intersect(ctx.clip));
+  const bands = Array.isArray(tool);   // bands from dilateBands lie within the area already
+  if (!bands) tool = R(tool.intersect(ctx.clip));
   if (!mats?.length) {
-    const solidPart = fillMat ? R(tool.subtract(ctx.void)) : null;
+    const solidPart = fillMat ? byHeight([tool, ctx.void], ([t, v]) => [R(t.subtract(v))])[0] : null;
     subtractFrom(ctx, tool, null);
     if (fillMat) addSolid(ctx, fillMat, solidPart); else voidPlus(ctx, tool);
     return;
   }
-  const near = dilateBands(ctx, [front], Math.min(0.5, reach / 4), EXACT);
-  const tb = tool.boundingBox(), gone = [];
+  const eps = Math.min(0.5, reach / 4), near = dilateBands(ctx, [front], eps, { ...EXACT, raw: true });
+  const tb = bands ? { min: [0, 0, tool[0].a], max: [ctx.W, ctx.D, tool[tool.length - 1].b] } : tool.boundingBox(), gone = [];
+  // Whether the empty space, widened by eps, reaches into piece c. A contact of no real volume is rounding, not an opening.
+  const built = new Map();
+  const isOpen = c => {
+    if (!near) return false;
+    const b = c.boundingBox(), key = b.min[2] + ' ' + b.max[2], at = bandsIn(near, b.min[2], b.max[2]);
+    if (!at.length) return false;
+    if (triCount(at) + c.numTri() < CUT_BANDS) { if (!built.has(key)) built.set(key, buildBands(at)); return R(c.intersect(built.get(key))).volume() > 1e-3; }
+    let v = 0; byHeight([c, at], ([x, n]) => { v += R(x.intersect(n)).volume(); return []; });
+    return v > 1e-3;
+  };
   ctx.solids = ctx.solids.flatMap(s => {
     if (!mats.includes(s.mat) || !overlap(s.m.boundingBox(), tb)) return [s];
-    const piece = R(s.m.intersect(tool)); if (piece.isEmpty()) return [s];
+    const [piece, rest] = byHeight([s.m, tool], ([m, t]) => [R(m.intersect(t)), R(m.subtract(t))]); if (piece.isEmpty()) return [s];
     const comps = piece.decompose(); comps.forEach(R);
-    const isOpen = comps.map(c => !!near && R(c.intersect(near)).volume() > 1e-3);
-    const open = comps.filter((_, i) => isOpen[i]), closed = comps.filter((_, i) => !isOpen[i]);
+    const open = [], closed = []; for (const c of comps) (isOpen(c) ? open : closed).push(c);
     if (!open.length) return [s];
     gone.push(closed.length ? joinParts(open, true) : piece);
     // Cut with the whole tool, then put the shielded pieces back. Subtracting only the open pieces would
     // be slow: they share their faces with the solid exactly.
-    const parts = [R(s.m.subtract(tool)), ...closed].filter(m => !m.isEmpty());
-    return parts.length ? [{ mat: s.mat, m: joinParts(parts, false) }] : [];
+    if (!closed.length) return rest.isEmpty() ? [] : [{ mat: s.mat, m: rest }];
+    const back = joinParts(closed, true);
+    return [{ mat: s.mat, m: rest.isEmpty() ? back : byHeight([rest, back], ([a, b]) => [R(a.add(b))])[0] }];
   });
   for (const g of gone) fillMat ? addSolid(ctx, fillMat, g) : voidPlus(ctx, g);
 }
@@ -1116,15 +1365,19 @@ function runStep(ctx, p, matIds) {
       const mode = p.mode || (p.sw ? 'sw' : 'in');
       const both = mode === 'both';
       const zHi = Math.min(pat.zTop, ctx.top) + (both ? t : 0);   // the surface may be lower than at the etch (CMP)
+      if (pat.wide) {
+        const film = linerOnWalls(ctx, pat, t, mode, zHi); if (!film) break;
+        pat.film = p.mat; addSolid(ctx, p.mat, film.film); ctx.void = film.rest; pat.c += t;
+        break;
+      }
       let sh;
-      if (pat.wide) sh = linerOnWalls(ctx, pat, t, mode, zHi);
-      else {
+      {
         const outer = pat.tool(both ? -t : pat.c); if (!outer) break;
         const inn = pat.inner(pat.c, t, mode === 'sw');
         sh = inn ? R(outer.subtract(inn)) : outer;
         sh = R(sh.intersect(box(-1, -1, -ZC, W + 1, D + 1, zHi)));
       }
-      const H = pat.wide ? null : changedHoles(ctx, pat, zHi, t);
+      const H = changedHoles(ctx, pat, zHi, t);
       if (H && (!both || pat.film)) {
         const parts = [R(sh.subtract(H.region)), ...linerInHoles(ctx, H, pat, t, mode)].filter(m => !m.isEmpty());
         if (!parts.length) break;
@@ -1143,7 +1396,7 @@ function runStep(ctx, p, matIds) {
       if (p.ref === 'surface') {
         // Wet etch from the surfaces exposed now: the selected material within d of the empty space.
         const front = exposedVoid(ctx, p.mats, d); if (!front) break;
-        const tool = dilateBands(ctx, [front], d, EXACT); if (!tool) break;
+        const tool = dilateBands(ctx, [front], d, { ...EXACT, raw: true }); if (!tool) break;
         etchExposed(ctx, tool, front, p.mats, p.fillMat, d);
         if (ctx.last && !p.fillMat) ctx.last.wide = (ctx.last.wide || 0) + d;
         break;
@@ -1216,15 +1469,16 @@ function runStep(ctx, p, matIds) {
       if (!tg.length) break;
       let dil;
       if (coatMode === 'bands') {
-        try { dil = dilateBands(ctx, tg, t); if (!dil) break; }
+        try { dil = dilateBands(ctx, tg, t, { raw: true }); if (!dil) break; }
         catch (e) { console.warn('3D 코팅: 높이 구간 방식 실패, 기존 방식으로 계산합니다', e); }
       }
       dil ??= R(joinParts(wrapSolids(ctx, tg, t).map(m => dilate(m, t)), false).intersect(ctx.clip));
       // the bottom of the substrate is not an exposed surface (as in exposedVoid): no film under the structure,
       // which would otherwise become the semi-infinite substrate material
-      dil = R(dil.intersect(box(-ZC, -ZC, ctx.bottom, ctx.W + ZC, ctx.D + ZC, ZC)));
-      addSolid(ctx, p.mat, R(dil.intersect(ctx.void)));
-      voidMinus(ctx, dil);
+      if (Array.isArray(dil)) { dil = bandsIn(dil, ctx.bottom, Infinity); if (!dil.length) break; }
+      else dil = R(dil.intersect(box(-ZC, -ZC, ctx.bottom, ctx.W + ZC, ctx.D + ZC, ZC)));
+      const [film, rest] = byHeight([dil, ctx.void], ([d, v]) => [R(d.intersect(v)), R(v.subtract(d))]);
+      addSolid(ctx, p.mat, film); ctx.void = rest;
       break;
     }
     case 'place': {
@@ -1263,7 +1517,23 @@ function runStep(ctx, p, matIds) {
   }
 }
 const FIELDS_KEYS = Object.fromEntries(Object.entries(FIELDS).map(([t, fs]) => [t, Object.fromEntries(fs.map(f => [f.k, 1]))]));
+// The height where a solid really ends. An etch can leave a sheet of no thickness standing (two faces on one another), which
+// has no volume but would count as the top of the structure for the next fill or etch.
+function realTop(m) {
+  const z1 = m.boundingBox().max[2], AREA = 0.01;
+  if (R(m.slice(z1 - 1e-3)).area() > AREA) return z1;
+  const g = m.getMesh(), z = new Set();
+  for (let i = 2; i < g.vertProperties.length; i += g.numProp) z.add(g.vertProperties[i]);
+  const h = [...z].sort((a, b) => b - a);
+  for (let k = 0; k + 1 < h.length && k < 300; k++) if (h[k] - h[k + 1] > 2e-3 && R(m.slice((h[k] + h[k + 1]) / 2)).area() > AREA) return k ? h[k] : z1;
+  return z1;
+}
 function updateBounds(ctx) {
+  for (let n = 0; n < 50 && ctx.solids.length; n++) {
+    const s = ctx.solids.reduce((a, b) => (b.m.boundingBox().max[2] > a.m.boundingBox().max[2] ? b : a));
+    const z = realTop(s.m); if (z >= s.m.boundingBox().max[2] - 1e-3) break;
+    const m = R(s.m.trimByPlane([0, 0, -1], -z)); ctx.solids = ctx.solids.map(x => (x === s ? { ...x, m } : x));
+  }
   let top = -Infinity, bot = Infinity;
   for (const s of ctx.solids) { const b = s.m.boundingBox(); top = Math.max(top, b.max[2]); bot = Math.min(bot, b.min[2]); }
   if (!isFinite(top)) { top = 0; bot = 0; }
@@ -1274,5 +1544,5 @@ const CONDUCTORS = new Set(['si', 'poly', 'tin', 'w', 'be', 'te', 'sige', 'epi',
 
 export {
   uid, mod, fmt, ev, varEnv, DEFAULTS, TYPE_INFO, MAT_LIB, TEMPLATES, normalize, FIELDS, FIELDS_KEYS, CONDUCTORS,
-  initManifold, mf, setReg, R, box, addSolid, voidMinus, voidPlus, subtractFrom, runStep, updateBounds, gridPts, ZC,
+  initManifold, mf, setReg, R, box, addSolid, voidMinus, voidPlus, subtractFrom, runStep, updateBounds, realTop, isDead, gridPts, ZC,
 };
