@@ -91,10 +91,10 @@ export async function grids(app, overrides = {}) {
 
 export async function precheck(app, needDefect) {
   if (app.busy) return false;
-  if (!app.server) { app.tray.error('계산 서버가 연결되지 않았습니다 — PHONON.bat로 여세요'); return false; }
+  if (!app.server) { app.tray.error('계산 서버에 연결되지 않았습니다. PHONON.bat을 실행해 주세요'); return false; }
   if (!await app.ensureCell()) return false;
   const miss = missingMats(app);
-  if (miss.length) { app.tray.error(`음향 물성이 없는 재료: ${miss.join(', ')} — 셀 · 복셀 단계 오른쪽에서 고르세요`); return false; }
+  if (miss.length) { app.tray.error(`음향 물성이 없는 재료가 있습니다: ${miss.join(', ')}. 셀 · 복셀 단계의 오른쪽 표에서 비슷한 재료를 고르세요`); return false; }
   const d = defectDef(app);
   if (d?.error && needDefect) { app.tray.error(d.error); return false; }
   return true;
@@ -126,7 +126,7 @@ export async function runCalc(app, kind, dims = '1d') {
   const which = pair ? null : kind === 'optics' && hasDefect(app) ? whichOf(app) : 'ref';
   const C = calcOf(app.P), est = estimates(app);
   if (kind === 'run' && dims === '3d' && est && (est.t3 > WARN_T || est.mem3 > WARN_M)
-    && !confirm(`3D 계산이 큽니다: 약 ${dur(est.t3)}, 메모리 약 ${bytes(est.mem3)} (${(est.cells / 1e6).toFixed(1)}백만 칸 × ${Math.round(est.steps)} 스텝${pair ? ', 정상 · 불량 두 구조' : ''}).\n복셀을 키우거나(셀 · 복셀 단계) 계산 시간을 줄이면 빨라집니다.\n그래도 시작할까요?`)) return;
+    && !confirm(`3D 계산이 큽니다: 약 ${dur(est.t3)}, 메모리 약 ${bytes(est.mem3)} (${(est.cells / 1e6).toFixed(1)}백만 복셀 × ${Math.round(est.steps)} 스텝${pair ? ', 정상 · 불량 두 구조' : ''}).\n복셀을 키우거나(셀 · 복셀 단계) 계산 시간을 줄이면 빨라집니다.\n그래도 시작할까요?`)) return;
   await checkOrphans();
   const label = kind === 'optics' ? `빛 흡수 · 측정 감도 (${which === 'def' ? '불량' : '정상'})` : `${dims.toUpperCase()} 계산${pair ? ' (정상 · 불량)' : ''}`;
   const job = app.job = { cancelled: false };
@@ -158,7 +158,7 @@ async function follow(app, ctx, start, job, apply = true) {
   if (!res) { app.tray.done('계산을 중지했습니다'); return; }
   if (apply) put(app, ctx, res);
   const el = (performance.now() - t0) / 1000;
-  app.tray.done(apply ? `${ctx.label} 완료 · ${dur(el)}` : `${ctx.label} 끝남 — 그 사이 설정이 바뀌어 결과는 쓰지 않았습니다`);
+  app.tray.done(apply ? `${ctx.label} 완료 · ${dur(el)}` : `${ctx.label} 끝남. 계산하는 동안 설정이 바뀌어 결과를 쓰지 않았습니다`);
 }
 
 // After a page reload: keep watching a stage-3 job still running on the server, but only when it belongs to the
@@ -172,11 +172,11 @@ export async function reattach(app, j) {
   const match = !!app.cell && m.keyA === resultKey(app, 'ref') && (!(m.pair || m.which === 'def') || m.keyB === resultKey(app, 'def'));
   const since = j.elapsed > 0 ? Date.now() - 1000 * j.elapsed : null;    // time since the job started, not this page
   if (!match) {
-    app.tray.start(`서버에서 다른 계산 진행 중 (이 화면의 구조 · 설정과 다름): ${m.label || j.kind}`, false);
+    app.tray.start(`다른 구조나 설정의 계산이 진행 중입니다: ${m.label || j.kind}`, false);
     if (since) app.tray.t0 = since;
     try {
       const res = await pollJob(j.id, { onProgress: (f, msg) => { if (!app.busy) app.tray.progress(f, msg); }, mine: false });
-      if (!app.busy) app.tray.done(res ? `다른 계산 끝남: ${m.label || j.kind} (이 화면과 설정이 달라 결과는 쓰지 않음)` : '다른 계산이 중지되었습니다');
+      if (!app.busy) app.tray.done(res ? `다른 계산 끝남: ${m.label || j.kind} (이 화면과 설정이 달라 결과를 쓰지 않았습니다)` : '다른 계산이 중지되었습니다');
     } catch (e) { if (!app.busy) app.tray.error('다른 계산 오류: ' + e.message); }
     return false;
   }
@@ -225,7 +225,7 @@ export function parseVals(s) {
 }
 // P6: the defect under several measuring conditions (condViews.js), one pair job each
 export async function runConds(app) {
-  if (!hasDefect(app)) { app.tray.error('조건 비교는 불량을 정한 뒤에 씁니다'); return; }
+  if (!hasDefect(app)) { app.tray.error('1단계 "결함 케이스"에서 불량을 먼저 만들어 주세요'); return; }
   if (!await precheck(app, true)) return;
   const I = defOf(app.P), C = calcOf(app.P), conds = parseConds(I.conds), dims = I.condDims || '1d';
   if (!conds.length) { app.tray.error('조건을 한 줄에 하나씩 넣으세요 (예: 400 400 1 0)'); return; }
@@ -253,7 +253,7 @@ export async function runConds(app) {
 }
 
 export async function runSweep(app) {
-  if (!hasDefect(app)) { app.tray.error('스윕은 불량을 정한 뒤에 씁니다'); return; }
+  if (!hasDefect(app)) { app.tray.error('1단계 "결함 케이스"에서 불량을 먼저 만들어 주세요'); return; }
   if (!await precheck(app, true)) return;
   const I = defOf(app.P), C = calcOf(app.P), vals = parseVals(I.sweepVals), name = I.sweepItem === '__atten' ? '감쇠' : I.sweepItem;
   if (!vals.length) { app.tray.error('스윕 값을 넣으세요 (예: 1-29, 또는 0.3, 1, 3)'); return; }
@@ -296,19 +296,19 @@ export function rcwaAdvice(app) {
   // cells much wider than the wavelength: local thin-film optics is the practical (and adequate) choice
   const wide = Math.min(Lx, Ly) / lam > 4 || rec > 1500;
   if (C.optMode === 'local') return { Lx, Ly, lam, prop, rec, warn, wide, local: true };
-  if (C.nharm < prop) warn.push(`실제로 셀 밖으로 나가는 회절 차수(${prop}개)보다 적습니다 — 반사율·흡수가 틀립니다`);
-  else if (C.nharm < rec * 0.6) warn.push('추천보다 적습니다 — 아래 "수렴 확인"으로 확인하세요');
-  if (C.nharm > g.nx * g.ny) warn.push(`가로 복셀 수(${g.nx}×${g.ny} = ${g.nx * g.ny})보다 많아 의미가 없습니다`);
+  if (C.nharm < prop) warn.push(`차수가 부족합니다. 실제로 생기는 회절 차수(${prop}개)보다 적어 반사율과 흡수가 틀립니다`);
+  else if (C.nharm < rec * 0.6) warn.push('추천 차수보다 적습니다. 아래 "수렴 확인"으로 오차를 확인하세요');
+  if (C.nharm > g.nx * g.ny) warn.push(`가로 복셀 수(${g.nx}×${g.ny} = ${g.nx * g.ny})보다 많습니다. 더 늘려도 정확해지지 않습니다`);
   if (C.nharm > 1500) warn.push(`차수가 많아 느리고 메모리를 많이 씁니다 (행렬 ${2 * C.nharm}×${2 * C.nharm}, 약 ${(16 * (2 * C.nharm) ** 2 * 6 / 1e9).toFixed(1)} GB)`);
   const om = app.server?.optMap || {};
   const rough = [...new Set([...g.mats, ...(app.cell.def?.mats || [])])].filter(id => !om[String(id).toLowerCase()]);
   for (const wl of new Set([C.pump, C.probe])) {
-    if (wl < 150 || wl > 1700) warn.push(`${wl} nm는 광학 재료 DB 범위(150–1700 nm) 밖입니다`);
-    else if (rough.length && wl !== 400 && wl !== 800) warn.push(`${rough.join(', ')}: 광학 DB에 없어 ${wl} nm의 n, k를 가장 가까운 400 / 800 nm 값으로 씁니다`);
+    if (wl < 150 || wl > 1700) warn.push(`${wl} nm는 광학 재료 DB의 범위(150–1700 nm)를 벗어납니다`);
+    else if (rough.length && wl !== 400 && wl !== 800) warn.push(`${rough.join(', ')}: 광학 DB에 없는 재료입니다. ${wl} nm의 n, k 대신 400 nm와 800 nm 중 가까운 쪽의 값을 씁니다`);
   }
   const nl = patternedRows(g, 0);
-  if (nl > 60 && !C.optGroup) warn.push(`모양이 다른 층이 ${nl}개라 광학 계산이 오래 걸립니다 (층마다 한 번씩 풂) — 아래 "광학 층 묶음: 빠르게"를 권합니다 (빛이 센 위쪽은 그대로, 그 아래 비슷한 층을 묶음).`);
-  if (wide) warn.push(`셀이 파장의 ${(Math.min(Lx, Ly) / lam).toFixed(0)}배로 넓습니다 — RCWA는 차수가 많이 들어 느립니다. "국소 박막 근사"를 권합니다 (홀 가장자리 근처만 덜 정확). 또 RCWA 측정 신호는 정반사(0차)만 받는 것으로 계산하는데, 피치가 파장보다 몇 배 크면 실제 대물렌즈는 회절된 빛도 함께 받습니다 — 국소 박막 근사는 이것까지 받는 것으로 계산합니다.`);
+  if (nl > 60 && !C.optGroup) warn.push(`모양이 다른 층이 ${nl}개라서 광학 계산이 오래 걸립니다. 아래 "광학 층 묶음"을 "빠르게"로 바꾸는 것을 권합니다. 빛이 강한 윗부분은 그대로 두고, 그 아래에서 모양이 비슷한 층을 묶어 계산합니다.`);
+  if (wide) warn.push(`셀이 파장의 ${(Math.min(Lx, Ly) / lam).toFixed(0)}배로 넓어 RCWA 계산이 느립니다. "국소 박막 근사"를 권합니다. 홀 가장자리 근처는 덜 정확하지만 훨씬 빠릅니다. 피치가 파장보다 몇 배 크면 실제 대물렌즈는 회절된 빛도 함께 받습니다. 국소 박막 근사는 이 빛까지 포함하고, RCWA는 정반사(0차)만 계산합니다.`);
   return { Lx, Ly, lam, prop, rec, warn, wide };
 }
 
@@ -344,10 +344,10 @@ function convView(app) {
   const td = (x, st = '') => h('td', { class: 'mono', style: 'padding:2px 6px;' + st }, x);
   return h('div', { style: 'margin-top:6px' },
     h('table', { class: 'kvt small' },
-      h('tr', {}, ...['차수', '반사율', '흡수 (격자 안)', '평균 ΔT', `최대 차수 대비`].map(t => h('th', { style: 'text-align:left;padding:2px 6px' }, t))),
+      h('tr', {}, ...['차수', '반사율', '흡수 (격자 안)', '평균 ΔT', `가장 큰 차수와의 차이`].map(t => h('th', { style: 'text-align:left;padding:2px 6px' }, t))),
       ...V.rows.map(x => h('tr', {}, td(x.n), td(`${(100 * x.R).toFixed(2)}%`), td(`${(100 * x.A).toFixed(2)}%`), td(x.dT == null ? '—' : x.dT.toPrecision(3) + ' K'),
         td(x === last ? '기준' : `R ${pct(x.R, last.R)}, ΔT ${x.dT && last.dT ? pct(x.dT, last.dT) : '—'}`)))),
-    h('div', { class: 'small muted' }, `${V.which === 'def' ? '불량' : '정상'} 구조. 차수를 늘려도 값이 1% 안쪽으로 변하면 충분합니다.${V.key !== hashOf([resultKey(app, V.which), V.which]) ? ' (이전 설정의 결과)' : ''}`));
+    h('div', { class: 'small muted' }, `${V.which === 'def' ? '불량' : '정상'} 구조. 차수를 늘려도 값이 1% 이내로만 변하면 지금 차수로 충분합니다.${V.key !== hashOf([resultKey(app, V.which), V.which]) ? ' (이전 설정의 결과)' : ''}`));
 }
 
 // verdict time window and normalisation (stage 3 settings, used by stages 3 and 4)
@@ -356,26 +356,26 @@ export function judgeControls(app, dnum, busy) {
   const ch = echoChoices(app, R.ref || (app.cell?.ref && { grid: app.cell.ref }), R.def || (app.cell?.def && { grid: app.cell.def }));
   const set = (k, v) => { setDef(app, k, v); };
   return h('div', {},
-    h('div', { class: 'field' }, h('label', { title: '음향 판정에 쓸 차이 신호의 시간 구간. 고른 구간은 측정 신호 그래프에 보라색 점선으로 표시됩니다' }, '판정 시간 구간'),
+    h('div', { class: 'field' }, h('label', { title: '불량 신호의 크기를 구할 시간 구간입니다. 측정 신호 그래프에 보라색 점선으로 표시됩니다' }, '판정 시간 구간'),
       h('select', { disabled: busy, onchange: e => set('winMode', e.target.value) },
         ...[['auto', '자동: 차이가 가장 큰 40 ps'], ['echo', '예상 메아리에 맞추기'], ['manual', '직접 정하기']].map(([k, l]) => h('option', { value: k, selected: I.winMode === k }, l)))),
     I.winMode === 'manual' ? h('div', { class: 'pair' }, dnum('winT0', '시작 (ps)', 10, '판정 구간 시작', 0), dnum('winT1', '끝 (ps)', 10, '판정 구간 끝', 0)) : null,
     I.winMode === 'echo' ? h('div', { class: 'pair' },
-      h('div', { class: 'field' }, h('label', { title: '층별 평균 음속으로 계산한 예상 메아리 도착 (측정 신호의 점선과 같음). 불량 쪽 메아리는 불량 구조를 계산해야 나옵니다' }, '메아리'),
+      h('div', { class: 'field' }, h('label', { title: '음속으로 계산한 메아리의 예상 도착 시간입니다. 측정 신호 그래프의 점선과 같습니다. 불량 구조의 메아리는 불량 구조를 계산한 뒤에 나옵니다' }, '메아리'),
         h('select', { disabled: busy, onchange: e => set('echoKey', e.target.value) },
           ...(ch.length ? ch.map(x => h('option', { value: x.key, selected: I.echoKey === x.key }, x.label)) : [h('option', {}, '계산 후 고를 수 있음')]))),
-      dnum('echoHalf', '± 폭 (ps)', 5, '메아리 도착 시간 앞뒤로 이만큼', 1)) : null,
-    h('div', { class: 'field' }, h('label', { title: '불량 신호를 무엇으로 나눠 %로 만들지. 처음 표면 신호는 구조에 따라 크기가 크게 달라, 메아리끼리 비교하려면 "처음 N ps 빼고"가 공정합니다' }, '% 기준 (정상 신호 최대)'),
+      dnum('echoHalf', '± 폭 (ps)', 5, '메아리 도착 시간의 앞뒤로 이 시간만큼을 구간으로 씁니다', 1)) : null,
+    h('div', { class: 'field' }, h('label', { title: '불량 신호를 %로 나타낼 때 100%로 삼을 값입니다. 처음에 나오는 표면 신호는 구조에 따라 크기가 크게 달라집니다. 메아리의 크기를 비교하려면 "처음 N ps 빼고"를 고르세요' }, '% 기준 (100%로 삼을 정상 신호)'),
       h('select', { disabled: busy, onchange: e => set('norm', e.target.value) },
         ...[['all', '전체 (처음 표면 신호 포함)'], ['skip', '처음 N ps 빼고 (메아리 크기 기준)']].map(([k, l]) => h('option', { value: k, selected: I.norm === k }, l)))),
-    I.norm === 'skip' ? dnum('normSkip', 'N (ps)', 10, '이 시간 이후의 정상 신호 최대로 나눕니다', 0) : null);
+    I.norm === 'skip' ? dnum('normSkip', 'N (ps)', 10, '이 시간 뒤에 나오는 정상 신호의 최대값을 100%로 삼습니다', 0) : null);
 }
 
 export function status(app) {
   const R = app.res3s || {}, r = R.ref;
   if (!r) return ['stale', app.busy === 'reattach' ? '이어서 받는 중…' : '아직 계산 안 함'];
   const fresh = r.key === resultKey(app, 'ref') && (!hasDefect(app) || R.def?.key === resultKey(app, 'def'));
-  const dim = r.r3 ? '3D' : r.r1 ? '1D' : '광학 맵';
+  const dim = r.r3 ? '3D' : r.r1 ? '1D' : '빛 흡수 · 측정 감도';
   return [fresh ? 'ok' : 'stale', `${fresh ? '' : '(이전 설정) '}${hasDefect(app) && R.def ? '정상 + 불량' : '정상'} · ${dim}${r.optics ? ` · R ${(100 * r.optics.R).toFixed(1)}%` : ''}`];
 }
 
@@ -384,7 +384,7 @@ const STAGE_NAME = { calc: '3단계 음향 투과', insp: '4단계 불량 검사
 export function stopOrNote(app) {
   if (!app.busy) return null;
   if (app.busyFrom === app.stage) return h('button', { class: 'danger', style: 'width:100%;margin-top:6px', onclick: () => { if (app.job) { app.job.cancelled = true; app.tray.progress(0, '중지하는 중…'); } } }, '■ 계산 중지');
-  return h('div', { class: 'small muted', style: 'margin-top:6px' }, `${STAGE_NAME[app.busyFrom] || '다른 단계'}에서 계산이 진행 중입니다 (중지는 그 단계에서).`);
+  return h('div', { class: 'small muted', style: 'margin-top:6px' }, `${STAGE_NAME[app.busyFrom] || '다른 단계'}에서 계산이 진행 중입니다. 중지하려면 그 단계로 가세요.`);
 }
 
 export function render(app, root) {
@@ -416,32 +416,32 @@ function renderLeft(app) {
   const btn1 = h('button', { class: 'pri', disabled: busy, onclick: () => runCalc(app, 'run', '1d') });
   const btn3 = h('button', { disabled: busy, onclick: () => runCalc(app, 'run', '3d') });
   const estEl = h('div', { class: 'small muted', style: 'margin-top:6px' });
-  const stale = h('div', { class: 'note', style: 'margin-top:8px' }, '보이는 결과는 이전 설정의 결과입니다 — 다시 계산하세요');
+  const stale = h('div', { class: 'note', style: 'margin-top:8px' }, '설정을 바꾸기 전의 결과입니다. 다시 계산하세요');
   const advEl = h('div', { class: 'small', style: 'margin:-4px 0 8px' });
   const chkEl = h('div'), cellsEl = h('div');
   const refresh = () => {
     chkEl.replaceChildren(checkPanel(app, [], { busy }));
     const adv = rcwaAdvice(app);
-    if (adv?.local) advEl.replaceChildren(h('div', { class: 'muted' }, `국소 박막 근사: 가로 위치마다 아래 막들을 평평한 박막으로 계산합니다 (셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 파장 ${adv.lam} nm${adv.wide ? ' — 적합' : ' — 셀이 파장에 비해 좁아 홀 가장자리 회절이 빠집니다. RCWA를 권합니다'}). RCWA 차수는 쓰지 않습니다.`));
+    if (adv?.local) advEl.replaceChildren(h('div', { class: 'muted' }, `국소 박막 근사: 위치마다 그 아래의 막을 평평한 박막으로 보고 계산합니다 (셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 파장 ${adv.lam} nm${adv.wide ? ', 적합' : '. 셀이 파장에 비해 좁아 홀 가장자리의 회절을 무시할 수 없습니다. RCWA를 권합니다'}). RCWA 차수는 쓰지 않습니다.`));
     else if (adv) advEl.replaceChildren(
-      h('div', { class: 'muted' }, `셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 짧은 파장 ${adv.lam} nm: 셀 밖으로 나가는 차수 ${adv.prop}개 · 추천 약 ${adv.rec}개 `,
+      h('div', { class: 'muted' }, `셀 ${adv.Lx.toFixed(0)} × ${adv.Ly.toFixed(0)} nm, 짧은 파장 ${adv.lam} nm: 실제로 생기는 회절 차수 ${adv.prop}개 · 추천 약 ${adv.rec}개 `,
         calcOf(app.P).nharm !== adv.rec ? h('button', { class: 'ghost small', disabled: busy, onclick: () => setCalc(app, 'nharm', adv.rec) }, `${adv.rec} 쓰기`) : null),
       ...adv.warn.map(w => h('div', { class: 'note', style: 'margin-top:4px' }, w)),
-      h('button', { class: 'ghost small', disabled: busy, style: 'margin-top:4px', title: '보고 있는 구조의 광학만 차수 3개(지금의 ½, 지금, 2배)로 계산해 반사율 · 흡수 · 평균 온도 상승이 얼마나 변하는지 봅니다', onclick: () => runConv(app) },
+      h('button', { class: 'ghost small', disabled: busy, style: 'margin-top:4px', title: '지금 차수의 절반, 지금 차수, 2배 차수로 광학만 계산해, 반사율과 흡수와 평균 온도 상승이 얼마나 달라지는지 비교합니다', onclick: () => runConv(app) },
         `수렴 확인 (차수 ${[...new Set([Math.max(9, Math.round(calcOf(app.P).nharm / 2)), calcOf(app.P).nharm, calcOf(app.P).nharm * 2])].join(' · ')})`),
       convView(app));
-    const d = defectDef(app), est = estimates(app), pair = !!d && !d.error, tag = pair ? ' — 정상 + 불량' : '';
+    const d = defectDef(app), est = estimates(app), pair = !!d && !d.error, tag = pair ? ': 정상 + 불량' : '';
     descEl.className = d?.error ? 'note err' : 'small muted';
-    descEl.textContent = d ? d.error || `${d.desc} — 계산 버튼이 정상 구조와 불량 구조를 함께 계산합니다 (판정은 4단계 불량 검사).` : '불량 구조 없음: 정상 구조만 계산합니다 (불량은 1단계 결함 케이스에서 그립니다).';
-    btn1.textContent = `1D 계산 — 층별 평균${tag}${est ? ` (약 ${dur(est.t1)})` : ''}`;
-    btn3.textContent = `3D 계산 — 실제 형상${tag}${est ? ` (약 ${dur(est.t3)})` : ''}`;
+    descEl.textContent = d ? d.error || `${d.desc}. 정상 구조와 불량 구조를 함께 계산합니다. 비교 결과는 4단계 "불량 검사"에 나옵니다.` : '불량 구조가 없어 정상 구조만 계산합니다. 불량은 1단계 "결함 케이스"에서 만듭니다.';
+    btn1.textContent = `1D 계산 (층별 평균)${tag}${est ? ` (약 ${dur(est.t1)})` : ''}`;
+    btn3.textContent = `3D 계산 (실제 형상)${tag}${est ? ` (약 ${dur(est.t3)})` : ''}`;
     cellsEl.replaceChildren(cellsButton(app, busy, est?.t1), ...(narrow(app.cell?.ref) < Infinity ? [wideButton(app, busy)] : []));
     if (est) {
       const big = est.t3 > WARN_T || est.mem3 > WARN_M;
-      estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}칸 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 칸 × ${Math.round(est.steps).toLocaleString()} 스텝 · 3D 메모리 약 ${bytes(est.mem3)}`,
-        est.layers ? h('div', {}, `시간 내역: 광학(RCWA) 약 ${dur(est.tOpt)} — 모양이 다른 층 ${est.layers}개${calcOf(app.P).optGroup ? ` (묶음, 정확히는 ${patternedRows(app.cell.ref, 0)}개)` : ''} × 차수 ${calcOf(app.P).nharm} (1D · 3D 공통) · 3D 음파 약 ${dur(est.tFd)}. ${speed(app).measured ? '이 PC에서 최근 잰 속도 기준.' : '전원을 연결하지 않으면 2~3배 걸립니다.'}`) : '',
-        big ? h('div', { class: 'note', style: 'margin-top:4px' }, '3D가 큽니다 — 셀 · 복셀 단계에서 복셀을 키우거나(가로 dx, 깊이 dz) 계산 시간을 줄이세요. 1D는 빠릅니다.') : '',
-        app.server && !app.server.caps?.includes('numba') ? h('div', { class: 'note', style: 'margin-top:4px' }, '빠른 계산 엔진(numba)이 없어 3D가 약 60배 느립니다. PHONON.bat을 다시 실행해 설치를 고르거나, 명령 창에서 "python -m pip install numba" 후 서버를 다시 켜세요.') : '');
+      estEl.replaceChildren(`복셀 ${est.vox.toLocaleString()}개 · 3D 계산 ${(est.cells / 1e6).toFixed(2)}백만 복셀 × ${Math.round(est.steps).toLocaleString()} 스텝 · 3D 메모리 약 ${bytes(est.mem3)}`,
+        est.layers ? h('div', {}, `예상 시간: 광학(RCWA) 약 ${dur(est.tOpt)}. 모양이 다른 층 ${est.layers}개${calcOf(app.P).optGroup ? ` (묶음, 정확히는 ${patternedRows(app.cell.ref, 0)}개)` : ''} × 차수 ${calcOf(app.P).nharm} (1D와 3D에 똑같이 걸림) · 3D 음파 약 ${dur(est.tFd)}. ${speed(app).measured ? '이 PC에서 최근 잰 속도 기준.' : '전원을 연결하지 않으면 2~3배 걸립니다.'}`) : '',
+        big ? h('div', { class: 'note', style: 'margin-top:4px' }, '3D 계산이 너무 큽니다. 셀 · 복셀 단계에서 복셀(dx, dz)을 키우거나 아래의 계산 시간을 줄이세요. 1D 계산은 빠릅니다.') : '',
+        app.server && !app.server.caps?.includes('numba') ? h('div', { class: 'note', style: 'margin-top:4px' }, '빠른 계산에 필요한 numba가 없어 3D 계산이 약 60배 느립니다. PHONON.bat을 다시 실행하고 설치를 묻는 질문에 Y를 입력하세요.') : '');
     }
     const shown = app.res3s?.[whichOf(app)];
     stale.hidden = !(shown && shown.key !== resultKey(app, whichOf(app)));
@@ -452,36 +452,36 @@ function renderLeft(app) {
   el.replaceChildren(
     h('h2', {}, '음향 투과'),
     descEl,
-    app.cell?.ref?.over > 0 ? h('div', { class: 'note', style: 'margin-bottom:8px' }, `깊이 창 계산: 윗면 아래 ${app.cell.ref.over} nm부터 (셀 · 복셀 단계). 그 위는 두꺼운 덮개층으로 처리하고, 그래프의 깊이 · 시간은 창 윗면 기준입니다. 덮개층이 투명한 파장(예: Si는 약 1.1 µm 이상)을 쓰세요.`) : null,
+    app.cell?.ref?.over > 0 ? h('div', { class: 'note', style: 'margin-bottom:8px' }, `윗면 아래 ${app.cell.ref.over} nm부터 계산합니다(셀 · 복셀 단계의 시작 깊이). 그 위는 두꺼운 덮개층으로 처리합니다. 그래프의 깊이와 시간은 시작 깊이를 0으로 합니다. 빛이 덮개층을 통과할 수 있는 파장을 쓰세요(Si는 약 1.1 µm 이상).`) : null,
     h('h2', {}, '측정 조건'),
-    h('div', { class: 'pair' }, cnum('pump', '발생 레이저 λ (nm)', 10, '음파를 만드는 레이저 펄스 (펌프, pump). 흡수된 곳이 순간적으로 데워져 팽창하면서 음파가 생깁니다', 150),
-      cnum('probe', '측정 레이저 λ (nm)', 10, '시간차를 두고 쏘아 표면 반사율 변화를 읽는 약한 레이저 펄스 (프로브, probe)', 150)),
-    h('div', { class: 'pair' }, cnum('tEnd', '계산 시간 (ps)', 50, '펌프 뒤 몇 ps까지 계산할지. 깊이 z의 메아리는 약 2z / (6–7 nm/ps)에 돌아옵니다', 50),
-      cnum('atten', '감쇠 배율', 0.1, '재료표 α₁₀₀(100 GHz에서의 음파 감쇠)에 곱하는 배율 (0이면 무손실). SiO₂ 외 재료는 추정값이라 0.3–3으로 범위를 보세요')),
-    cnum('fluence', '발생 레이저 펄스 에너지 밀도 (mJ/cm²)', 0.1, '시료 표면에 닿는 펄스 하나의 에너지 ÷ 면적 (플루언스). 흡수된 에너지 ÷ 열용량으로 실제 온도 상승을 계산하므로, 파장이나 구조가 달라도 같은 펄스 에너지 기준으로 신호 크기를 비교할 수 있습니다. 피코초 초음파 장비는 보통 0.1–5 mJ/cm²', 0),
-    h('div', { class: 'field' }, h('label', { title: '전자 효과 두 가지: ① Si · poly-Si · a-Si · SiGe에서 빛이 만든 전자 · 정공이 격자를 직접 당기는 응력(변형 퍼텐셜) — Si에서는 열팽창과 반대 방향이고 400 nm에서 더 큼, 전하 확산은 깊이 번짐(Si 약 130 nm, poly 약 30 nm). ② 금속에서 뜨거운 전자가 흡수 깊이보다 깊이 열을 옮김(Cu 약 70, Al 약 40, W 약 15, TiN 약 10 nm). "열만"은 예전 방식(흡수된 곳에서 바로 열)' }, '음원'),
+    h('div', { class: 'pair' }, cnum('pump', '발생 레이저 λ (nm)', 10, '음파를 만드는 레이저 펄스(펌프, pump)입니다. 빛을 흡수한 곳이 순간적으로 뜨거워져 팽창하면서 음파가 생깁니다', 150),
+      cnum('probe', '측정 레이저 λ (nm)', 10, '음파 때문에 생긴 반사율 변화를 측정하는 약한 레이저 펄스(프로브, probe)입니다. 발생 레이저보다 조금씩 늦게 쏩니다', 150)),
+    h('div', { class: 'pair' }, cnum('tEnd', '계산 시간 (ps)', 50, '발생 레이저를 쏜 뒤 몇 ps까지 계산할지 정합니다. 깊이 z에서 반사된 메아리는 약 2z ÷ (6~7 nm/ps) 뒤에 돌아옵니다', 50),
+      cnum('atten', '감쇠 배율', 0.1, '재료 표의 음파 감쇠(α₁₀₀)에 곱하는 배율입니다. 0이면 감쇠가 없습니다. 감쇠 값이 추정값인 재료가 많으므로, 0.3과 3으로도 계산해 결과가 얼마나 달라지는지 확인하세요')),
+    cnum('fluence', '발생 레이저 펄스 에너지 밀도 (mJ/cm²)', 0.1, '펄스 하나의 에너지를 면적으로 나눈 값(플루언스)입니다. 이 값으로 실제 온도 상승을 계산합니다. 같은 값을 쓰면 파장이나 구조가 달라도 신호 크기를 비교할 수 있습니다. 피코초 초음파 장비는 보통 0.1~5 mJ/cm²를 씁니다', 0),
+    h('div', { class: 'field' }, h('label', { title: '음파를 만드는 원인입니다. "열 + 전자"는 전자의 효과 두 가지를 더합니다. ① Si, poly-Si, a-Si, SiGe: 빛이 만든 전자와 정공이 결정을 수축시킵니다. Si에서는 열팽창과 반대 방향이고 400 nm에서 열팽창보다 큽니다. ② 금속: 뜨거운 전자가 열을 더 깊이 옮깁니다(Cu 약 70, Al 약 40, W 약 15, TiN 약 10 nm). "열만"은 빛을 흡수한 곳의 열팽창만 계산합니다' }, '음원'),
       h('div', { class: 'seg' }, ...[[true, '열 + 전자'], [false, '열만']].map(([v, l]) =>
         h('button', { class: (C.elec !== false) === v ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'elec', v) }, l)))),
-    app.cell?.ref && Object.values(matsCfg(app)).some(m => ['si', 'sige'].includes(m.key)) ? h('div', { class: 'field' }, h('label', { title: 'Si와 SiGe 결정은 방향마다 단단함이 달라 옆으로 가는 음파의 속도가 다릅니다 (Si 종파 <110> 9130, <100> 8430 m/s). 보통 웨이퍼의 칩 변은 <110>입니다. 3D 계산에만 쓰이고, 곧장 내려가는 음파(1D)는 같습니다. Poly-Si와 a-Si는 방향이 없는 재료로 계산합니다.' }, 'Si · SiGe 결정에서 그림의 x축 방향 (3D)'),
+    app.cell?.ref && Object.values(matsCfg(app)).some(m => ['si', 'sige'].includes(m.key)) ? h('div', { class: 'field' }, h('label', { title: 'Si와 SiGe는 결정 방향에 따라 강성이 달라, 옆으로 가는 음파의 속도도 다릅니다(Si 종파: <110> 9130, <100> 8430 m/s). 보통 웨이퍼에서 칩의 변은 <110> 방향입니다. 3D 계산에만 영향을 줍니다. poly-Si와 a-Si는 모든 방향의 성질이 같다고 계산합니다.' }, '구조의 x축 방향 (Si · SiGe 결정, 3D)'),
       h('div', { class: 'seg' }, ...[['110', '<110> (보통)'], ['100', '<100>']].map(([v, l]) =>
         h('button', { class: C.siCut === v ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'siCut', v) }, l)))) : null,
-    h('div', { class: 'pair' }, cnum('framePs', '애니메이션 프레임 간격 (ps)', 5, '3D 음파 애니메이션의 저장 간격. 작을수록 부드럽지만 저장이 커집니다 (계산 결과에는 영향 없음)', 2),
-      cnum('nharm', 'RCWA 차수', 20, 'RCWA 푸리에 차수 개수 (가로 · 세로 합친 총 개수, 예: 11 × 11 = 121). 셀이 파장보다 크거나 금속이 있으면 더 필요합니다 — 아래 추천과 수렴 확인을 보세요', 1, true)),
-    h('div', { class: 'field' }, h('label', { title: 'RCWA: 회절까지 정확 (셀이 파장 몇 배까지). 국소 박막 근사: 가로 위치마다 평평한 박막으로 계산, 셀 크기와 상관없이 빠름 (피치가 파장보다 훨씬 클 때, 홀 가장자리 근처는 덜 정확)' }, '광학 계산 방식'),
+    h('div', { class: 'pair' }, cnum('framePs', '애니메이션 프레임 간격 (ps)', 5, '3D 음파 애니메이션을 저장하는 간격입니다. 작을수록 부드럽지만 파일이 커집니다. 계산 결과에는 영향이 없습니다', 2),
+      cnum('nharm', 'RCWA 차수', 20, '광학 계산(RCWA)의 정밀도를 정하는 차수의 총 개수입니다(예: 11 × 11 = 121). 셀이 파장보다 크거나 금속이 있으면 더 많이 필요합니다. 아래의 추천 차수와 수렴 확인을 참고하세요', 1, true)),
+    h('div', { class: 'field' }, h('label', { title: 'RCWA는 회절까지 정확하게 계산하지만, 셀이 파장의 몇 배를 넘으면 느립니다. 국소 박막 근사는 위치마다 평평한 박막으로 보고 계산해 빠르지만, 홀 가장자리 근처는 덜 정확합니다. 피치가 파장보다 훨씬 클 때 쓰세요' }, '광학 계산 방식'),
       h('div', { class: 'seg' }, ...[['rcwa', 'RCWA (회절 포함)'], ['local', '국소 박막 근사']].map(([k, l]) =>
         h('button', { class: C.optMode === k ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'optMode', k) }, l)))),
-    C.optMode !== 'local' ? h('div', { class: 'field' }, h('label', { title: 'RCWA는 모양이 다른 줄마다 한 번씩 풉니다. 벽이 기울어진 콘택처럼 줄마다 조금씩 다르면, 모양 차이가 이 비율 이하인 이웃 줄을 한 층으로 묶어(가운데 줄 모양) 풉니다. 흡수 · 감도는 여전히 줄마다 실제 재료로 계산합니다. 빛이 센 맨 위(빠르게 150 nm, 더 빠르게 200 nm)는 묶지 않습니다. 빠르게 = 모양 차이 2% 이하, 더 빠르게 = 5% 이하. 시험(기울어진 W 콘택, 줄 86개): 빠르게는 층 약 20개로 약 4배 빠르고 반사율 차이 0.1%, 흡수 · 감도 깊이 분포 차이 3.5% 이내' }, '광학 층 묶음'),
+    C.optMode !== 'local' ? h('div', { class: 'field' }, h('label', { title: '벽이 기울어진 콘택은 깊이마다 모양이 조금씩 달라 광학 계산이 오래 걸립니다. 모양이 비슷한 이웃 층을 묶으면 빨라집니다. "빠르게"는 모양 차이가 2% 이하인 층을, "더 빠르게"는 5% 이하인 층을 묶습니다. 빛이 강한 윗부분(각각 150 nm, 200 nm)은 묶지 않습니다. 기울어진 W 콘택에서 "빠르게"는 약 4배 빨랐고, 반사율 차이는 0.1%, 흡수와 감도의 깊이 분포 차이는 3.5% 이내였습니다' }, '광학 층 묶음'),
       h('div', { class: 'seg' }, ...[[0, '정확'], ['fast', '빠르게'], ['faster', '더 빠르게']].map(([v, l]) =>
         h('button', { class: (C.optGroup || 0) === v ? 'on' : '', disabled: busy, onclick: () => setCalc(app, 'optGroup', v) }, l)))) : null,
     advEl,
     h('h3', {}, '계산'),
     chkEl, cellsEl,
     h('div', { style: 'display:grid;gap:6px' },
-      h('button', { disabled: busy, onclick: () => runCalc(app, 'optics') }, `빛 흡수 · 측정 감도만 (RCWA)${hasDefect(app) ? ` — ${whichOf(app) === 'def' ? '불량' : '정상'} 구조` : ''}`),
+      h('button', { disabled: busy, onclick: () => runCalc(app, 'optics') }, `빛 흡수 · 측정 감도만 (RCWA)${hasDefect(app) ? `: ${whichOf(app) === 'def' ? '불량' : '정상'} 구조` : ''}`),
       btn1, btn3),
     stop, estEl,
     h('div', { class: 'small muted', style: 'margin-top:8px' },
-      '1D 층별 평균: 각 깊이를 가로로 평균한 막으로 계산 (홀 산란 없음, 빠름). 3D 실제 형상: 복셀 구조 그대로 (홀 산란 포함). 3D는 1D 결과를 먼저 보여 주고 이어서 계산합니다. 불량 구조가 있으면 정상과 불량을 같은 조건으로 함께 계산해, 불량 − 정상(불량 산란파)을 정확히 구합니다.'),
+      '1D는 같은 깊이의 재료를 평균해 평평한 막으로 계산합니다. 빠르지만 홀이나 콘택에서 옆으로 퍼지는 음파는 나오지 않습니다. 3D는 실제 형상 그대로 계산합니다. 3D를 고르면 1D 결과를 먼저 보여 주고 이어서 계산합니다. 불량 구조가 있으면 정상과 불량을 같은 조건으로 함께 계산해 차이를 구합니다.'),
     stale);
   refresh();
 }

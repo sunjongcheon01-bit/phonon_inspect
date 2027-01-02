@@ -13,6 +13,7 @@ import numpy as np
 
 ROOT = os.path.join(os.path.dirname(__file__), '..')
 sys.path.insert(0, ROOT)
+import op  # noqa: E402
 from phonon import fdtd as F  # noqa: E402
 from phonon.structure import Grid  # noqa: E402
 from phonon.jobs import grid_from_vox  # noqa: E402
@@ -43,7 +44,7 @@ def main():
     p1, p3 = np.asarray(s1.szz)[:, 0, 0], np.asarray(s3.szz).mean(axis=(1, 2))
     print(f'1D vs 3D source (Si, 400 nm): max diff {np.abs(p1 - p3).max() / np.abs(p3).max():.1e} of the peak')
     # OP stack (poly-Si on top)
-    vox = json.load(open(os.path.join(ROOT, 'out', 'sf_OP_K10.vox.json')))
+    vox = json.load(open(op.path()))
     g = grid_from_vox(vox)
     a0, t, dA = run(g, 400, False, t=600)
     b0, _, dB = run(g, 400, True, t=600)

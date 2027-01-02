@@ -17,12 +17,13 @@ import numpy as np
 
 ROOT = os.path.join(os.path.dirname(__file__), '..')
 sys.path.insert(0, ROOT)
+import op  # noqa: E402
 from phonon import jobs as J  # noqa: E402
 
 
 def run(extra):
-    vox = json.load(open(os.path.join(ROOT, 'out', 'sf_OP_K10.vox.json')))
-    vox2 = json.load(open(os.path.join(ROOT, 'out', 'sf_OP_K10_U2.vox.json')))
+    vox = json.load(open(op.path()))
+    vox2 = json.load(open(op.path(2)))
     q = queue.Queue()
     t0 = time.time()
     J.worker_super({'vox': vox, 'vox2': vox2, 'settings': {'nharm': 49, 'fluence': 1, 'tEnd': 300, 'framePs': 100, 'N': 3, **extra}}, q)

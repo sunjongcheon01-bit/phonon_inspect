@@ -24,11 +24,24 @@ from .optics_rcwa import optical_maps
 from .structure import RunSums
 
 
-def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=True, ambient=None):
+def _columns(ids_pad, cut):
+    """The different columns [(material of each cell, rows cut at the height of the films as in optical_maps)], and which one each position has."""
+    nz, n = len(ids_pad), ids_pad[0].size
+    at = [(k, a, b) for k, q in sorted((cut or {}).items()) for a, b, _ in q]
+    a = np.concatenate([ids_pad.reshape(nz, n)] + [p.reshape(1, n) for _, q in sorted((cut or {}).items()) for _, _, p in q])
+    uniq, inv = np.unique(a.T, axis=0, return_inverse=True)
+    out = []
+    for c in uniq:
+        cu = {}
+        for (k, z0, z1), m in zip(at, c[nz:]):
+            cu.setdefault(k, []).append((z0, z1, np.full((1, 1), m, ids_pad.dtype)))
+        out.append((c[:nz], {k: q for k, q in cu.items() if any(p[2][0, 0] != c[k] for p in q)}))
+    return out, inv.ravel()
+
+
+def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=True, ambient=None, cut=None):
     nz, ny, nx = ids_pad.shape
-    cols = ids_pad.transpose(1, 2, 0).reshape(ny * nx, nz)            # (column, depth)
-    uniq, inv = np.unique(cols, axis=0, return_inverse=True)
-    inv = inv.ravel()
+    uniq, inv = _columns(ids_pad, cut)
     ncol = ny * nx
     q = np.zeros((nz, ny * nx), np.float32)
     Wpe = np.zeros((nz, ny * nx), np.complex64)
@@ -36,10 +49,10 @@ def local_maps(ids_pad, n_air, mats, hx, hy, hz, lam, progress=None, verbose=Tru
     Rs, As = np.zeros(len(uniq)), np.zeros(len(uniq))
     w = np.bincount(inv, minlength=len(uniq)) / ncol                 # area share of each kind of column
     maps_u = []
-    for u, col in enumerate(uniq):
+    for u, (col, cu) in enumerate(uniq):
         if progress and u % 5 == 0:
             progress(u / len(uniq))
-        m = optical_maps(col.reshape(nz, 1, 1), n_air, mats, hx, hy, hz, lam, nharm=1, verbose=False, mode='3d', ambient=ambient)
+        m = optical_maps(col.reshape(nz, 1, 1), n_air, mats, hx, hy, hz, lam, nharm=1, verbose=False, mode='3d', ambient=ambient, cut=cu)
         maps_u.append(m)
         Rs[u], As[u] = m['R'], m['A']
     R, A = float(w @ Rs), float(w @ As)
@@ -67,14 +80,13 @@ def _share(ids_pad, aW, nm):
     return s / (s[1:].sum() or 1.0)
 
 
-def local_R_map(ids_pad, n_air, mats, hx, hy, hz, lam, ambient=None):
+def local_R_map(ids_pad, n_air, mats, hx, hy, hz, lam, ambient=None, cut=None):
     """Reflectance of every surface position as its own film stack (ny, nx) - the static reflectance image a wide
     probe spot would see where the features are much wider than the wavelength."""
     nz, ny, nx = ids_pad.shape
-    cols = ids_pad.transpose(1, 2, 0).reshape(ny * nx, nz)
-    uniq, inv = np.unique(cols, axis=0, return_inverse=True)
+    uniq, inv = _columns(ids_pad, cut)
     Rs = np.array([optical_maps(c.reshape(nz, 1, 1), n_air, mats, hx, hy, hz, lam, nharm=1, verbose=False, mode='1d',
-                                ambient=ambient)['R'] for c in uniq])
+                                ambient=ambient, cut=cu)['R'] for c, cu in uniq])
     return Rs[inv.ravel()].reshape(ny, nx).astype(np.float32)
 
 

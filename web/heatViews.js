@@ -22,7 +22,7 @@ const at = (H, tp) => { let i = 0; while (i < H.t.length - 1 && H.t[i] < tp) i++
 export function heatView(app) {
   mapView.redraw = () => app.renderStage();
   const R = app.res3heat || {}, A = R.ref, B = R.def;
-  if (!A) return h('div', { class: 'muted' }, '왼쪽 "열 (확산 · 열반사)"에서 열 계산을 실행하세요. 흡수된 발생 레이저 에너지가 퍼지고 구조 밖(기판)으로 빠져나가는 과정과 열반사 신호를 계산합니다.');
+  if (!A) return h('div', { class: 'muted' }, '왼쪽에서 열 계산을 실행하세요. 레이저로 뜨거워진 구조에서 열이 기판으로 빠져나가는 과정과, 온도 때문에 반사율이 변하는 신호(열반사)를 계산합니다.');
   const stale = [A, B].filter(Boolean).some(x => x.key !== heatKey(app, x === A ? 'ref' : 'def'));
   const u = (app.ui.heat ??= {});
   const xs = H => Array.from(H.t).slice(1), ys = (H, k, f = 1) => Array.from(H[k]).slice(1).map(v => v * f);
@@ -31,7 +31,7 @@ export function heatView(app) {
     ...(B ? [{ name: `불량${name}`, color: '#d03b3b', xs: xs(B), ys: ys(B, k, f) }] : [])];
   const opt = (ylabel, h2 = 240) => ({ height: h2, xlabel: '시간 (ps, 로그 눈금)', ylabel, logX: true, legend: true });
   const charts = [
-    h('div', { class: 'small', style: 'margin-top:14px;font-weight:600' }, '열반사 신호 — 온도 변화로 생기는 반사율 변화 ΔR/R'),
+    h('div', { class: 'small', style: 'margin-top:14px;font-weight:600' }, '열반사 신호: 온도 때문에 생기는 반사율 변화 ΔR/R'),
     lineChart(ser('dR'), opt('ΔR/R (열반사)')),
     ...(B ? [h('div', { class: 'small', style: 'margin-top:14px;font-weight:600' }, '불량 − 정상 (열반사)'),
       lineChart([{ name: '불량 − 정상', color: '#d03b3b', xs: xs(A), ys: xs(A).map((_, i) => B.dR[i + 1] - A.dR[i + 1]) }], opt('불량 − 정상 ΔR/R', 200))] : []),
@@ -46,11 +46,11 @@ export function heatView(app) {
   };
   const H = u.which === 'def' && B ? B : A;
   return h('div', {},
-    stale ? h('div', { class: 'note', style: 'margin-bottom:8px' }, '열 계산 결과가 이전 설정의 것입니다 — 다시 계산하세요.') : null,
+    stale ? h('div', { class: 'note', style: 'margin-bottom:8px' }, '설정을 바꾸기 전의 결과입니다. 열을 다시 계산하세요.') : null,
     h('div', { class: 'small muted', style: 'margin-bottom:6px' },
-      `${A.dims.toUpperCase()} 열 확산 · 펄스 ${A.fluence ?? 1} mJ/cm² · 계면 열저항 ${A.rInt} m²K/GW · ${(A.tEnd / 1000).toFixed(1)} ns까지${A.buried ? ' · 깊이 창 (윗면은 덮개층 쪽 단열로 근사)' : ''}. 1D는 층별 평균(가로로 열이 퍼지는 것 없음), 3D는 실제 형상.`),
+      `${A.dims.toUpperCase()} 열 확산 · 펄스 ${A.fluence ?? 1} mJ/cm² · 계면 열저항 ${A.rInt} m²K/GW · ${(A.tEnd / 1000).toFixed(1)} ns까지${A.buried ? ' · 시작 깊이를 정한 계산이라 윗면으로는 열이 나가지 않는다고 가정' : ''}. 1D는 층마다 평균한 구조라 열이 옆으로 퍼지지 않습니다. 3D는 실제 형상으로 계산합니다.`),
     h('table', { class: 'kvt small', style: 'margin-bottom:6px' },
-      h('tr', {}, ...['', '처음 온도 (흡수 가중 평균)', '윗면 1 ns', `윗면 ${(A.tEnd / 1000).toFixed(1)} ns`, '남은 열 1 ns', `남은 열 ${(A.tEnd / 1000).toFixed(1)} ns`, '절반 빠지는 시간'].map(t => h('th', { style: 'text-align:left;padding:3px 8px' }, t))),
+      h('tr', {}, ...['', '처음 온도 (빛을 흡수한 곳의 평균)', '윗면 1 ns', `윗면 ${(A.tEnd / 1000).toFixed(1)} ns`, '남은 열 1 ns', `남은 열 ${(A.tEnd / 1000).toFixed(1)} ns`, '절반 빠지는 시간'].map(t => h('th', { style: 'text-align:left;padding:3px 8px' }, t))),
       row(A, '정상'), B ? row(B, '불량') : null),
     dlButton('CSV: 열', '시간별 열반사 ΔR/R, 남은 열, 윗면 온도 (정상, 불량)', () => {
       const cols = [['시간 (ps)', A.t], ['정상 열반사 ΔR/R', A.dR], ['정상 남은 열 (비율)', A.left], ['정상 윗면 온도 (K)', A.top]];
@@ -65,7 +65,7 @@ export function heatView(app) {
     snapsView(H),
     H.surf ? h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '위에서 본 윗면 온도 (시간)') : null,
     H.surf ? topMaps(app, { heat: H, grid: app.cell?.ref || { hx: 1, hy: 1 } }, () => app.renderStage(), ['T'], 'heatTop') : null,
-    h('div', { class: 'small muted', style: 'margin-top:10px' }, '열반사 계수(dn/dT)는 재료표의 대략값이라 신호의 절대 크기는 참고용입니다. 열전도율 · 열용량은 셀 · 복셀 단계 재료표에서 바꿀 수 있습니다(박막 값은 벌크보다 작은 경우가 많음). 남은 열 = 계산 영역(구조 + 기판 300 nm) 안의 열 ÷ 처음 흡수된 열.'));
+    h('div', { class: 'small muted', style: 'margin-top:10px' }, '열반사 계수(dn/dT)가 대략값이므로 신호의 절대 크기는 참고용입니다. 열전도율과 열용량은 셀 · 복셀 단계의 재료 표에서 바꿀 수 있습니다. 얇은 막의 열전도율은 두꺼운 재료보다 작은 경우가 많습니다. 남은 열은 처음에 흡수한 열 중 구조와 그 아래 기판 300 nm 안에 남아 있는 비율입니다.'));
 }
 
 // Repeated pulses (steady state): the average absorbed power P = A E f (E = F pi w^2 / 2 for a Gaussian spot of
@@ -89,14 +89,14 @@ function pileView(app, A, B) {
   const rowOf = (x, nm) => h('tr', {}, h('td', { style: 'padding:2px 8px' }, nm), cell(`${(x.P * 1e3).toPrecision(2)} mW`), cell(fmtK(x.sub)), cell(fmtK(x.film)), cell(fmtK(x.dc)),
     cell(x.resid == null ? `계산 시간 < ${(x.tau / 1000).toFixed(1)} ns` : fmtK(x.resid)));
   return h('div', { style: 'margin:10px 0 4px;padding:8px 10px;border:1px solid var(--line);border-radius:8px' },
-    h('div', { class: 'small', style: 'font-weight:600;margin-bottom:4px' }, `반복 펄스로 쌓이는 열 (추정) — ${(f / 1e6).toFixed(0)} MHz, spot size ${(d * 1e9).toFixed(0)} nm (4단계), 펄스 ${A.fluence ?? 1} mJ/cm²`),
+    h('div', { class: 'small', style: 'font-weight:600;margin-bottom:4px' }, `반복 펄스로 쌓이는 열 (추정): ${(f / 1e6).toFixed(0)} MHz, spot 지름 ${(d * 1e9).toFixed(0)} nm (4단계), 펄스 ${A.fluence ?? 1} mJ/cm²`),
     h('table', { class: 'kvt small' },
-      h('tr', {}, ...['', '흡수 평균 전력', '기판으로 퍼짐', '막 열저항', '쌓인 평균 온도 상승', `다음 펄스 직전 윗면 (1펄스분)`].map(t => h('th', { style: 'text-align:left;padding:2px 8px' }, t))),
+      h('tr', {}, ...['', '흡수 평균 전력', '기판의 온도 상승', '막의 온도 상승', '쌓인 평균 온도 상승', `다음 펄스 직전 윗면 (1펄스분)`].map(t => h('th', { style: 'text-align:left;padding:2px 8px' }, t))),
       rowOf(a, '정상'), b ? rowOf(b, '불량') : null),
-    h('div', { class: 'small muted', style: 'margin-top:4px' }, '정상 상태 추정 (대략): 가우시안 점이 반무한 기판을 데우는 온도 + 구조 막들의 세로 열저항(층별 평균) × 평균 열 흐름 — 열이 막을 따라 옆으로 퍼지는 넓이(√(k_가로 × 두께 × 열저항))까지 넓혀서 계산. 각 펄스의 온도 변화는 이 위에 더해집니다. 반복률은 아래에서, spot size는 4단계 "Spot size"에서 바꿉니다.'),
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, '펄스가 계속 반복되어 평균 온도가 더 오르지 않을 때의 대략값입니다. 기판이 뜨거워지는 온도와, 열이 막을 통과하면서 생기는 온도 차이를 더했습니다. 펄스마다 생기는 온도 변화는 이 위에 더해집니다. 반복률은 아래에서, spot 지름은 4단계에서 바꿉니다.'),
     h('div', { style: 'display:flex;gap:10px;align-items:center;margin-top:4px' },
       h('span', { class: 'small' }, '반복률 (MHz)'), h('input', { type: 'number', step: 1, min: 0.001, value: C.repMHz || 80, style: 'width:80px', onchange: e => { calcOf(app.P).repMHz = Math.max(0.001, +e.target.value || 80); app.changed('calc'); } }),
-      h('span', { class: 'small muted' }, `Spot size ${(d * 1e9).toFixed(0)} nm — 4단계에서 정함`)));
+      h('span', { class: 'small muted' }, `Spot 지름 ${(d * 1e9).toFixed(0)} nm (4단계에서 정함)`)));
 }
 
 // depth (rows from the top) that holds the heat: the deepest row where T ever exceeds 1 % of the maximum, x1.3
@@ -117,7 +117,7 @@ function mapView(H) {
   const cols = ['#3b6fd8', '#22a06b', '#e0952a', '#d03b3b'];
   const prof = pick.map((ti, i) => ({ name: tLabel(H.t[ti]), color: cols[i % 4], xs: zs, ys: zs.map((_, k) => H.prof[ti * nz + k + k0]) }));
   const out = [
-    h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '깊이별 온도 (가로 평균) — 시간이 지나며 열이 아래로 퍼지는 모습'),
+    h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '깊이별 온도 (가로 평균): 시간이 지나며 열이 아래로 퍼지는 모습'),
     lineChart(prof, { height: 240, xlabel: '깊이 (nm)', ylabel: '온도 상승 (K)', legend: true })];
   if (H.cap) {
     const cap = H.cap, d50 = [], d90 = [], ts = [];
@@ -129,10 +129,10 @@ function mapView(H) {
       ts.push(H.t[ti]); d50.push(a50); d90.push(a90 ?? (nz - k0) * H.dz);
     }
     const ser = [{ name: '열의 50%가 들어 있는 깊이', color: '#e0952a', xs: ts, ys: d50 }, { name: '열의 90%가 들어 있는 깊이', color: '#d03b3b', xs: ts, ys: d90 }];
-    if (H.Dtop) ser.push({ name: '확산 길이 √(D t) (맨 윗막 재료)', color: '#888', dash: true, xs: ts, ys: ts.map(t => Math.sqrt(H.Dtop * t * 1e-12) * 1e9) });
-    out.push(h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '열이 퍼진 깊이 (구조 안 열 기준)'),
+    if (H.Dtop) ser.push({ name: '맨 윗막 재료만 있을 때 열이 퍼지는 거리 √(D t)', color: '#888', dash: true, xs: ts, ys: ts.map(t => Math.sqrt(H.Dtop * t * 1e-12) * 1e9) });
+    out.push(h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, '열이 퍼진 깊이 (구조 안에 남은 열 기준)'),
       lineChart(ser, { height: 220, xlabel: '시간 (ps, 로그 눈금)', ylabel: '깊이 (nm)', logX: true, legend: true }),
-      h('div', { class: 'small muted' }, '점선(확산 길이)보다 곡선이 낮으면 아래 막(예: 산화막)이 열을 막고 있다는 뜻입니다. 90% 깊이가 구조 바닥에 닿으면 열이 기판으로 빠져나가기 시작합니다.'));
+      h('div', { class: 'small muted' }, '곡선이 점선보다 얕으면 아래 막(예: 산화막)이 열을 막고 있다는 뜻입니다. 90% 깊이가 구조 바닥에 닿으면 열이 기판으로 빠져나가기 시작합니다.'));
   }
   // map: depth (cropped) x log time; optionally each time scaled to its own maximum (shows how deep the heat goes)
   const img = new Float32Array(rows * nt);
@@ -142,22 +142,22 @@ function mapView(H) {
     for (let k = 0; k < rows; k++) { const v = H.prof[t * nz + k + k0]; img[k * nt + t] = u.norm ? (m > 0 ? v / m : 0) : v; mx = Math.max(mx, v); }
   }
   const rg = u.norm ? [0, 1] : [0, mx || 1];
-  const cv = drawImage(h('canvas'), img, nt, rows, 'inferno', rg, { hover: (t, k, v) => `${tLabel(H.t[t])} · 깊이 ${((k + 0.5) * H.dz).toFixed(0)} nm · ${u.norm ? (100 * v).toFixed(0) + '% (그 시각 최대 대비)' : v.toPrecision(3) + ' K'}` });
+  const cv = drawImage(h('canvas'), img, nt, rows, 'inferno', rg, { hover: (t, k, v) => `${tLabel(H.t[t])} · 깊이 ${((k + 0.5) * H.dz).toFixed(0)} nm · ${u.norm ? (100 * v).toFixed(0) + '% (그 시간의 최고 온도 대비)' : v.toPrecision(3) + ' K'}` });
   const l0 = Math.log10(Math.max(H.t[1], 1e-3)), l1 = Math.log10(H.t[nt - 1]);
   out.push(h('div', { class: 'small', style: 'margin-top:16px;font-weight:600;display:flex;gap:10px;align-items:center' }, '온도 지도 (가로 평균, 깊이 × 시간)',
     h('label', { class: 'small', style: 'font-weight:normal;display:inline-flex;gap:4px;align-items:center' },
-      h('input', { type: 'checkbox', checked: u.norm, onchange: e => { u.norm = e.target.checked; mapView.redraw?.(); } }), '시각마다 그 시각 최대로 맞춤 (열이 닿은 깊이가 잘 보임)')),
-    framed(cv, { cssW: 640, cssH: 260, x: { lo: l0, hi: l1, label: 'log₁₀ 시간 (ps) — 0 = 1 ps, 3 = 1 ns, 4 = 10 ns' }, y: { lo: 0, hi: rows * H.dz, label: '깊이 (nm)' } }),
-    colorbar('inferno', rg[0], rg[1], u.norm ? '그 시각 최대 대비' : '온도 상승 (K)'));
+      h('input', { type: 'checkbox', checked: u.norm, onchange: e => { u.norm = e.target.checked; mapView.redraw?.(); } }), '시간마다 색을 그때의 최고 온도에 맞추기 (열이 도달한 깊이가 잘 보임)')),
+    framed(cv, { cssW: 640, cssH: 260, x: { lo: l0, hi: l1, label: 'log₁₀ 시간 (0 = 1 ps, 3 = 1 ns, 4 = 10 ns)' }, y: { lo: 0, hi: rows * H.dz, label: '깊이 (nm)' } }),
+    colorbar('inferno', rg[0], rg[1], u.norm ? '그 시간의 최고 온도 대비' : '온도 상승 (K)'));
   return h('div', {}, ...out);
 }
 
 // 3D sections (y-middle x-z), cropped to the heated depth, depth stretched, each with its own colour range
 function snapsView(H) {
-  if (!H.snaps.length) return h('div', { class: 'small muted', style: 'margin-top:14px' }, '3D 온도 단면은 "열 계산 3D"에서 나옵니다 (1D는 가로 평균만).');
+  if (!H.snaps.length) return h('div', { class: 'small muted', style: 'margin-top:14px' }, '온도 단면은 "열 계산 3D"를 해야 나옵니다.');
   const k0 = H.kTop || 0, rows = reach(H);
   return h('div', {},
-    h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, `3D 온도 단면 (가운데 x–z, 열이 닿은 깊이 ${(rows * H.dz).toFixed(0)} nm까지, 깊이를 늘려 그림, 단면마다 자기 최고값에 색을 맞춤)`),
+    h('div', { class: 'small', style: 'margin-top:16px;font-weight:600' }, `3D 온도 단면 (가운데 x–z 단면, 열이 도달한 깊이 ${(rows * H.dz).toFixed(0)} nm까지. 색은 단면마다 최고 온도에 맞춤)`),
     h('div', { style: 'display:flex;gap:14px;flex-wrap:wrap' }, ...H.snaps.map(s => {
       const [nzS, nx] = s.shape, R = Math.min(rows, nzS - k0), img = new Float32Array(R * nx);
       let mx = 0;
@@ -168,7 +168,7 @@ function snapsView(H) {
       cv.style.cssText = 'width:200px;height:200px;image-rendering:pixelated;border:1px solid var(--line)';
       return h('div', { class: 'small', style: 'text-align:center' }, cv, h('div', {}, `${tLabel(s.t)} · 최고 ${fmtK(mx)}`));
     })),
-    h('div', { class: 'small muted' }, '밝을수록 뜨거움: 색 = √(온도 ÷ 그 단면 최고) — 작은 온도도 보이게 제곱근 눈금 (마우스를 올리면 실제 K). 세로는 깊이 0 ~ 위 표시 깊이, 가로는 셀 폭.'));
+    h('div', { class: 'small muted' }, '밝을수록 뜨겁습니다. 작은 온도 차이도 보이도록 제곱근 눈금을 썼습니다. 마우스를 올리면 실제 온도(K)가 나옵니다. 가로는 셀의 폭입니다.'));
 }
 
 // thermoreflectance of structure w interpolated onto acoustic times (ps), or null

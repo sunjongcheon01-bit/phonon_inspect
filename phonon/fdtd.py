@@ -66,8 +66,8 @@ def _pe_tab(mats, wl):
 
 def _check_finite(v, t):
     if not np.isfinite(v):
-        raise FloatingPointError(f'계산이 발산했습니다 ({t * 1e12:.0f} ps에서 신호가 무한대/NaN). 감쇠 배율을 줄이거나 '
-                                 '깊이 복셀 dz를 키우세요 (감쇠가 큰 재료에서 dz가 작으면 시간 간격이 불안정해집니다).')
+        raise FloatingPointError(f'계산이 불안정해져 값이 비정상적으로 커졌습니다(발산, {t * 1e12:.0f} ps 부근). 감쇠 배율을 줄이거나 '
+                                 '깊이 복셀 dz를 키우세요 (감쇠가 큰 재료에서 dz가 작으면 이런 일이 생길 수 있습니다).')
 
 
 def _props(grid, wl, probe_wl=None):
@@ -106,6 +106,15 @@ def pad_mix(grid, *a):
     return out
 
 
+def cut_rows(grid, ids_pad, top):
+    """Rows that the light sees in parts, at the real height of the films (mix.layers), on the padded grid; None: whole rows."""
+    if grid.mix is None:
+        return None
+    mix = ids_pad.astype(grid.mix.dtype)
+    mix[top:top + len(grid.mix)] = grid.mix
+    return MX.layers(ids_pad, mix, grid.parts)
+
+
 def buried(grid):
     return float((grid.info or {}).get('over') or 0) > 0
 
@@ -113,7 +122,7 @@ def buried(grid):
 def over_material(grid):
     top = grid.ids[0]
     if not np.all(top == top.flat[0]) or top.flat[0] == 0:
-        raise ValueError('깊이 창의 맨 윗줄이 한 재료가 아닙니다 — 창의 윗면을 위쪽 두꺼운 층(예: Si 기판) 안에 두세요')
+        raise ValueError('시작 깊이에 재료가 두 가지 이상 있습니다. 시작 깊이를 위쪽의 두꺼운 층(예: Si 기판) 안으로 옮겨 주세요')
     return grid.mats[int(top.flat[0]) - 1]
 
 
@@ -161,11 +170,11 @@ def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None,
     Results are cached on disk (phonon/cache.py) under a key of everything they depend on."""
     from . import cache as Ca
     from . import optics_rcwa as O
-    k = None
+    k, cut = None, cut_rows(grid, ids_pad, n_air)
     try:
         eps = [(O.eps_of(m, pump_wl), O.eps_of(m, probe_wl)) for m in grid.mats]
         kf = lambda md: Ca.key(ids_pad, n_air, grid, eps, float(pump_wl), float(probe_wl), int(nharm), md, bool(local),
-                               float(O.GROUP_TOL), float(O.GROUP_SKIP_NM), [complex(v) for v in O.pe_table(grid.mats, probe_wl)])
+                               float(O.GROUP_TOL), float(O.GROUP_SKIP_NM), [complex(v) for v in O.pe_table(grid.mats, probe_wl)], *([Ca.digest(cut)] if cut else []))
         k = kf(mode)
         hit = Ca.load(k)
         if hit is None and mode == '1d':
@@ -185,7 +194,7 @@ def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None,
             return hit
     except Exception:
         k = None
-    pump, probe = _rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm, progress, mode, local)
+    pump, probe = _rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm, progress, mode, local, cut)
     if buried(grid):
         if pump is probe:
             _scale_buried(grid, pump, pump_wl, 'both')
@@ -197,24 +206,24 @@ def rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm=121, progress=None,
     return pump, probe
 
 
-def _rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm, progress, mode, local):
+def _rcwa_maps(ids_pad, n_air, grid, pump_wl, probe_wl, nharm, progress, mode, local, cut=None):
     from .optics_rcwa import optical_maps, eps_of
     same = probe_wl == pump_wl
     amb = (lambda wl: complex(eps_of(over_material(grid), wl).real)) if buried(grid) else (lambda wl: None)
     if local:
         from .optics_local import local_maps, summarize
         pp = (lambda f: progress(f if same else f / 2)) if progress else None
-        pump = local_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, pp, ambient=amb(pump_wl))
+        pump = local_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, pp, ambient=amb(pump_wl), cut=cut)
         probe = pump if same else local_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, probe_wl,
-                                             (lambda f: progress(0.5 + f / 2)) if progress else None, ambient=amb(probe_wl))
+                                             (lambda f: progress(0.5 + f / 2)) if progress else None, ambient=amb(probe_wl), cut=cut)
         if mode == '1d':
             n = len(grid.mats)
             pump, probe = (summarize(pump, ids_pad, n),) * 2 if same else (summarize(pump, ids_pad, n), summarize(probe, ids_pad, n))
         return pump, probe
     pp = (lambda f: progress(f if same else f / 2)) if progress else None
-    pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm, progress=pp, mode=mode, ambient=amb(pump_wl))
+    pump = optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, pump_wl, nharm, progress=pp, mode=mode, ambient=amb(pump_wl), cut=cut)
     probe = pump if same else optical_maps(ids_pad, n_air, grid.mats, grid.hx, grid.hy, grid.hz, probe_wl, nharm, ambient=amb(probe_wl),
-                                           progress=(lambda f: progress(0.5 + f / 2)) if progress else None, mode=mode)
+                                           progress=(lambda f: progress(0.5 + f / 2)) if progress else None, mode=mode, cut=cut)
     return pump, probe
 
 
@@ -569,11 +578,20 @@ class Sim:
             out += c + np.roll(c, 1, axis=ax - 1)
         return out
 
+    def _at_rest(self):
+        """First step from rest: the velocities belong half a step after the stresses, so they get half a step of acceleration. Until 2027-01-02
+        it was a whole one and everything moved half a step too early (tests/test_clock.py)."""
+        return self.t == 0 and not (self.vx.any() or self.vy.any() or self.vz.any() or self.uz.any())
+
     def _step_nb(self):
         dt, ix, iy, iz = self.dt, 1.0 / self.dx, 1.0 / self.dy, 1.0 / self.dz
         mx, my = getattr(self, 'mirror', (False, False))
+        half = self._at_rest()
         KN.velocity(self.vx, self.vy, self.vz, self.uz, self.sxx, self.syy, self.szz, self.sxy, self.sxz, self.syz,
                     self.bx, self.by, self.bz, self.damp1, dt, ix, iy, iz, mx, my)
+        if half:
+            for a in (self.vx, self.vy, self.vz, self.uz):
+                a *= 0.5
         if self.visc:
             e = self.el
             extra = (e['sxx'], e['syy'], e['szz'], e['sxy'], e['sxz'], e['syz'], self.tau, self.txy, self.txz, self.tyz)
@@ -594,7 +612,7 @@ class Sim:
             raise RuntimeError('mirror planes need the compiled kernels (numba)')
         dt, dx, dy, dz = self.dt, self.dx, self.dy, self.dz
         P, Mn, Zp, Zm = self._dxp, self._dxm, self._dzp, self._dzm
-        lat = self.nx > 1 or self.ny > 1
+        lat, half = self.nx > 1 or self.ny > 1, self._at_rest()
         if lat:
             self.vx += (dt * self.bx) * (P(self.sxx, 2) / dx + Mn(self.sxy, 1) / dy + Zm(self.sxz) / dz)
             self.vy += (dt * self.by) * (Mn(self.sxy, 2) / dx + P(self.syy, 1) / dy + Zm(self.syz) / dz)
@@ -602,6 +620,9 @@ class Sim:
         else:
             self.vz += (dt * self.bz) * (Zp(self.szz) / dz)
         self.vz *= self.damp
+        if half:
+            for a in (self.vx, self.vy, self.vz):
+                a *= 0.5
         self.uz += dt * self.vz
         ezz = Zm(self.vz) / dz
         if lat:
@@ -749,7 +770,7 @@ def run_lockstep(sims, t_end_ps=800.0, rec_ps=0.5, snap_ps=(), on_snap=None, cb=
     be subtracted exactly (on_snap(t_ps, sims) at the snapshot times). Returns one result dict per sim (as Sim.run,
     without the embedded section snapshots)."""
     if len({s.ids.shape[0] for s in sims}) != 1:          # same depth (the lateral size may differ: unit cell + supercell)
-        raise ValueError('정상 / 결함 구조의 복셀 격자 크기가 다릅니다 (영역이나 깊이가 바뀌는 결함은 아직 지원하지 않음)')
+        raise ValueError('정상 구조와 불량 구조의 크기가 다릅니다. 영역이나 전체 두께가 바뀌는 불량은 아직 계산할 수 없습니다')
     dt = common_clock(sims)
     nsteps = int(np.ceil(t_end_ps * 1e-12 / dt))
     every = max(1, int(round(rec_ps * 1e-12 / dt)))

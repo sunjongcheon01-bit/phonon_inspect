@@ -71,14 +71,15 @@ GROUP_PRESETS = {0: (0.0, 0.0), 'fast': (0.02, 150.0), 'faster': (0.05, 200.0)}
 
 
 def build_stack(ids, mats, W, D, hz, lam, extra_eps=None, ambient=None):
-    """ids (nz, ny, nx) top first, without air rows above. Returns (Stack, layer runs [(k0, k1)])."""
+    """ids (nz, ny, nx) top first, without air rows above; hz: height of a row, or of each. Returns (Stack, layer runs [(k0, k1)])."""
     nz = ids.shape[0]
+    zt = np.concatenate([[0.0], np.cumsum(hz)]) if np.ndim(hz) else np.arange(nz + 1) * hz      # depth of each row's top
     runs = []
     k = 0
     tol = float(GROUP_TOL or 0.0)
     while k < nz:
         k1 = k + 1
-        if tol > 0 and k * hz >= GROUP_SKIP_NM:     # rows whose pattern differs from the run's first row in at most tol of the cells (a taper)
+        if tol > 0 and zt[k] >= GROUP_SKIP_NM:     # rows whose pattern differs from the run's first row in at most tol of the cells (a taper)
             n = ids[k].size
             while k1 < nz and np.count_nonzero(ids[k1] != ids[k]) <= tol * n:
                 k1 += 1
@@ -109,7 +110,7 @@ def build_stack(ids, mats, W, D, hz, lam, extra_eps=None, ambient=None):
 
     # a grouped run is solved with its middle row's pattern (the fields are still evaluated row by row, with each
     # voxel's own material for absorption and sensitivity)
-    layers = [{'d': (k1 - k0) * hz, 'key': key_of(ids[(k0 + k1 - 1) // 2])} for k0, k1 in runs[:-1]]
+    layers = [{'d': float(zt[k1] - zt[k0]) if np.ndim(hz) else (k1 - k0) * hz, 'key': key_of(ids[(k0 + k1 - 1) // 2])} for k0, k1 in runs[:-1]]
     sub = key_of(ids[runs[-1][0]])
     st = _rcwa.Stack([W, 0.0], [0.0, D], layers, sub, rasters, epsmap, ambient=1.0 if ambient is None else ambient)
     return st, runs
@@ -180,7 +181,7 @@ def _wall_weight(C, ek, ax, rp):
 
 
 def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, verbose=True, extra_eps=None,
-                 progress=None, mode='3d', keep_G=False, ambient=None):
+                 progress=None, mode='3d', keep_G=False, ambient=None, cut=None):
     """Pump absorption and probe sensitivity on the padded grid used by the FDTD (n_air void rows on top).
 
     mode '3d': per-voxel arrays q (absorbed density, 1/nm), Wpe (complex: d(R)/R per unit d eps/d eta * eta, per
@@ -191,10 +192,16 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
                (sum of Wpe), Sif (sum of Wif) - no 3D arrays, so large cells stay light.
     Both: R, A (absorbed fraction), qsum, and for display the y-middle sections qsec, ssec (|Wpe|) and the
     profiles qprof (row mean of q), sprof (row sum of |Wpe|) with qmax, smax.
-    pe_tab: d eps / d eta per material index (0 = void); default 2 n dn/deta from the phonon table."""
+    pe_tab: d eps / d eta per material index (0 = void); default 2 n dn/deta from the phonon table.
+    cut: rows that a film begins or ends in, in parts (mix.layers). The light is solved and read at the real height of the films. What a part absorbs or
+         detects goes to the row (this one, else the one above or below) whose cell is of its material, a face to the nearest face between rows."""
     nz, ny, nx = ids_pad.shape
     W, D = nx * hx, ny * hy
-    st, runs = build_stack(ids_pad[n_air:], mats, W, D, hz, lam, extra_eps, ambient)
+    cut = cut or {}
+    rows = [(k, a, b, p) for k in range(nz) for a, b, p in cut.get(k) or ((0.0, 1.0, ids_pad[k]),)]
+    thin = [r for r in rows if r[0] >= n_air]
+    st, runs = build_stack(np.stack([r[3] for r in thin]) if cut else ids_pad[n_air:], mats, W, D,
+                           np.array([(b - a) * hz for _, a, b, _ in thin]) if cut else hz, lam, extra_eps, ambient)
     mn = orders(nx, ny, W, D, nharm)
     import time as _t
     _t0 = _t.time()
@@ -237,57 +244,81 @@ def optical_maps(ids_pad, n_air, mats, hx, hy, hz, lam, nharm=121, pe_tab=None, 
     qprof, sprof = np.zeros(nz), np.zeros(nz)
     qmax = smax = 0.0
     share = np.zeros(nm1)                                      # |detection weight| per material (sensShare)
-    for k in range(nz):
-        if progress and k % 20 == 0:
-            progress(k / nz)
-        idk = ids_pad[k]
-        wx = full and nx > 1 and bool(np.any(idk != np.roll(idk, -1, axis=1)))        # side walls in this row
-        wy = full and ny > 1 and bool(np.any(idk != np.roll(idk, -1, axis=0)))
-        E = _fields(sol, ev, (k - n_air + 0.5) * hz, wall=wx or wy)
-        if wx or wy:
-            E, Cw = E
-            if Cw is not None:
-                if wx:
-                    Wsx = np.zeros((nz, ny, nx), np.float32) if Wsx is None else Wsx
-                    Wsx[k] = np.real(pref * _wall_weight(Cw, epsv[idk], 1, rp))
-                if wy:
-                    Wsy = np.zeros((nz, ny, nx), np.float32) if Wsy is None else Wsy
-                    Wsy[k] = np.real(pref * _wall_weight(Cw, epsv[idk], 0, rp))
-        e2 = np.sum(np.abs(E) ** 2, axis=2).mean(axis=-1)    # (ny, nx)
-        ee = np.sum(E * E, axis=2)                            # (ny, nx, npol)
-        qk = k0 * np.imag(epsv[idk]) * e2 / na
-        Gk = pref * (ee / rp).mean(axis=-1)
-        Wk = Gk * pe_tab[idk]
-        aW = np.abs(Wk)
+    acc = {}                                                   # rows not finished yet: [absorbed, detected]
+
+    def done(k):
+        nonlocal qmax, smax, share
+        qk, Wk = acc.pop(k)
+        idk, aW = ids_pad[k], np.abs(Wk)
         qsec[k], ssec[k], qprof[k], sprof[k] = qk[jm], aW[jm], qk.mean(), aW.sum()
         share += np.bincount(idk.ravel(), weights=aW.ravel(), minlength=nm1)
         qmax, smax = max(qmax, float(qk.max())), max(smax, float(aW.max()))
         if full:
             q[k], Wpe[k] = qk, Wk
-            if keep_G:
-                G[k] = Gk
         else:
             rs.add(k, qk)
             qm[k] = np.bincount(idk.ravel(), weights=qk.ravel(), minlength=nm1)
             Spe[k] = Wk.sum()
             SpeM[k] = np.bincount(idk.ravel(), weights=Wk.real.ravel(), minlength=nm1) + 1j * np.bincount(idk.ravel(), weights=Wk.imag.ravel(), minlength=nm1)
+
+    def put(k, idk, qk, Wk):
+        if k not in cut and k not in acc:
+            acc[k] = [qk, Wk]
+            return
+        zero = lambda: [np.zeros_like(qk), np.zeros_like(Wk)]
+        acc.setdefault(k, zero())
+        up, down = (ids_pad[r] == idk if 0 <= r < nz else np.zeros(idk.shape, bool) for r in (k - 1, k + 1))
+        here = (ids_pad[k] == idk) | ~(up | down)             # also a film too thin for a row of its own
+        for r, on in ((k, here), (k - 1, up & ~here), (k + 1, down & ~here & ~up)):
+            if on.any():
+                a = acc.setdefault(r, zero())
+                a[0][on] += qk[on]
+                a[1][on] += Wk[on]
+    for k, za, zb, idk in rows:
+        part = zb - za
+        if progress and k % 20 == 0:
+            progress(k / nz)
+        wx = full and nx > 1 and bool(np.any(idk != np.roll(idk, -1, axis=1)))        # side walls in this row
+        wy = full and ny > 1 and bool(np.any(idk != np.roll(idk, -1, axis=0)))
+        E = _fields(sol, ev, (k - n_air + (za + zb) / 2) * hz, wall=wx or wy)
+        if wx or wy:
+            E, Cw = E
+            if Cw is not None:
+                if wx:
+                    Wsx = np.zeros((nz, ny, nx), np.float32) if Wsx is None else Wsx
+                    Wsx[k] += part * np.real(pref * _wall_weight(Cw, epsv[idk], 1, rp))
+                if wy:
+                    Wsy = np.zeros((nz, ny, nx), np.float32) if Wsy is None else Wsy
+                    Wsy[k] += part * np.real(pref * _wall_weight(Cw, epsv[idk], 0, rp))
+        e2 = np.sum(np.abs(E) ** 2, axis=2).mean(axis=-1)    # (ny, nx)
+        ee = np.sum(E * E, axis=2)                            # (ny, nx, npol)
+        qk = part * k0 * np.imag(epsv[idk]) * e2 / na
+        Gk = part * pref * (ee / rp).mean(axis=-1)
+        Wk = Gk * pe_tab[idk]
+        if full and keep_G:
+            G[k] += Gk
+        put(k, idk, qk, Wk)
+        if zb == 1.0 and k > 0:
+            done(k - 1)                                       # nothing below this row adds to it any more
+    done(nz - 1)
     # faces between k and k+1 moving down by u (shifting-boundary perturbation, Johnson et al. PRE 65 066611):
     #   integral d_eps E.E dV -> u dA [ (eps_a - eps_b) E_t.E_t  -  (1/eps_a - 1/eps_b) D_z D_z ]
     # E_t and D_z = eps E_z are continuous; both are taken as the mean of the values just above and just below.
-    for k in range(nz - 1):
-        if np.array_equal(ids_pad[k], ids_pad[k + 1]):
+    for (_, _, _, pa), (kb, zb, _, pb) in zip(rows[:-1], rows[1:]):
+        if np.array_equal(pa, pb):
             continue
-        zf = (k + 1 - n_air) * hz
-        ea, eb = epsv[ids_pad[k]], epsv[ids_pad[k + 1]]
+        k = kb - 1 if zb < 0.5 else kb
+        zf = (kb + zb - n_air) * hz
+        ea, eb = epsv[pa], epsv[pb]
         Fa, Fb = _fields(sol, ev, zf - 1e-6), _fields(sol, ev, zf + 1e-6)
         Et = 0.5 * (Fa[:, :, :2] + Fb[:, :, :2])                              # (ny, nx, 2, npol)
         Dz = 0.5 * (ea[..., None] * Fa[:, :, 2] + eb[..., None] * Fb[:, :, 2])  # (ny, nx, npol)
         w = (ea - eb)[..., None] * np.sum(Et * Et, axis=2) - (1 / ea - 1 / eb)[..., None] * Dz * Dz
         Wf = pref * (w / rp).mean(axis=-1)
         if full:
-            Wif[k] = Wf
+            Wif[k] += Wf
         else:
-            Sif[k] = Wf.sum()
+            Sif[k] += Wf.sum()
     Rm, Am = float(np.mean(en['R'])), float(np.mean(1 - en['R'] - en['T']))
     qsum = float((q.sum() if full else qm.sum()) * hx * hy * hz / A)
     if verbose:

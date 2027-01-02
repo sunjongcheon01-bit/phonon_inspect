@@ -7,7 +7,7 @@ import { hashOf } from '/optic/web/core/util.js';
 import { DEFECT_KINDS } from '/optic/web/geom/defects.js';
 
 // optics: 'rcwa' | 'local' (thin film per column). Stage 3 always illuminates the cell uniformly (a plane wave:
-// spot = 0). spotD = the spot size (1/e^2 diameter, nm), set in stage 4 only; the heat pile-up estimate and the scan
+// spot = 0). spotD = the spot 지름 (1/e^2 diameter, nm), set in stage 4 only; the heat pile-up estimate and the scan
 // image read it too.
 export const DEFAULT_CALC = { pump: 400, probe: 400, tEnd: 800, atten: 1, nharm: 121, framePs: 10, fluence: 1, heatEnd: 12.5, rInt: 5, repMHz: 80,
   optMode: 'rcwa', optGroup: 0, elec: true, siCut: '110', spot: 0, spotX: 0, spotY: 0 };   // optGroup: optical layer grouping (optics_rcwa.GROUP_TOL); siCut: x axis in crystalline Si (fdtd.SI_CUT)
@@ -49,7 +49,7 @@ export function defectDef(app) {
   const items = caseItems(app.P);
   if (!items.length) return null;
   if (!app.cell) return null;                    // not voxelised yet
-  if (!app.cell.def) return { error: '1단계 결함 케이스로 불량 구조를 만들지 못했습니다 — 1단계에서 불량 위치 · 크기를 확인하세요' };
+  if (!app.cell.def) return { error: '1단계 결함 케이스로 불량 구조를 만들지 못했습니다. 1단계에서 불량 위치 · 크기를 확인하세요' };
   return { desc: `불량: ${items.map(d => DEFECT_KINDS[d.kind]?.label?.replace(/ \(.*\)$/, '') || d.kind).join(', ')} (1단계 결함 케이스)`, key: hashOf(['case', items]) };
 }
 export const hasDefect = app => { const d = defectDef(app); return !!d && !d.error; };

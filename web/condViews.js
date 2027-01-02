@@ -56,8 +56,8 @@ function condSensNote(app, rows) {
   for (const r of withS) for (const m of r.sens.mats) if (m.share >= 0.05 && m.src !== 'lit') un.set(m.mat, Math.max(un.get(m.mat) || 0, m.unc));
   const name = id => app.P.materials.find(m => m.id === id)?.name || id;
   return h('div', { class: 'small muted', style: 'margin-top:4px' },
-    '% 값은 각 조건의 정상 신호 대비라 감지 계수의 크기가 대부분 상쇄되지만, 실제 신호 크기(따라서 같은 레이저 잡음에서의 측정 시간)는 그 계수에 비례합니다. ' +
-    (waves.size > 1 && un.size ? `측정 파장마다 계수가 다르고 ${[...un].map(([m, u]) => `${name(m)} ±${u}배`).join(', ')} 불확실성이 있어, 파장끼리 차이가 그 이내면 우열을 단정하기 어렵습니다.` : waves.size > 1 ? '감지 재료의 계수가 문헌값이라 파장끼리 비교를 비교적 믿을 수 있습니다.' : ''));
+    '표의 %는 각 조건의 정상 신호에 대한 비율이라 감지 계수의 영향이 작습니다. 하지만 실제 신호의 크기와 측정 시간은 감지 계수에 따라 달라집니다. ' +
+    (waves.size > 1 && un.size ? `측정 파장마다 감지 계수가 다르고, 실제와 ${[...un].map(([m, u]) => `${name(m)} ${u}배`).join(', ')}까지 틀릴 수 있습니다. 파장별 차이가 이보다 작으면 어느 쪽이 좋은지 말하기 어렵습니다.` : waves.size > 1 ? '감지 계수가 문헌값이므로 파장끼리 비교해도 됩니다.' : ''));
 }
 
 export function condView(app, run) {
@@ -67,7 +67,7 @@ export function condView(app, run) {
   const conds = parseConds(I.conds);
   const best = S?.rows.length ? S.rows.reduce((b, r) => (r.ac > b.ac ? r : b), S.rows[0]) : null;
   return h('div', {},
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '같은 불량(1단계 결함 케이스, 배열)을 여러 측정 조건으로 정상 · 불량 비교합니다. 한 줄에 한 조건: "발생 측정 펄스" — 파장 nm, 펄스 에너지 밀도 mJ/cm² (3단계는 고른 조명, 평면파). 판정 구간과 % 기준은 왼쪽 판정 구간을 따릅니다.'),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, '한 줄에 조건 하나씩 "발생 파장(nm) 측정 파장(nm) 펄스 에너지 밀도(mJ/cm²)" 순서로 입력하세요. 같은 불량을 조건마다 계산해 비교합니다. 판정 구간과 % 기준은 왼쪽에서 정한 것을 씁니다.'),
     h('div', { style: 'display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap' },
       h('textarea', { spellcheck: 'false', style: 'width:230px;height:110px;font-family:ui-monospace,Consolas,monospace;font-size:12px', value: I.conds,
         onchange: e => setDef(app, 'conds', e.target.value) }),
@@ -76,29 +76,29 @@ export function condView(app, run) {
           h('button', { class: I.condDims === k ? 'on' : '', disabled: busy, onclick: () => setDef(app, 'condDims', k) }, l))),
         h('button', { class: 'pri', disabled: busy || !conds.length, onclick: run }, `조건 ${conds.length}개 비교 실행`),
         h('div', { class: 'small', style: 'font-weight:600;margin-top:4px' }, '측정 시간 추정'),
-        num('scanNoise', '지연 스캔 1회 잡음 (%)', 0.5, '측정 신호 잡음: 지연 스캔 한 번(평균 없이)의 잡음, 정상 신호 최대 대비 %'),
-        num('dwellMs', '기계식 지연: 점당 시간 (ms)', 1, '기계식 지연선에서 지연 한 점에 머무는 시간 (적분 시간 + 이동)'),
-        num('asopsKHz', 'ASOPS 스캔 속도 (kHz)', 1, '두 레이저 반복률 차이로 지연을 훑는 방식: 초당 스캔 횟수')),
-      h('div', { class: 'small muted', style: 'max-width:340px' }, '필요한 평균 횟수 N = (3 × 1회 잡음 ÷ 불량 신호)², 지연 점 수 = 판정 구간 ÷ 간격 (간격 = 1 / (2.5 × 차이 신호의 최고 주파수)), 기계식 = N × 점 수 × 점당 시간, ASOPS = N ÷ 스캔 속도. 불량 신호가 판정과 같은 기준(판정 구간 · % 기준)이므로, 잡음도 같은 기준으로 넣으세요.')),
+        num('scanNoise', '한 번 측정할 때의 잡음 (%)', 0.5, '평균하지 않고 한 번만 측정했을 때의 잡음입니다. 정상 신호의 최대값에 대한 %로 입력합니다'),
+        num('dwellMs', '기계식 지연: 시간점 하나당 측정 시간 (ms)', 1, '기계식 지연 장치가 시간점 하나를 측정하는 데 걸리는 시간입니다. 이동 시간도 포함합니다'),
+        num('asopsKHz', 'ASOPS 스캔 속도 (kHz)', 1, 'ASOPS는 두 레이저의 반복률 차이로 지연 시간을 바꾸는 방식입니다. 1초에 스캔하는 횟수를 입력합니다')),
+      h('div', { class: 'small muted', style: 'max-width:340px' }, '평균 횟수 N은 (3 × 한 번 측정할 때의 잡음 ÷ 불량 신호)²입니다. 시간점 수는 판정 구간을 측정 간격으로 나눈 값이고, 측정 간격은 1 ÷ (2.5 × 차이 신호의 최고 주파수)입니다. 기계식의 측정 시간은 N × 시간점 수 × 시간점당 시간, ASOPS는 N ÷ 스캔 속도입니다.')),
     !S?.rows.length ? h('div', { class: 'muted', style: 'margin-top:10px' }, '조건을 정하고 "비교 실행"을 누르세요.') : h('div', { style: 'margin-top:10px' },
-      S.key !== condKey(app) ? h('div', { class: 'note', style: 'margin-bottom:6px' }, '이전 설정(구조 · 불량 · 측정 조건)의 결과입니다 — 다시 실행하세요.') : null,
+      S.key !== condKey(app) ? h('div', { class: 'note', style: 'margin-bottom:6px' }, '설정을 바꾸기 전의 결과입니다. 다시 실행하세요.') : null,
       h('table', { class: 'kvt small', style: 'border-collapse:collapse' },
-        h('tr', {}, ...['발생 / 측정 (nm)', '펄스 (mJ/cm²)', '반사율', '광학 (%)', '음향 (%)', '보려면 필요한 잡음', '감지 재료 · dn/dη', '판정 구간 (ps)', '최고 주파수', '평균 횟수', '지연 점', '기계식', 'ASOPS'].map(t =>
+        h('tr', {}, ...['발생 / 측정 (nm)', '펄스 (mJ/cm²)', '반사율', '광학 (%)', '음향 (%)', '필요한 잡음 수준', '감지 재료와 감지 계수', '판정 구간 (ps)', '최고 주파수', '평균 횟수', '시간점 수', '기계식', 'ASOPS'].map(t =>
           h('th', { style: 'text-align:left;padding:4px 8px;border-bottom:1px solid var(--line)' }, t))),
         ...S.rows.map(r => {
           const tm = timing(r, I);
           return h('tr', { style: r === best ? 'background:var(--ok-bg,#e8f6ee)' : '' },
             ...[`${r.pump} / ${r.probe}`, r.fluence, `${(100 * r.R).toFixed(1)}%`, r.dR == null ? '—' : r.dR.toExponential(1),
               ].map(x => h('td', { class: 'mono', style: 'padding:3px 8px' }, String(x))),
-            h('td', { class: 'mono', style: 'padding:3px 8px', title: r.range ? '괄호: 감지 재료 광탄성 계수의 불확실성 범위에서 이 %의 범위' : '' }, r.ac.toPrecision(3), r.range ? h('span', { class: 'muted' }, ` (${rangeTxt(r.range)})`) : null),
-            h('td', { class: 'mono', style: 'padding:3px 8px', title: '음향 차이의 1/3 — 측정 잡음(정상 신호 최대 대비)이 이 값 이하여야 구분됩니다' }, needTxt(r.ac)),
-            h('td', { class: 'mono small', style: 'padding:3px 8px', title: '프로브 파장에서 감지를 가장 많이 맡는 재료와 그 광탄성 계수 (측정 신호의 크기 · 부호)' }, sensCell(app, r.sens)),
+            h('td', { class: 'mono', style: 'padding:3px 8px', title: r.range ? '괄호 안은 감지 계수가 오차 범위 안에서 달라질 때 이 값이 가질 수 있는 범위입니다' : '' }, r.ac.toPrecision(3), r.range ? h('span', { class: 'muted' }, ` (${rangeTxt(r.range)})`) : null),
+            h('td', { class: 'mono', style: 'padding:3px 8px', title: '음향 불량 신호의 1/3입니다. 측정 잡음(정상 신호의 최대 대비)이 이 값 이하여야 불량을 구별할 수 있습니다' }, needTxt(r.ac)),
+            h('td', { class: 'mono small', style: 'padding:3px 8px', title: '측정 신호에 가장 크게 기여하는 재료와 그 감지 계수입니다' }, sensCell(app, r.sens)),
             ...[`${r.tWin[0].toFixed(0)}–${r.tWin[1].toFixed(0)}${r.tWin[0] < 40 ? ' ★' : ''}`, `${r.fmax} GHz`, isFinite(tm.N) ? tm.N.toLocaleString() : '—', `${tm.pts} (${tm.step.toFixed(1)} ps)`, dur(tm.mech), dur(tm.asops)]
               .map(x => h('td', { class: 'mono', style: 'padding:3px 8px' }, x)));
         })),
-      S.rows.some(r => r.tWin[0] < 40) ? h('div', { class: 'small', style: 'margin-top:4px' }, '★ 판정 구간이 처음 40 ps 안: 메아리가 아니라 처음 신호부터 다릅니다 — 빛이 불량 깊이까지 들어가 흡수 위치(음원) 자체가 바뀐 경우(광학적 차이가 음향 신호로 나타남). 실제로 재는 신호 차이는 맞지만, 메아리로 보려면 판정 구간에서 "예상 메아리에 맞추기"를 고르세요.') : null,
+      S.rows.some(r => r.tWin[0] < 40) ? h('div', { class: 'small', style: 'margin-top:4px' }, '★ 표시는 처음 40 ps 안에서 가장 크게 달라지는 조건입니다. 빛이 불량까지 들어가, 메아리가 오기 전의 처음 신호부터 달라진 경우입니다. 메아리의 차이를 보려면 왼쪽 판정 구간에서 "예상 메아리에 맞추기"를 고르세요.') : null,
       condSensNote(app, S.rows),
-      h('div', { class: 'small muted', style: 'margin-top:4px' }, `초록 줄 = 음향 불량 신호가 가장 큰 조건. ${S.rows[0]?.dims || ''} 계산. "보려면 필요한 잡음" = 음향 차이의 1/3. 시간 추정은 1회 잡음 ${I.scanNoise}% 기준.`),
+      h('div', { class: 'small muted', style: 'margin-top:4px' }, `초록색 줄은 음향 불량 신호가 가장 큰 조건입니다. ${S.rows[0]?.dims || ''} 계산. 측정 시간은 한 번 측정할 때의 잡음을 ${I.scanNoise}%로 보고 구했습니다.`),
       dlButton('CSV: 조건 비교', '조건별 결과와 측정 시간 추정', () => {
         const lines = ['발생 nm,측정 nm,펄스 mJ/cm2,반사율,광학 %,음향 %,판정 구간 시작 ps,끝 ps,최고 주파수 GHz,평균 횟수,지연 점,기계식 s,ASOPS s',
           ...S.rows.map(r => { const tm = timing(r, I); return [r.pump, r.probe, r.fluence, r.R, r.dR ?? '', r.ac, r.tWin[0], r.tWin[1], r.fmax, tm.N, tm.pts, tm.mech, tm.asops].join(','); })];

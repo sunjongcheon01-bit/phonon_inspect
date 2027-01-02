@@ -56,7 +56,7 @@ export async function voxelize(state, W, D, region, dx, dz, progress, win) {
   const hx = Lx / nx, hy = Ly / ny;
   const from = Math.max(0, +(win?.from || 0)), to = +(win?.to || 0);
   const zTop = state.top - from, zBot = to > from ? Math.max(state.bottom, state.top - to) : state.bottom;
-  if (!(zTop > zBot)) throw new Error('깊이 창이 구조 밖입니다 (시작 깊이가 구조 두께보다 깊음)');
+  if (!(zTop > zBot)) throw new Error('시작 깊이가 구조의 두께보다 깊습니다. 셀 · 복셀 단계에서 시작 깊이를 줄여 주세요');
   const nz = Math.max(1, Math.round((zTop - zBot) / dz)), hz = (zTop - zBot) / nz;
   const mats = [...new Set(state.solids.map(s => s.mat))];
   const ids = new Uint8Array(nx * ny * nz);
@@ -72,7 +72,7 @@ export async function voxelize(state, W, D, region, dx, dz, progress, win) {
   return { nx, ny, nz, hx, hy, hz, zTop, zBot, mats, ids, mix: mixer.result(), region, W, D, over: from, sTop: state.top };
 }
 
-// Thinnest film along z between two different solids (excluding the top surface and the bottom), per material pair.
+// Thinnest film along z (not the bottom, and not the top row's when the grid is a depth window: it goes on above), per material.
 export function thinFilms(g, minCells = 3) {
   const { nx, ny, nz, ids } = g, out = new Map();
   const step = Math.max(1, Math.floor(Math.min(nx, ny) / 8));
@@ -82,7 +82,7 @@ export function thinFilms(g, minCells = 3) {
       const id = ids[(k * ny + j) * nx + i];
       let k1 = k + 1;
       while (k1 < nz && ids[(k1 * ny + j) * nx + i] === id) k1++;
-      if (id && k > 0 && k1 < nz && k1 - k < minCells) {
+      if (id && (k > 0 || !(g.over > 0)) && k1 < nz && k1 - k < minCells) {
         const key = g.mats[id - 1];
         out.set(key, Math.min(out.get(key) ?? Infinity, (k1 - k) * g.hz));
       }

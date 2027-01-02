@@ -63,6 +63,15 @@ def key(ids_pad, n_air, grid, eps, *rest):
     return h.hexdigest()[:32]
 
 
+def digest(cut):
+    """Of the rows cut at the height of the films (mix.layers)."""
+    h = hashlib.sha256()
+    for k, q in sorted(cut.items()):
+        for a, b, plane in q:
+            h.update(f'{k} {a} {b}'.encode() + np.ascontiguousarray(plane).tobytes())
+    return h.hexdigest()
+
+
 def load(k):
     p = os.path.join(_dir(), k + '.pkl')
     try:
@@ -104,11 +113,13 @@ def speed():
 
 
 def record_speed(**vals):
-    """vals: rcwa (s per distinct layer at 121 orders), fdtd (s per cell and step). New values count half."""
+    """vals: rcwa (s per distinct layer at 121 orders), fdtd (s per cell and step). New values count half. A run during which the PC slept looks
+    hundreds of times slower: a value raises the stored one by half at most, and one far below it replaces it."""
     s = speed()
     for k, v in vals.items():
         if v and np.isfinite(v) and v > 0:
-            s[k] = float(v) if not s.get(k) else 0.5 * float(s[k]) + 0.5 * float(v)
+            old = float(s.get(k) or 0)
+            s[k] = float(v) if v < old / 5 or not old else 0.5 * old + 0.5 * min(float(v), 2 * old)
     s['t'] = time.time()
     try:
         os.makedirs(out_dir(), exist_ok=True)

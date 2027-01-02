@@ -243,7 +243,7 @@ def _id(key):
 def get(key):
     k = _id(key)
     if k not in _T:
-        raise KeyError(f"재료 '{key}'가 phonon/materials.py 표에 없습니다. _add(...)로 추가하세요.")
+        raise KeyError(f"재료 '{key}'의 물성이 없습니다. phonon/materials.py에 _add(...)로 추가하거나 화면의 재료 표에서 비슷한 재료를 고르세요.")
     return _T[k]
 
 

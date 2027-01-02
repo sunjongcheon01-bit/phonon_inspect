@@ -3,8 +3,6 @@
   (2) N = 3, uniform illumination: defect signal ~ array signal / 9 (weak multiple scattering between defects);
   (3) N = 3 with a spot: runs, reports the spot-weighted signal.
 
-  node studio/studio2vox.mjs --project studio/projects/stairfree_OP.json --out out/sf_OP_K10.vox.json
-  node studio/studio2vox.mjs --project studio/projects/stairfree_OP.json --set U=2 --out out/sf_OP_K10_U2.vox.json
   python tests/test_supercell.py
 """
 import json
@@ -16,6 +14,7 @@ import numpy as np
 
 ROOT = os.path.join(os.path.dirname(__file__), '..')
 sys.path.insert(0, ROOT)
+import op  # noqa: E402
 from phonon import fdtd as F  # noqa: E402
 from phonon import supercell as S  # noqa: E402
 from phonon.jobs import grid_from_vox, highpass  # noqa: E402
@@ -23,8 +22,8 @@ from phonon.jobs import grid_from_vox, highpass  # noqa: E402
 T_END = 300.0
 
 
-def load(name):
-    with open(os.path.join(ROOT, 'out', name)) as f:
+def load(U):
+    with open(op.path(U)) as f:
         return grid_from_vox(json.load(f))
 
 
@@ -35,7 +34,7 @@ def peak_diff(rA, rB):
 
 
 def main():
-    gA, gB = load('sf_OP_K10.vox.json'), load('sf_OP_K10_U2.vox.json')
+    gA, gB = load(0), load(2)
     mA, mB = S.unit_maps(gA, 400, 400, 81), S.unit_maps(gB, 400, 400, 81)
     # (1) unit cells directly
     u = [F.Sim(g, optics='rcwa', optmaps=m, fluence=1.0) for g, m in ((gA, mA), (gB, mB))]

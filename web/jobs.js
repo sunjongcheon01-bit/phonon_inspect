@@ -52,7 +52,7 @@ export async function checkOrphans() {
   const orphans = (await listJobs()).filter(j => j.status === 'running' && !myJobs.has(j.id));
   if (!orphans.length) return true;
   const names = orphans.map(j => `· ${j.meta?.label || j.kind} (${Math.round(j.elapsed / 60)}분째, ${Math.round(100 * (j.progress || 0))}%)`).join('\n');
-  if (confirm(`이 화면이 지켜보지 않는 계산이 서버에서 아직 돌고 있습니다:\n${names}\n\n[확인] 그 계산을 중지하고 새 계산을 시작\n[취소] 그대로 두고 새 계산을 시작 (둘이 함께 돌아 느려짐)`)) {
+  if (confirm(`다른 창이나 이전에 시작한 계산이 아직 진행 중입니다:\n${names}\n\n[확인] 그 계산을 중지하고 새 계산을 시작\n[취소] 그대로 두고 새 계산을 시작 (두 계산이 함께 진행되어 느려집니다)`)) {
     for (const j of orphans) await cancelJob(j.id);
   }
   return true;

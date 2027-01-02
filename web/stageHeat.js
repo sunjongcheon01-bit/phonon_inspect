@@ -35,14 +35,14 @@ function renderLeft(app) {
   el.replaceChildren(
     h('h2', {}, '열 (확산 · 열반사)'),
     h('div', { class: d?.error ? 'note err' : 'small muted', style: 'margin-bottom:8px' },
-      d ? d.error || `${d.desc} — 정상 구조와 불량 구조를 함께 계산합니다.` : '불량 구조 없음: 정상 구조만 계산합니다.'),
+      d ? d.error || `${d.desc}. 정상 구조와 불량 구조를 함께 계산합니다.` : '불량 구조가 없어 정상 구조만 계산합니다.'),
     h('div', { class: 'pair' },
-      num('heatEnd', '계산 시간 (ns)', 0.5, '열을 몇 ns까지 계산할지. 레이저 반복 주기(80 MHz면 12.5 ns) 동안 열이 얼마나 빠지는지 봅니다', 0.01),
-      num('rInt', '계면 열저항 (m²K/GW)', 1, '서로 다른 재료 사이 계면의 열저항 (Kapitza). 0이면 없음. 보통 1–20 (금속/유전체 ~5, 불량 · 박리 계면은 더 큼)', 0)),
+      num('heatEnd', '계산 시간 (ns)', 0.5, '열을 몇 ns까지 계산할지 정합니다. 레이저 반복 주기(80 MHz이면 12.5 ns)로 정하면 다음 펄스가 오기 전에 열이 얼마나 빠지는지 볼 수 있습니다', 0.01),
+      num('rInt', '계면 열저항 (m²K/GW)', 1, '서로 다른 재료가 만나는 면에서 열이 잘 통하지 않는 정도입니다. 보통 1~20이고, 금속과 절연막 사이는 약 5입니다. 박리되었거나 접착이 나쁜 면은 더 큽니다. 0이면 저항이 없습니다', 0)),
     h('div', { class: 'pair' },
       h('button', { class: 'pri', disabled: busy, onclick: () => runHeat(app, '1d') }, '열 계산 1D (빠름)'),
       h('button', { disabled: busy, onclick: () => runHeat(app, '3d') }, '열 계산 3D')),
     stopOrNote(app),
-    h('div', { class: 'small muted', style: 'margin-top:8px' }, '발생 레이저 파장 · 펄스 에너지 밀도 · 광학 계산 방식은 3단계 측정 조건을 씁니다. 1D는 층별 평균(가로로 열이 퍼지는 것 없음), 3D는 실제 형상.'),
-    h('div', { class: 'small muted', style: 'margin-top:6px' }, '흡수된 발생 레이저 에너지가 퍼지고 기판으로 빠져나가는 과정, 열반사 신호(온도로 바뀌는 반사율)를 계산합니다. 불량 구조가 있으면 열반사 정상 · 불량 비교가 4단계 판정표에도 들어갑니다. 반복 펄스 열 쌓임의 spot size는 4단계에서 정합니다.'));
+    h('div', { class: 'small muted', style: 'margin-top:8px' }, '레이저 파장, 펄스 에너지 밀도, 광학 계산 방식은 3단계에서 정한 것을 씁니다. 1D는 층마다 평균한 구조라 열이 옆으로 퍼지지 않고, 3D는 실제 형상으로 계산합니다.'),
+    h('div', { class: 'small muted', style: 'margin-top:6px' }, '레이저로 뜨거워진 구조에서 열이 기판으로 빠져나가는 과정과, 온도 때문에 반사율이 변하는 신호(열반사)를 계산합니다. 불량 구조가 있으면 4단계 판정 표에도 열반사 결과가 추가됩니다.'));
 }

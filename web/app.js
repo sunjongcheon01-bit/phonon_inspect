@@ -4,7 +4,7 @@
 // and by the optical app, so the same file opens in all three).
 import ManifoldModule from '/optic/vendor/manifold/manifold.js';
 import { $, h } from '/optic/web/core/util.js';
-import { initManifold } from '/optic/web/geom/studio.js';
+import { initManifold, isDead } from '/optic/web/geom/studio.js';
 import { buildProject, freeBuild } from '/optic/web/geom/build.js';
 import { detectLattice, featureCenter, manualLattice, reduceBasis, regionNotes, latInfo } from '/optic/web/model/cell.js';
 import { pitchLattice } from '/optic/web/model/pitch.js';
@@ -98,7 +98,7 @@ app.changed = (kind, opts = {}) => {
 
 async function loadEngine() { const w = await ManifoldModule(); w.setup(); initManifold(w); }
 // Out of memory (4 GB, whatever the PC has) the geometry engine is unusable: load it afresh. Every structure made before is gone with it.
-async function freshEngine() { tray.start('메모리 한도에 닿아 형상 엔진을 다시 불러오는 중'); app.build = null; app.buildKey = null; app.cell = null; app.cellKey = null; await loadEngine(); }
+async function freshEngine() { tray.start('메모리가 부족해 구조 엔진을 다시 불러오는 중'); app.build = null; app.buildKey = null; app.cell = null; app.cellKey = null; await loadEngine(); }
 // Another structure beside the one that is open (a changed variable). When it does not fit, the open one is built again before the error goes on.
 app.buildOther = async (P, items) => {
   try { return await buildProject(P, items); }
@@ -126,7 +126,7 @@ app.ensureBuild = async () => {
         app.build = res; app.buildKey = key; app.buildErr = null;
         if (app.cell) { app.cell.state = res.ref[res.ref.length - 1]; }
         const n = Object.keys(res.errors).length, nd = activeCase(app.P).items.filter(d => d.on !== false).length;
-        res.stop ? tray.error(res.stop.def ? '메모리 한도 · 불량 구조를 만들지 못했습니다' : `메모리 한도 · ${res.stop.i + 1}단계에서 멈췄습니다`) : tray.done(n ? `구조 완료 · 오류 ${n}건` : `구조 완료 · ${res.ref.length}단계${nd ? ` · 불량 ${nd}개` : ''}`);
+        res.stop ? tray.error(res.stop.def ? '메모리 부족 · 불량 구조를 만들지 못했습니다' : `메모리 부족 · ${res.stop.i + 1}단계에서 멈췄습니다`) : tray.done(n ? `구조 완료 · 오류 ${n}건` : `구조 완료 · ${res.ref.length}단계${nd ? ` · 불량 ${nd}개` : ''}`);
       } else tray.done('구조 계산 취소됨');
     } catch (e) {
       app.buildErr = e.message; freeBuild(app.build); app.build = null; app.buildKey = null; app.cell = null; app.cellKey = null;
@@ -142,6 +142,12 @@ app.ensureBuild = async () => {
 
 app.cellFailed = () => (app.cellErr && app.cellErrKey === cellKeyOf(app.P) ? app.cellErr : null);
 
+// the step or defect an error of the build belongs to
+function errorAt(P, [id, text]) {
+  const i = P.steps.findIndex(s => s.id === id), d = (P.defects?.cases || []).flatMap(c => c.items).find(q => q.id === id);
+  return `${i >= 0 ? `${i + 1}단계${P.steps[i].name ? ` "${P.steps[i].name}"` : ''}` : `불량${d?.name ? ` "${d.name}"` : ''}`}: ${text}`;
+}
+
 // Calculation cell and voxel grids of the reference structure and (with an active defect case) the defect structure.
 app.ensureCell = async () => {
   const b = await app.ensureBuild();
@@ -150,11 +156,13 @@ app.ensureCell = async () => {
   if (app.cell && app.cellKey === key) return app.cell;
   if (app.cellBusy) return app.cellPromise;
   app.cellBusy = true;
-  tray.start('복셀 나누는 중', false);
+  tray.start('복셀 만드는 중', false);
   renderFlow();
   app.cellPromise = (async () => {
     try {
-      if (b.stop) throw new Error('구조가 메모리 한도로 끝까지 만들어지지 않았습니다. 구조 단계에서 적층 수나 영역을 줄이세요');
+      if (b.stop) throw new Error('메모리가 부족해 구조를 끝까지 만들지 못했습니다. 구조 단계에서 적층 수나 영역을 줄이세요');
+      const bad = Object.entries(b.errors || {})[0];
+      if (bad) throw new Error(`구조에 오류가 있어 계산하지 않습니다. ${errorAt(app.P, bad)}. 구조 단계에서 고치세요`);
       const C = app.P.phonon.cell, st = b.ref[b.ref.length - 1];
       const { region, det, center, note } = chooseCell(app.P, st, b);
       const half = f => tray.progress(f);
@@ -168,7 +176,11 @@ app.ensureCell = async () => {
       app.cell = { ...det, center, region, note, ref, def, state: st };
       app.cellKey = key; app.cellErr = null;
       tray.done(`복셀 완료 · ${ref.nx} × ${ref.ny} × ${ref.nz}${def ? ' · 불량 구조 포함' : ''}`);
-    } catch (e) { app.cellErr = e.message; app.cellErrKey = cellKeyOf(app.P); app.cell = null; tray.error('복셀 오류: ' + e.message); console.error(e); }
+    } catch (e) {
+      app.cellErr = isDead(e) ? '복셀을 만드는 중에 메모리가 부족해졌습니다. 구조 단계에서 적층 수나 영역을 줄이세요' : e.message;
+      if (isDead(e)) await freshEngine();
+      app.cellErrKey = cellKeyOf(app.P); app.cell = null; tray.error('복셀 오류: ' + app.cellErr); console.error(e);
+    }
     app.cellBusy = false;
     renderFlow(); renderStage();
     return app.cell;
@@ -183,7 +195,7 @@ app.ensureCell = async () => {
 function chooseCell(P, st, b) {
   const L = P.cell || {}, src = L.latSrc || 'auto', W = b.W, D = b.D;
   const det = detectLattice(st, W, D), notes = [];
-  if (areaMigrated) notes.push('이전 설정 "그린 영역 전체"는 더 쓰지 않습니다 — 가장 작은 반복 단위로 계산합니다 (불량 하나는 4단계 슈퍼셀에서 N을 정해 봅니다).');
+  if (areaMigrated) notes.push('이 파일의 "그린 영역 전체" 설정은 이제 쓰지 않습니다. 가장 작은 반복 단위로 바꿔 계산합니다. 콘택 하나만 불량인 경우는 4단계 "단일 콘택"에서 계산하세요.');
   const given = (G, info, how) => {
     let [a1, a2] = G.oneD ? [G.a1, G.a2] : reduceBasis(G.a1, G.a2);
     const ax = [a1, a2].find(v => Math.abs(v[1]) < 1e-9), ay = [a1, a2].find(v => Math.abs(v[0]) < 1e-9);
@@ -199,9 +211,9 @@ function chooseCell(P, st, b) {
     const v = (L.v1 || []).map(Number), ln = L.latType === 'line' && v.length === 2 && v.every(isFinite) && Math.hypot(...v) > 1e-6;
     const B = src !== 'manual' ? null : L.latType === 'line'
       ? (ln ? (Math.abs(v[0]) >= Math.abs(v[1]) ? [[Math.abs(v[0]), 0], [0, D]] : [[0, Math.abs(v[1])], [-W, 0]]) : null) : manualLattice(L);
-    if (src === 'manual' && B) lat = given({ a1: B[0], a2: B[1], oneD: L.latType === 'line' }, '직접 지정한 격자', 'manual');
-    else if (src === 'manual') notes.push('직접 지정한 격자가 아직 없거나 맞지 않아 자동으로 찾은 격자를 씁니다.');
-    else if (!pit.error) lat = given(pit, src === 'pitch' ? '공정 단계 피치로 정한 격자' : '그림에서 반복을 찾지 못해 공정 단계 피치로 정한 격자', 'pitch');
+    if (src === 'manual' && B) lat = given({ a1: B[0], a2: B[1], oneD: L.latType === 'line' }, '직접 입력한 반복 간격', 'manual');
+    else if (src === 'manual') notes.push('직접 입력한 반복 간격이 없거나 맞지 않아, 자동으로 찾은 값을 씁니다.');
+    else if (!pit.error) lat = given(pit, src === 'pitch' ? '공정 단계의 피치를 씀' : '구조에서 반복 간격을 찾지 못해 공정 단계의 피치를 씀', 'pitch');
     else if (src === 'pitch') throw new Error(pit.error);
   }
   const whole = () => ({ region: { x0: 0, y0: 0, Lx: W, Ly: D, mode: 'area' }, det: { ...lat, perCell: 1 }, center: [W / 2, D / 2], note: notes.join(' · ') || null });
@@ -210,7 +222,7 @@ function chooseCell(P, st, b) {
   const alongX = Math.abs(lat.a1[1]) < 1e-9, b2 = lat.oneD ? (alongX ? [0, D] : [W, 0]) : lat.a2;
   const rc = rectCell(lat.a1, b2);
   if (!rc || rc.Lx > W + 1e-6 || rc.Ly > D + 1e-6) {
-    notes.push('이 격자의 직사각 반복 단위가 그린 영역보다 커서 그린 영역 전체를 셀로 씁니다 (FDTD 격자는 x · y 직사각형이어야 함).');
+    notes.push('반복 단위가 그린 영역보다 커서, 그린 영역 전체를 셀로 씁니다.');
     return whole();
   }
   const perCell = lat.oneD ? 1 : Math.max(1, Math.round(rc.Lx * rc.Ly / Math.abs(lat.a1[0] * lat.a2[1] - lat.a1[1] * lat.a2[0])));
@@ -231,12 +243,12 @@ function chooseCell(P, st, b) {
     if (lat.oneD) { if (alongX) center[1] = D / 2; else center[0] = W / 2; }     // the cell spans the area across the lines
     const inX = (lat.oneD && !alongX) || (x0 >= center[0] - rc.Lx / 2 - 1e-6 && x1 <= center[0] + rc.Lx / 2 + 1e-6);
     const inY = (lat.oneD && alongX) || (y0 >= center[1] - rc.Ly / 2 - 1e-6 && y1 <= center[1] + rc.Ly / 2 + 1e-6);
-    if (!inX || !inY) notes.push(`불량(약 ${(x1 - x0).toFixed(0)} × ${(y1 - y0).toFixed(0)} nm)이 계산 셀(${rc.Lx.toFixed(0)} × ${rc.Ly.toFixed(0)} nm) 밖으로 나갑니다 — 셀 밖 부분은 빠지고, 이웃 셀까지 이어지는 불량(브리지 등)은 셀 하나로 나타낼 수 없습니다. 여러 셀에 걸친 불량은 슈퍼셀이 필요합니다 (아직 지원하지 않음).`);
+    if (!inX || !inY) notes.push(`불량(약 ${(x1 - x0).toFixed(0)} × ${(y1 - y0).toFixed(0)} nm)이 계산 셀(${rc.Lx.toFixed(0)} × ${rc.Ly.toFixed(0)} nm) 밖으로 나갑니다. 셀 밖의 부분은 계산에서 빠집니다. 브리지처럼 이웃 셀까지 이어지는 불량은 아직 계산할 수 없습니다.`);
   }
   // keep the cell inside the drawn area when the area does not repeat exactly (the voxels wrap into W x D)
   const x0c = center[0] - rc.Lx / 2, y0c = center[1] - rc.Ly / 2;
   if (det.regionPeriodic === false && (x0c < -1e-6 || y0c < -1e-6 || x0c + rc.Lx > W + 1e-6 || y0c + rc.Ly > D + 1e-6))
-    notes.push('계산 셀이 그린 영역 가장자리에 걸치는데 영역이 반복 주기의 정수배가 아니라, 셀 안에 이음매가 생길 수 있습니다 — 영역 크기를 주기의 정수배로 맞추세요' + (lat.suggest ? ` (${lat.suggest})` : '') + '.');
+    notes.push('그린 영역의 크기가 반복 주기의 정수배가 아닙니다. 셀 안에서 구조가 어긋날 수 있으니, 영역 크기를 주기의 정수배로 맞추세요' + (lat.suggest ? ` (${lat.suggest})` : '') + '.');
   return { region: { x0: x0c, y0: y0c, Lx: rc.Lx, Ly: rc.Ly, mode: 'unit' }, det: { ...lat, perCell }, center, note: notes.join(' · ') || null };
 }
 app.cellFresh = () => app.cell && app.cellKey === cellKeyOf(app.P) + '|' + app.buildKey;
@@ -246,7 +258,7 @@ app.cellFresh = () => app.cell && app.cellKey === cellKeyOf(app.P) + '|' + app.b
 // by a changed variable, sweeps). dz, dx: other voxels (cellCheck.js).
 app.buildVariant = async (overrides, withDefect = false, dz = app.P.phonon.cell.dz, dx = app.P.phonon.cell.dx) => {
   const cell = await app.ensureCell();
-  if (!cell) throw new Error('셀 · 복셀 단계를 먼저 계산할 수 있어야 합니다');
+  if (!cell) throw new Error('셀 · 복셀 단계를 먼저 완료해 주세요');
   const P2 = structuredClone(app.P);
   for (const [n, v] of Object.entries(overrides || {})) {
     const x = P2.vars.find(q => q.n === n);
@@ -256,7 +268,7 @@ app.buildVariant = async (overrides, withDefect = false, dz = app.P.phonon.cell.
   const b = await app.buildOther(P2, withDefect ? activeCase(P2).items : []);
   if (!b) throw new Error('구조를 만들지 못했습니다');
   try {
-    if (Math.abs(b.W - cell.ref.W) > 1e-6 || Math.abs(b.D - cell.ref.D) > 1e-6) throw new Error('변수를 바꾸면 영역 W × D가 달라집니다 — 영역을 바꾸지 않는 변수만 쓸 수 있습니다');
+    if (Math.abs(b.W - cell.ref.W) > 1e-6 || Math.abs(b.D - cell.ref.D) > 1e-6) throw new Error('이 변수를 바꾸면 영역 크기(W × D)가 달라져 스윕에 쓸 수 없습니다. 영역 크기를 바꾸지 않는 변수를 골라 주세요');
     const errs = Object.values(b.errors);
     if (errs.length) throw new Error('구조 오류: ' + errs[0]);
     const C = app.P.phonon.cell;
@@ -283,7 +295,7 @@ function stageStatus(id) {
     const miss = SCell.missingMats(app);
     if (miss.length) return ['err', `음향 물성 없는 재료 ${miss.length}개`];
     const g = app.cell.ref;
-    return ['ok', `${g.nx}×${g.ny}×${g.nz} 복셀 · ${app.cell.region.mode === 'unit' ? '단위셀' : '영역 전체'}`];
+    return ['ok', `${g.nx}×${g.ny}×${g.nz} 복셀 · ${app.cell.region.mode === 'unit' ? '셀 하나' : '영역 전체'}`];
   }
   if (!app.server) return ['err', '계산 서버 연결 안 됨'];
   if (id === 'calc') return SCalc.status(app);
@@ -317,7 +329,7 @@ const iconBtn = (icon, label, title, onclick) => h('button', { class: 'tool', ti
 function renderFlow() {
   $('#flow').replaceChildren(
     h('div', { class: 'brand' }, h('span', { class: 'logo', html: ICON.logo }),
-      h('div', {}, h('b', {}, 'phonon inspect'), h('span', { class: 'proj' }, '피코초 레이저 초음파 · 3D 탄성파 · 불량 검사'))),
+      h('div', {}, h('b', {}, 'phonon inspect'), h('span', { class: 'proj' }, '피코초 레이저 초음파 불량 검사 시뮬레이터'))),
     h('nav', { class: 'steps', 'aria-label': '단계' }, ...STAGES.map((s, i) => {
       const [st, txt] = stageStatus(s.id), on = app.stage === s.id;
       const mark = on ? String(i + 1) : st === 'ok' ? '✓' : st === 'err' ? '!' : String(i + 1);
@@ -328,8 +340,8 @@ function renderFlow() {
     h('div', { class: 'tools' },
       iconBtn('new', '새로 만들기', '빈 구조(기판만)로 시작', newBlank),
       iconBtn('sample', '예제', 'stair-free WL 콘택 예제 (OP / ON 30쌍) 열기', sampleDialog),
-      iconBtn('open', '열기', '프로젝트 열기: Cell Stack Studio 프로젝트, optic RCWA inspect 프로젝트, 이 앱의 프로젝트 (파일 또는 붙여넣기)', openDialog),
-      iconBtn('save', '저장', '프로젝트를 JSON으로 저장 (Studio와 광학 앱에서도 열림)', saveFile),
+      iconBtn('open', '열기', '프로젝트 열기: Cell Stack Studio 프로젝트, optic RCWA inspect 프로젝트, 이 프로그램의 프로젝트 (파일 또는 붙여넣기)', openDialog),
+      iconBtn('save', '저장', '프로젝트를 JSON으로 저장 (Studio와 광학 프로그램에서도 열림)', saveFile),
       iconBtn(theme, THEMES[theme], `화면 테마: ${THEMES[theme]}`, cycleTheme)),
   );
 }
@@ -381,7 +393,7 @@ function parseProject(text) {
   const t = text.replace(/^﻿/, '').trim().replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '');
   if (!t) throw new Error('내용이 비어 있습니다');
   let p;
-  try { p = JSON.parse(t); } catch (e) { throw new Error('JSON 형식이 아닙니다 — ' + e.message); }
+  try { p = JSON.parse(t); } catch (e) { throw new Error('JSON 형식이 아닙니다: ' + e.message); }
   if (!p || typeof p !== 'object' || !Array.isArray(p.steps) || !p.steps.length || !p.steps.every(s => typeof s?.type === 'string'))
     throw new Error('프로젝트 JSON이 아닙니다 (공정 단계 steps가 없음)');
   delete p.results;              // optical-app results are not used here
@@ -402,7 +414,7 @@ function openDialog() {
   const ta = h('textarea', { 'aria-label': '프로젝트 JSON 붙여넣기', spellcheck: 'false', placeholder: '프로젝트 JSON을 붙여넣거나 파일을 고르세요',
     style: 'width:100%;min-height:240px;box-sizing:border-box;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px' });
   closeOpen = modal('프로젝트 열기', [
-    h('div', { class: 'small muted' }, 'Cell Stack Studio 프로젝트, optic RCWA inspect에서 저장한 프로젝트(구조만, 또는 결과 포함 — 결과는 버림), 이 앱의 프로젝트를 모두 열 수 있습니다. 광학 앱의 "저장"으로 받은 파일을 그대로 고르면 같은 구조가 열립니다.'),
+    h('div', { class: 'small muted' }, 'Cell Stack Studio 프로젝트, optic RCWA inspect에서 저장한 프로젝트(결과가 들어 있으면 구조만 읽음), 이 프로그램의 프로젝트를 모두 열 수 있습니다. 광학 프로그램의 "저장"으로 받은 파일을 그대로 고르면 같은 구조가 열립니다.'),
     ta], close => [msg,
     h('button', { class: 'ghost', onclick: close }, '취소'),
     h('button', { class: 'ghost', onclick: () => $('#fileIn').click() }, '파일 선택…'),
@@ -422,7 +434,7 @@ async function loadSample(f) {
   app.loadProject(parseProject(await r.text()));
 }
 function sampleDialog() {
-  modal('예제 열기', [h('div', { class: 'small muted' }, '변수 K = 착지 쌍, U = 미식각 막 수 (U = 2가 1쌍 미식각), NX·NY = 영역에 넣을 홀 개수. 구조 단계 왼쪽 "변수"에서 바꿉니다.'),
+  modal('예제 열기', [h('div', { class: 'small muted' }, '변수 K는 콘택이 닿는 막 쌍의 번호, U는 식각되지 않고 남은 막의 수(U = 2이면 한 쌍 미식각), NX와 NY는 그릴 홀의 개수입니다. 구조 단계 오른쪽의 "변수"에서 바꿉니다.'),
     ...SAMPLES.map(([f, l]) => h('button', { style: 'text-align:left', onclick: () => { document.querySelector('.modal-bg')?.remove(); loadSample(f); } }, l))],
   close => [h('button', { class: 'ghost', onclick: close }, '닫기')]);
 }
@@ -449,10 +461,10 @@ async function boot() {
     catch { app.P = preparePhonon({ ...BLANK(), tpl: 'blank' }); }
   }
   renderFlow();
-  tray.start('형상 엔진 불러오는 중', false);
+  tray.start('구조 엔진 불러오는 중', false);
   try {
     await loadEngine();
-  } catch (e) { tray.error('형상 엔진을 불러오지 못했습니다 (optic_RCWA_inspect 경로 확인): ' + (e.message || e)); console.error(e); return; }
+  } catch (e) { tray.error('구조 엔진을 불러오지 못했습니다 (optic_RCWA_inspect 경로 확인): ' + (e.message || e)); console.error(e); return; }
   try { app.server = await (await fetch('/api/info')).json(); } catch { app.server = null; }
   app.ready = true;
   renderStage();

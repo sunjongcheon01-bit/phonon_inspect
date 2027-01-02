@@ -34,14 +34,14 @@ export function topMaps(app, src, redraw, only = ['q', 's', 'R', 'u', 'T'], key 
   const seg = kinds.length < 2 ? null : h('div', { class: 'seg', style: 'margin-bottom:6px;flex-wrap:wrap' }, ...kinds.map(([k, l, ok]) =>
     h('button', { class: u.map === k ? 'on' : '', disabled: !ok, title: ok ? '' : k === 'u' ? '3D 계산을 하면 나옵니다' : k === 'T' ? '3D 열 계산을 하면 나옵니다' : '3D 계산이나 "빛 흡수 · 측정 감도만"을 하면 나옵니다', onclick: () => { u.map = k; redraw(); } }, l)));
   const g = src.grid, tile = u.tile ?? 1;
-  if (!kinds.some(k => k[2])) return h('div', {}, seg, h('div', { class: 'muted' }, only.includes('u') ? '3D 계산을 하면 위에서 본 표면 움직임이 나옵니다.' : only.includes('T') ? '3D 열 계산을 하면 위에서 본 윗면 온도가 나옵니다.' : '3D 계산이나 "빛 흡수 · 측정 감도만"을 하면 위에서 본 지도가 나옵니다.'));
+  if (!kinds.some(k => k[2])) return h('div', {}, seg, h('div', { class: 'muted' }, only.includes('u') ? '3D 계산을 하면 위에서 본 표면 움직임이 나옵니다.' : only.includes('T') ? '3D 열 계산을 하면 위에서 본 윗면 온도가 나옵니다.' : '3D 계산이나 "빛 흡수 · 측정 감도만" 계산을 하면 위에서 본 분포가 나옵니다.'));
   let body;
   if (u.map === 'q' || u.map === 's' || u.map === 'R') {
     const [ny, nx] = top.shape, d = f32(top[u.map]);
     const rg = u.map === 'R' ? top.Rrange : [0, 1];
     const lab = { q: '흡수된 에너지 (최대 = 1)', s: '측정 감도 (최대 = 1)', R: '반사도' }[u.map];
     body = h('div', {}, panel(lab, d, ny, nx, g.hx, g.hy, 'heat', rg, tile), colorbar('heat', rg[0], rg[1], lab),
-      dlButton('CSV: 이 지도', lab, () => download(`${fileBase(app)}_윗면_${u.map}.csv`, csvMatrix('y (nm) \\ x (nm)', Array.from({ length: nx }, (_, i) => (i + 0.5) * g.hx), Array.from({ length: ny }, (_, j) => (j + 0.5) * g.hy), (j, i) => d[j * nx + i]))));
+      dlButton('CSV: 이 그림', lab, () => download(`${fileBase(app)}_윗면_${u.map}.csv`, csvMatrix('y (nm) \\ x (nm)', Array.from({ length: nx }, (_, i) => (i + 0.5) * g.hx), Array.from({ length: ny }, (_, j) => (j + 0.5) * g.hy), (j, i) => d[j * nx + i]))));
   } else if (u.map === 'u') {
     // normal and defect side by side (and their difference), one time slider; cached on app (src is rebuilt on
     // every redraw: caching on it refetched forever)
@@ -77,7 +77,7 @@ export function topMaps(app, src, redraw, only = ['q', 's', 'R', 'u', 'T'], key 
   }
   return h('div', {}, seg,
     h('label', { class: 'small', style: 'display:inline-flex;gap:4px;align-items:center;margin-bottom:6px' },
-      h('input', { type: 'checkbox', checked: tile > 1, onchange: e => { u.tile = e.target.checked ? 3 : 1; redraw(); } }), '셀을 3 × 3으로 이어 보기 (반복 구조)'),
+      h('input', { type: 'checkbox', checked: tile > 1, onchange: e => { u.tile = e.target.checked ? 3 : 1; redraw(); } }), '셀을 3 × 3으로 반복해서 보기'),
     body);
 }
 
@@ -108,7 +108,7 @@ function timeMaps(app, label, layers, shape, ts, hx, hy, tile, u) {
   const levelRow = (L, i) => {
     const k = keyOf(L, i), cur = lv[k] ?? 1, out = h('span', { class: 'small mono', style: 'min-width:44px' }, `${Math.round(100 * cur)}%`);
     return h('div', { style: 'display:flex;gap:6px;align-items:center;margin:4px 0 2px' },
-      h('span', { class: 'small', title: '이 그림의 색 범위 = 전체 범위 × 이 비율. 작게 하면 약한 파동이 진하게 보입니다 (범위를 넘는 값은 가장 진한 색)' }, '색 범위'),
+      h('span', { class: 'small', title: '색 범위를 전체 범위의 몇 %로 좁힐지 정합니다. 작게 하면 약한 음파가 진하게 보입니다. 범위를 넘는 값은 가장 진한 색이 됩니다' }, '색 범위'),
       h('input', { type: 'range', min: 0, max: 100, step: 1, value: Math.round(50 * (Math.log10(cur) + 2)), style: 'width:120px',
         oninput: e => { const v = 10 ** (+e.target.value / 50 - 2); lv[k] = v; out.textContent = `${v < 0.1 ? (100 * v).toFixed(1) : Math.round(100 * v)}%`; drawOne(L, i, u.mapF); barOne(L, i); } }),
       out,
@@ -136,7 +136,7 @@ function timeMaps(app, label, layers, shape, ts, hx, hy, tile, u) {
     many ? h('div', { class: 'small', style: 'font-weight:600;margin-bottom:2px' }, label) : null,
     h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start' },
       ...layers.map((L, i) => h('div', {}, wraps[i], rows[i], bars[i]))),
-    h('div', { class: 'small muted', style: 'margin-top:4px' }, `처음 색 범위 = 모든 시각을 통틀은 범위${layers.filter(L => !L.own).length > 1 ? ' (정상 · 불량은 같은 범위에서 시작)' : ''}${layers.some(L => L.own) ? ', 불량 − 정상은 자기 범위' : ''}. 그림마다 "색 범위"로 따로 조절합니다.`));
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, `처음의 색 범위는 모든 시간의 최대값에 맞춰져 있습니다${layers.filter(L => !L.own).length > 1 ? ' (정상과 불량은 같은 범위)' : ''}${layers.some(L => L.own) ? ', 불량 − 정상은 따로 맞춤' : ''}. 그림마다 "색 범위"로 따로 조절합니다.`));
 }
 
 // ---- (b) scanned-spot images -----------------------------------------------------------------------------------------
@@ -155,8 +155,8 @@ function cscanView(app, ctx, redraw, mode = 'scan') {
       .catch(e => { app._cscan[key] = { error: e.message }; redraw(); });
   }
   if (!C || C.loading) return h('div', { class: 'muted' }, '계산 중…');
-  if (C.error) return h('div', { class: 'note err' }, '만들지 못했습니다 (오래된 결과는 지워졌을 수 있음 — 3D를 다시 계산하세요): ' + C.error);
-  if (mode === 'tof' && !C.TA) return h('div', { class: 'note' }, '메아리 지도는 서버를 다시 켜야 나옵니다 (PHONON.bat).');
+  if (C.error) return h('div', { class: 'note err' }, '만들지 못했습니다 (오래된 결과는 지워졌을 수 있습니다. 3D를 다시 계산하세요): ' + C.error);
+  if (mode === 'tof' && !C.TA) return h('div', { class: 'note' }, '메아리 지도를 보려면 PHONON.bat으로 서버를 다시 켜세요.');
   const [ny, nx] = C.shape, t = ctx.tile || 1, W = 240;
   let mx = 0; for (const v of C.A) mx = Math.max(mx, v); if (C.B) for (const v of C.B) mx = Math.max(mx, v);
   let dmx = 0; if (C.D) for (const v of C.D) dmx = Math.max(dmx, v);
@@ -166,25 +166,25 @@ function cscanView(app, ctx, redraw, mode = 'scan') {
     C.D ? panel(`불량 − 정상 (최대 ${C.Dmax.toPrecision(3)} %)`, C.D, ny, nx, C.hx, C.hy, 'heat', [0, dmx || 1], t, t === 1 ? C.Dat : null, W) : null);
   const sBars = h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap' }, colorbar('heat', 0, mx || 1, '세기 (%)'), C.D ? colorbar('heat', 0, dmx || 1, '불량 − 정상 (%)') : null);
   const gateTxt = `${C.gate[0].toFixed(0)}–${C.gate[1].toFixed(0)} ps`;
-  const csv = C.D ? dlButton('CSV', '자리별 불량 − 정상 (%)', () => download(`${fileBase(app)}_${mode === 'tof' ? '메아리지도' : '스캔영상'}_차이.csv`,
+  const csv = C.D ? dlButton('CSV', '위치별 불량 − 정상 (%)', () => download(`${fileBase(app)}_${mode === 'tof' ? '메아리지도' : '스캔영상'}_차이.csv`,
     csvMatrix('y (nm) \\ x (nm)', Array.from({ length: nx }, (_, i) => (i + 0.5) * C.hx), Array.from({ length: ny }, (_, j) => (j + 0.5) * C.hy), (j, i) => C.D[j * nx + i]))) : null;
   if (mode !== 'tof') return h('div', {},
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `Spot ${ctx.spot || '고른 조명'}${ctx.spot ? ' nm' : ''} · 구간 ${gateTxt} · 그 자리에 spot을 두고 잰 신호의 최대 (정상 신호 대비 %)${ctx.label ? ' · ' + ctx.label : ''}`),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `Spot ${ctx.spot || '균일 조명'}${ctx.spot ? ' nm' : ''} · 구간 ${gateTxt} · 각 위치에 spot을 놓고 측정한 신호의 최대값 (정상 신호 대비 %)${ctx.label ? ' · ' + ctx.label : ''}`),
     strength, sBars, csv,
-    h('div', { class: 'small muted', style: 'margin-top:4px', title: '3D(고른 조명)에서 기록한 자리별 신호에 가우시안 spot(발생 × 측정)을 씌워 계산합니다 (spot이 구조보다 넓을 때 정확). 계산 영역이 반복되므로 셀이 spot보다 좁으면 이웃의 같은 불량도 함께 잡힙니다. 늦은 구간에서는 산란파가 옆으로 퍼져 흐려집니다.' }, 'spot이 셀보다 넓으면 영상이 평평해집니다. 위치는 첫 메아리 구간에서 가장 잘 보입니다. ⓘ'));
+    h('div', { class: 'small muted', style: 'margin-top:4px', title: '3D(균일 조명) 계산에서 저장한 위치별 신호에 레이저 spot의 세기 분포를 곱해 구합니다. spot이 구조보다 넓을 때 정확합니다. 셀이 spot보다 좁으면 이웃 셀의 불량도 함께 측정됩니다. 늦은 시간 구간에서는 음파가 옆으로 퍼져 영상이 흐려집니다.' }, 'spot이 셀보다 넓으면 영상이 평평해집니다. 위치는 첫 메아리 구간에서 가장 잘 보입니다. ⓘ'));
   // echo map: each position's own signal (no spot) - when its echo peak arrives in the gate, and how strong it is
   const tr = [C.gate[0], C.gate[1]];
   return h('div', {},
-    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `자리마다 그 아래 신호의 메아리 · 구간 ${gateTxt}${ctx.label ? ' · ' + ctx.label : ''}`),
-    h('div', { class: 'small', style: 'font-weight:600' }, '도착 시간 (구간 안 가장 큰 봉우리)'),
+    h('div', { class: 'small muted', style: 'margin-bottom:6px' }, `각 위치에서 나온 메아리 · 구간 ${gateTxt}${ctx.label ? ' · ' + ctx.label : ''}`),
+    h('div', { class: 'small', style: 'font-weight:600' }, '도착 시간 (구간 안에서 가장 큰 봉우리)'),
     h('div', { style: 'display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start' },
       panel('정상', C.TA, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W),
       C.TB ? panel('불량', C.TB, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W) : null,
-      C.TD ? panel('불량 − 정상 신호가 큰 시각', C.TD, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W) : null),
+      C.TD ? panel('불량 − 정상 신호가 큰 시간', C.TD, ny, nx, C.hx, C.hy, 'seq', tr, t, null, W) : null),
     colorbar('seq', tr[0], tr[1], '도착 시간 (ps)'),
     h('div', { class: 'small', style: 'font-weight:600;margin-top:10px' }, '세기 (구간 최대)'),
     strength, sBars, csv,
-    h('div', { class: 'small muted', style: 'margin-top:4px' }, '불량 자리는 도착 시간이 다르거나(더 얕은 반사면 → 빨리 옴) 세기가 다르게 나옵니다. 구간을 메아리 하나에 맞추면 또렷합니다.'));
+    h('div', { class: 'small muted', style: 'margin-top:4px' }, '불량이 있는 위치는 메아리의 도착 시간이나 세기가 다릅니다. 더 얕은 곳에서 반사되면 더 빨리 도착합니다. 시간 구간을 메아리 하나에 맞추면 잘 보입니다.'));
 }
 
 export function topView(app, src, csctx, redraw) {
@@ -193,7 +193,7 @@ export function topView(app, src, csctx, redraw) {
   if (u.cg0 != null || u.cg1 != null) csctx = { ...csctx, gate: [u.cg0 ?? 0, u.cg1 ?? 1e9] };
   u.part ??= 'maps';
   const gateIn = [
-    h('span', { class: 'small', title: '이 시간 구간 안에서 봅니다. 비우면 판정 구간. 메아리 하나에 맞추면 또렷합니다' }, '시간 구간 (ps)'),
+    h('span', { class: 'small', title: '이 시간 구간의 신호만 봅니다. 비워 두면 판정 구간을 씁니다. 메아리 하나에 맞추면 잘 보입니다' }, '시간 구간 (ps)'),
     h('input', { type: 'number', step: 10, min: 0, value: u.cg0 ?? '', placeholder: csctx.gate ? csctx.gate[0].toFixed(0) : '처음', style: 'width:70px', onchange: e => { u.cg0 = e.target.value === '' ? null : +e.target.value; redraw(); } }),
     h('span', { class: 'small' }, '–'),
     h('input', { type: 'number', step: 10, min: 0, value: u.cg1 ?? '', placeholder: csctx.gate ? csctx.gate[1].toFixed(0) : '끝', style: 'width:70px', onchange: e => { u.cg1 = e.target.value === '' ? null : +e.target.value; redraw(); } }),
@@ -206,12 +206,12 @@ export function topView(app, src, csctx, redraw) {
       : u.part === 'tof' ? h('div', {}, h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px' }, ...gateIn), cscanView(app, csctx, redraw, 'tof'))
       : h('div', {},
         h('div', { style: 'display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px' },
-          h('span', { class: 'small', title: '이 영상에서만 바꿔 보는 값. 기본은 4단계 Spot size' }, 'Spot (nm)'),
+          h('span', { class: 'small', title: '이 영상에만 적용되는 값입니다. 처음에는 왼쪽에서 정한 spot 크기를 씁니다' }, 'Spot (nm)'),
           h('input', { type: 'number', step: 100, min: 0, value: csctx.spot, style: 'width:90px', onchange: e => { u.cspot = Math.max(0, +e.target.value || 0); redraw(); } }),
           u.cspot != null ? h('button', { class: 'ghost small', onclick: () => { delete u.cspot; redraw(); } }, `${calcOf(app.P).spotD} nm로`) : null,
           ...gateIn),
         cscanView(app, csctx, redraw)));
 }
 
-// spot used for the scan image: a value tried on this tab, else the stage-4 spot size
+// spot used for the scan image: a value tried on this tab, else the stage-4 spot 지름
 export const cscanSpot = app => app.ui.top?.cspot ?? (calcOf(app.P).spotD || 2000);

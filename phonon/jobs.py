@@ -182,7 +182,7 @@ def _structure(F, g, cond, q, w0, w1, label, ox=None, maps3d=False):
     with 3D: full optical maps and the 3D model (returned for the 3D run). Returns (optics, r1, sim3 or None)."""
     pump, probe, tEnd, atten, nharm, dims, _, flu = cond
     ox = ox or {'local': False, 'spot': 0.0, 'off': (0.0, 0.0)}
-    prog = lambda f: q.put(('progress', w0 + (w1 - w0) * f, f'{"국소 박막 광학" if ox["local"] else "RCWA 광학 맵"}{label}'))
+    prog = lambda f: q.put(('progress', w0 + (w1 - w0) * f, f'{"광학 계산 (국소 박막)" if ox["local"] else "광학 계산 (RCWA)"}{label}'))
     sim3 = None
     if ox['spot'] or maps3d:
         # 3D maps (Gaussian pump / probe on the cell when a spot is set: periodic, the spot repeats every cell)
@@ -224,7 +224,7 @@ def _add_rmap(F, g, opt, probe_wl):
         from .optics_rcwa import eps_of
         ids, n_air = F.pad_ids(g)
         amb = complex(eps_of(F.over_material(g), probe_wl).real) if F.buried(g) else None
-        rm = local_R_map(ids, n_air, g.mats, g.hx, g.hy, g.hz, probe_wl, amb)
+        rm = local_R_map(ids, n_air, g.mats, g.hx, g.hy, g.hz, probe_wl, amb, F.cut_rows(g, ids, n_air))
         if opt.get('top') is not None:
             opt['top']['R'] = b64f(rm)
             opt['top']['Rrange'] = [float(rm.min()), float(rm.max())]
@@ -250,14 +250,12 @@ def worker(req, q):
             _Ca.NOTE = lambda msg: q.put(('note', msg))
         except Exception:
             pass
-        try:                                    # optical layer grouping for this job's process (optics_rcwa.GROUP_TOL)
-            from . import optics_rcwa as _O
-            _O.GROUP_TOL, _O.GROUP_SKIP_NM = _O.GROUP_PRESETS.get((req.get('settings') or {}).get('optGroup') or 0, (0.0, 0.0))
-            from . import fdtd as _F                # electronic (deformation-potential) generation in Si-type layers
-            _F.ELECTRONIC = bool((req.get('settings') or {}).get('elec', False))
-            _F.SI_CUT = {'100': '100', 'iso': 'iso'}.get(str((req.get('settings') or {}).get('siCut')), '110')
-        except Exception:
-            pass
+        # settings of this job's process; an error here ends the job (until 2027-01-02 it went on without them)
+        from . import fdtd as _F, optics_rcwa as _O
+        S = req.get('settings') or {}
+        _F.ELECTRONIC = bool(S.get('elec', False))              # electronic (deformation-potential) generation in Si-type layers
+        _F.SI_CUT = {'100': '100', 'iso': 'iso'}.get(str(S.get('siCut')), '110')
+        _O.GROUP_TOL, _O.GROUP_SKIP_NM = _O.GROUP_PRESETS[S.get('optGroup') or 0]       # optical layer grouping
         if req.get('kind') == 'pair':
             return worker_pair(req, q)
         if req.get('kind') == 'super':
@@ -290,7 +288,7 @@ def worker(req, q):
         _rec_fdtd(raw3, [sim3])
         r3 = pack_run(raw3, sim3, '3d', fps)
         if store:
-            q.put(('progress', 0.99, '3D 프레임 저장'))
+            q.put(('progress', 0.99, '3D 애니메이션 저장'))
             r3['store'] = store.save()
             r3['cols'] = cr.save()
         q.put(('done', {'optics': opt, 'r1': r1, 'r3': r3}))
@@ -359,7 +357,7 @@ def worker_pair(req, q):
     out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
     out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
     if stores:
-        q.put(('progress', 0.99, '3D 프레임 저장 (정상 · 불량 · 불량 산란파)'))
+        q.put(('progress', 0.99, '3D 애니메이션 저장'))
         out['r3A']['store'], out['r3B']['store'], out['store'] = (st.save() for st in stores)
         out['r3A']['cols'], out['r3B']['cols'] = crs[0].save(), crs[1].save()
     q.put(('done', out))
@@ -376,7 +374,7 @@ def heat_one(g, st, q, w0, w1, label, maps=None):
     dims = st.get('heatDims') or '1d'
     t_end = float(st.get('heatEnd') or 12.5) * 1000.0
     R_int = float(st.get('rInt') if st.get('rInt') not in (None, '') else 5.0) * 1e-9
-    prog = lambda f: q.put(('progress', w0 + (w1 - w0) * 0.3 * f, f'광학 맵{label}'))
+    prog = lambda f: q.put(('progress', w0 + (w1 - w0) * 0.3 * f, f'광학 계산{label}'))
     if maps is None:                                         # (a supercell passes its tiled maps)
         maps = S.unit_maps(g, pump, probe, nharm, prog, ox['local'])
         if ox['spot']:
@@ -480,8 +478,8 @@ def worker_super(req, q):
             from . import materials as Mt
             vmax_full = max(Mt.get(m).vL for m in set(gA.mats) | set(gB.mats))      # m/s = nm/ns
             gA, gB, cut = S.cut_depth(gA, gB, vmax_full * 1e-3 * tEnd / 2)
-        mA = S.unit_maps(gA, pump, probe, nharm, prog(0.0, 0.05, '광학 맵 (정상 단위셀)'), loc)
-        mB = S.unit_maps(gB, pump, probe, nharm, prog(0.05, 0.10, '광학 맵 (불량 단위셀)'), loc)
+        mA = S.unit_maps(gA, pump, probe, nharm, prog(0.0, 0.05, '광학 계산 (정상 셀)'), loc)
+        mB = S.unit_maps(gB, pump, probe, nharm, prog(0.05, 0.10, '광학 계산 (불량 셀)'), loc)
         q.put(('progress', 0.10, f'슈퍼셀 {N} × {N} 만드는 중'))
         unitRef = not spot and not st.get('refFull')
         sgA, sgB = S.grids(gA, gB, N)
@@ -528,7 +526,7 @@ def worker_super(req, q):
         snap = pair_snap(stores, viewA, viewB) if base else None
         crs = [ColRec(base + '_A', viewA), ColRec(base + '_B', viewB)] if base else None
         rs = F.run_lockstep(sims, tEnd, snap_ps=tuple(np.arange(0, tEnd + 1e-9, fps)), on_snap=snap if stores else None,
-                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}{", 정상은 단위셀로" if unitRef else ", 정상 · 불량 함께"}{", 대칭 1/" + str(mult) if mult > 1 else ""})')),
+                            cb=lambda f: q.put(('progress', 0.12 + 0.86 * f, f'3D 계산 (슈퍼셀 {N} × {N}{", 정상은 셀 하나만" if unitRef else ", 정상 · 불량 함께"}{", 대칭 1/" + str(mult) if mult > 1 else ""})')),
                             on_rec=(lambda t, ss: (crs[0].add(t, viewA), crs[1].add(t, viewB))) if crs else None)
         _rec_fdtd(rs[0], sims)
         if mult > 1:                                                 # the kept part carries 1 / mult of the signal
@@ -539,7 +537,7 @@ def worker_super(req, q):
         out['r3A'] = pack_run(rs[0], sims[0], '3d', fps)
         out['r3B'] = pack_run(rs[1], sims[1], '3d', fps)
         if stores:
-            q.put(('progress', 0.99, '3D 프레임 저장'))
+            q.put(('progress', 0.99, '3D 애니메이션 저장'))
             out['r3A']['store'], out['r3B']['store'], out['store'] = (s.save() for s in stores)
             out['r3A']['cols'], out['r3B']['cols'] = crs[0].save(), crs[1].save()
         q.put(('done', out))
@@ -862,7 +860,7 @@ class Jobs:
                 m = q.get(timeout=0.5)
             except Exception:
                 if not p.is_alive() and job['status'] == 'running':
-                    job.update(status='error', error='계산 프로세스가 끝났습니다 (메모리 부족이거나 강제 종료)')
+                    job.update(status='error', error='계산이 중간에 꺼졌습니다. 메모리가 부족했거나 프로그램이 강제로 종료되었을 수 있습니다')
                 continue
             if m[0] == 'progress':                     # a note (e.g. optics reused) stays on the line
                 job.update(progress=m[1], message=m[2] + (f" · {job['note']}" if job.get('note') else ''))

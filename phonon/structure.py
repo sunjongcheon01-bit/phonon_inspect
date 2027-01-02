@@ -89,9 +89,10 @@ def load_vox(path):
     with open(path, 'r', encoding='utf-8') as f:
         d = json.load(f)
     ids = np.frombuffer(base64.b64decode(d['ids']), dtype=np.uint8).reshape(d['nz'], d['ny'], d['nx']).copy()
-    mix, parts = MX.load(d.get('mix'), ids, len(d['mats']))
+    over = float(d.get('over') or 0)
+    mix, parts = MX.load(d.get('mix'), ids, len(d['mats']), over > 0)
     return Grid(ids, list(d['mats']), d['hx'], d['hy'], d['hz'], mix=mix, parts=parts, name=d.get('name', str(path)),
-                info={'source': d.get('source'), 'W': d['W'], 'D': d['D'], 'defectCase': d.get('defectCase')})
+                info={'source': d.get('source'), 'W': d['W'], 'D': d['D'], 'defectCase': d.get('defectCase'), 'over': over})
 
 
 def load_model_json(path, h=5.0, hz=None):

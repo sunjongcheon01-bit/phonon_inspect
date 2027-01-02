@@ -125,7 +125,7 @@ export const mixFile = m => (m?.at.length ? { mix: { at: b64(m.at), code: b64(m.
 
 // The defect as the cells have it: how thick it is, in cells, where it is thickest. At each changed cell the changed shares are added up along
 // x, y and z as far as the change goes on; the shortest of the three is the thickness there.
-// { cells, axis 'x' | 'y' | 'z', nm, empty: a void is in it, seen: cells whose middle changed (what light and heat get) } or null when nothing changed
+// { cells, axis 'x' | 'y' | 'z', nm, empty: a void is in it, seen: cells whose middle changed (what the heat gets, and the light but for the height of flat films) } or null when nothing changed
 export function defectSize(A, B) {
   const { nx, ny, nz } = A, n = nx * ny * nz, names = [...new Set([...A.mats, ...B.mats])];
   if (B.nx !== nx || B.ny !== ny || B.nz !== nz) return null;

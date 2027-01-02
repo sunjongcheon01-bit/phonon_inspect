@@ -64,7 +64,7 @@ if (args.case && args.case !== 'none') {
 const t0 = Date.now();
 const b = await buildProject(P, items);
 const errs = Object.entries(b.errors);
-if (errs.length) console.error('build warnings:', errs);
+if (errs.length) { console.error('build errors, nothing written:', errs); process.exit(1); }
 const N = P.steps.length;
 const st = b.def ? b.def.states[N - 1] : b.ref[N - 1];
 console.error(`built ${N} steps${b.def ? ' + defect case' : ''} in ${((Date.now() - t0) / 1000).toFixed(1)} s; ` +

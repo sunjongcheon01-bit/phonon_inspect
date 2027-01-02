@@ -1,8 +1,8 @@
 """Cells that a boundary runs through: what they hold (web/mix.js) and the density and stiffness that gives.
 
 Grid.mix[k, j, i] is a row of Grid.parts: the filled share of the cell for each material (row 0: empty, rows 1.. n: one material), then
-how much the materials lie on top of each other (0 side by side .. 1 stacked). Used by the elastic part only; light and heat take
-Grid.ids, the material at the cell's middle. Without it a ball of 3 cells in radius was 20 % too large (tests/test_void.py) and a film's thickness a
+how much the materials lie on top of each other (0 side by side .. 1 stacked). Used by the elastic part, and by the light for the height of flat
+films (layers); sideways, and for the heat, Grid.ids counts: the material at the cell's middle. Without it a ball of 3 cells in radius was 20 % too large (tests/test_void.py) and a film's thickness a
 whole number of cells (tests/test_mix.py).
 """
 import base64
@@ -85,3 +85,65 @@ def rows(mix, col):
     """Mean of a table column over each depth row, without a 3D array."""
     n = mix[0].size
     return np.array([np.bincount(r.ravel(), minlength=len(col)) @ col / n for r in mix])
+
+
+def layers(ids, mix, parts, least=0.01, most=3):
+    """{k: [(from, to, plane)]}: the rows of cells that a film begins or ends in, cut there (shares of the cell, top first) into planes of whole materials; None
+    if there are none. What lies on top is what the cells above and below say. Kept are the (most) heights that hold for at least the share
+    (least) of the cells in a row: flat films, not every step of a round hole's bottom; the other cells stay what ids says."""
+    f, w = parts[:, :-1], parts[:, -1]
+    empty = 1 - f.sum(1) > 1e-6
+    several, out = (f > 1e-6).sum(1) + empty > 1, {}
+    hit = np.zeros(max(len(parts), int(mix.max()) + 1), bool)
+    hit[:len(parts)] = several
+
+    def profile(m, a, h, b):
+        """((end, material), ...) of one cell between a above and b below."""
+        s = {int(i) + 1: f[m, i] for i in np.flatnonzero(f[m] > 1e-6)}
+        if empty[m]:
+            s[0] = 1 - f[m].sum()
+        if a == b and a in s and h in s and len(s) == 2:        # a film thinner than the cell, somewhere inside it: in the middle
+            o = next(q for q in s if q != a)
+            return (round(s[a] / 2, 4), a), (round(1 - s[a] / 2, 4), o), (1.0, a)
+        if h not in s or a == b or (a not in s and b not in s) or len(s) > 2 + (a in s and b in s):
+            return None
+        mid = [q for q in s if q not in (a, b)]
+        if len(mid) > 1:
+            return None
+        o, z = [a] * (a in s) + mid + [b] * (b in s), 0.0
+        r = []
+        for q in o:
+            z += s[q]
+            r.append((round(z, 4), q))
+        return tuple(r[:-1]) + ((1.0, o[-1]),)
+    for k in range(1, len(ids) - 1):
+        on = np.flatnonzero(hit[mix[k]].ravel())
+        if on.size < least * ids[k].size:
+            continue
+        t = np.stack([q[k + d].ravel()[on].astype(np.int64) for q, d in ((mix, 0), (ids, -1), (ids, 0), (ids, 1))])
+        u, inv, n = np.unique(t, axis=1, return_inverse=True, return_counts=True)
+        inv = inv.ravel()
+        u = [tuple(int(v) for v in c) for c in u.T]
+        pr = [profile(*c) if w[c[0]] >= 0.75 else None for c in u]
+        cuts = {}
+        for p, c in zip(pr, n):
+            for z, _ in p[:-1] if p else ():
+                cuts[z] = cuts.get(z, 0) + int(c)
+        zs = sorted(sorted((z for z in cuts if cuts[z] >= least * ids[k].size), key=lambda z: -cuts[z])[:most])
+        if not zs:
+            continue
+        pr = [p if p and all(z in zs for z, _ in p[:-1]) else None for p in pr]
+        # cells that a wall runs through as well: as the cells around them, between the same two materials
+        best = {}
+        for p, c, v in zip(pr, n, u):
+            if p and c > best.get((v[1], v[3]), (0,))[0]:
+                best[v[1], v[3]] = (int(c), p)
+        pr = [p or (best.get((v[1], v[3]), (0, None))[1] if w[v[0]] < 0.75 else None) for p, v in zip(pr, u)]
+        e, rows_ = [0.0, *zs, 1.0], []
+        for a, b in zip(e[:-1], e[1:]):
+            q = np.array([next(m for z, m in p if (a + b) / 2 < z) if p else v[2] for p, v in zip(pr, u)], ids.dtype)
+            plane = ids[k].copy()
+            plane.ravel()[on] = q[inv]
+            rows_.append((a, b, plane))
+        out[k] = rows_
+    return out or None
