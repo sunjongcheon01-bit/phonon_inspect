@@ -97,8 +97,9 @@ function fill(polys, plane, id) {
     }
   }
 }
+const { Mixer, mixFile, DOWN } = await import(pathToFileURL(path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'web', 'mix.js')).href);
 for (let k = 0; k < nz; k++) {
-  const z = zTop - (k + 0.5) * hz, plane = ids.subarray(k * nx * ny, (k + 1) * nx * ny);
+  const z = zTop - (k + 0.5 + DOWN) * hz, plane = ids.subarray(k * nx * ny, (k + 1) * nx * ny);
   st.solids.forEach((s, q) => {
     if (z <= boxes[q].min[2] || z >= boxes[q].max[2]) return;
     const cs = s.m.slice(z), polys = polysOf(cs); cs.delete();
@@ -106,7 +107,6 @@ for (let k = 0; k < nz; k++) {
   });
 }
 // boundaries through the cells (web/mix.js)
-const { Mixer, mixFile } = await import(pathToFileURL(path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'web', 'mix.js')).href);
 const mixer = new Mixer({ nx, ny, nz, hx, hy, hz, zTop, x0: 0, y0: 0, W, D, nm: mats.length, ids,
   solids: st.solids.map((s, i) => ({ id: mats.indexOf(s.mat) + 1, z0: boxes[i].min[2], z1: boxes[i].max[2] })),
   slice: (i, z) => { const cs = st.solids[i].m.slice(z), polys = polysOf(cs); cs.delete(); return polys; } });

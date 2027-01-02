@@ -1,6 +1,6 @@
 // Voxel grid of a built Studio state for the acoustic engine (same rules as studio/studio2vox.mjs).
 //
-// The W x D drawn area is sliced with manifold at every grid z (cell centres) and filled at pixel centres (even-odd).
+// The W x D drawn area is sliced with manifold at every grid z (cell centres, a hair lower: mix.js DOWN) and filled at pixel centres (even-odd).
 // Calculation cell:
 //   'area'  the whole W x D area, periodic (it must be whole periods; a Studio defect case is then one defect per
 //           W x D supercell — e.g. W = D = 5 pitches for one unetched contact among 25)
@@ -8,7 +8,7 @@
 // ids[(k * ny + j) * nx + i], k = 0 at the top, 0 = void, m = mats[m - 1].
 import { slicePolys } from '/optic/web/model/cell.js';
 import { tick } from '/optic/web/core/util.js';
-import { Mixer, mixFile } from './mix.js';
+import { Mixer, mixFile, DOWN } from './mix.js';
 
 // Smallest lattice vectors along x and along y (for a rectangular periodic cell), or null.
 export function rectCell(a1, a2) {
@@ -64,7 +64,7 @@ export async function voxelize(state, W, D, region, dx, dz, progress, win) {
     solids: state.solids.map(s => { const b = s.m.boundingBox(); return { id: mats.indexOf(s.mat) + 1, z0: b.min[2], z1: b.max[2] }; }),
     slice: (i, z) => slicePolys({ solids: [state.solids[i]] }, z)[0]?.polys || [] });
   for (let k = 0; k < nz; k++) {
-    const z = zTop - (k + 0.5) * hz, plane = ids.subarray(k * nx * ny, (k + 1) * nx * ny);
+    const z = zTop - (k + 0.5 + DOWN) * hz, plane = ids.subarray(k * nx * ny, (k + 1) * nx * ny);
     for (const { mat, polys } of slicePolys(state, z)) fillPlane(polys, plane, nx, ny, hx, hy, x0, y0, W, D, mats.indexOf(mat) + 1);
     mixer.layer(k);
     if (k % 40 === 39) { progress?.(k / nz); await tick(); }

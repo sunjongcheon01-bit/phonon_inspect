@@ -7,6 +7,10 @@
 // empty cell 0 is a wall, 4 a floor or a top: phonon/mix.py).
 const S = 8, Q = 16;
 
+// Every cut is this much of a voxel lower than the middle it stands for. A cut exactly in the plane where one material ends and the next begins finds
+// neither of them (a hole's floor: the Si is open there and the film on it has not begun), which left an empty row of voxels.
+export const DOWN = 1e-4;
+
 const same = (a, b) => a === b || (a.length === b.length && a.every((p, q) => p.length === b[q].length
   && p.every((v, r) => Math.abs(v[0] - b[q][r][0]) < 1e-5 && Math.abs(v[1] - b[q][r][1]) < 1e-5)));
 
@@ -63,7 +67,7 @@ export class Mixer {
       const was = low[i];
       low[i] = null;
       if (s.z1 < z0 + e || s.z0 > z1 - e) return;
-      const cuts = N => Array.from({ length: N }, (_, c) => this.slice(i, z1 - (c + 0.5) / N * hz));
+      const cuts = N => Array.from({ length: N }, (_, c) => this.slice(i, z1 - ((c + 0.5) / N + DOWN) * hz));
       if (s.z1 < z1 - e || s.z0 > z0 + e || fine) { here.push({ id: s.id, p: cuts(S) }); return; }
       const top = was || this.slice(i, z1 - e);
       low[i] = this.slice(i, z0 + e);
